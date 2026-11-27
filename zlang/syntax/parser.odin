@@ -132,6 +132,19 @@ parse_item :: proc(p: ^Parser) -> (Item, bool) {
 		if text(p, t) == "test" && peek(p, 1).kind == .LParen {
 			return parse_test(p), true
 		}
+		if text(p, t) == "test" && peek(p, 1).kind == .String {
+			// `test "name"` (and `test "name" do`): Zlang writes `test("name") do`
+			start := advance(p)
+			name_tok := advance(p)
+			has_do := accept(p, .Do)
+			d := diag.error(p.sink, "Z0110", diag.span_join(start.span, name_tok.span), "a test is written `test(\"name\") do ... end`")
+			diag.with_fix(d, "write `test(\"…\") do`", diag.Span{start.span.lo, has_do ? prev_span(p).hi : name_tok.span.hi}, fmt.tprintf("test(%s) do", text(p, name_tok)), .Machine)
+			body := parse_block(p, {.End})
+			e := expect(p, .End, "to close the test")
+			td := new(Test_Decl)
+			td^ = Test_Decl{name = decode_plain_string(p, name_tok), span = diag.span_join(start.span, e.span), body = body}
+			return td, true
+		}
 		if text(p, t) == "export" && peek(p, 1).kind == .LParen {
 			start := advance(p)
 			ex := new(Export_Decl)
@@ -1299,6 +1312,14 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 			skip_nl(p) // the body may start on the next line: `x =>⏎    long expression`
 			lam.body = parse_expr(p)
 			return new_expr(diag.span_join(t.span, lam.body.span), lam)
+		}
+		if w == "resume" && peek(p, 1).kind != .LParen && peek(p, 1).kind != .Newline && peek(p, 1).kind != .End && peek(p, 1).kind != .EOF && peek(p, 1).kind != .RParen && peek(p, 1).kind != .Comma {
+			// `resume 50` (Koka, OCaml): a tail clause's value is the operation's result
+			advance(p)
+			d := diag.error(p.sink, "Z0110", t.span, "a clause gives the operation's result by its value: write the value without `resume`")
+			diag.with_help(d, "`fn Store.get(k) 50 end`; `resume` is for a clause that captures the rest (`with resume k`), and is called: `k(50)`")
+			diag.with_fix(d, "remove `resume`", diag.Span{t.span.lo, peek(p).span.lo}, "", .Machine)
+			return parse_expr(p)
 		}
 		switch w {
 		case "null", "nil", "undefined", "None_":

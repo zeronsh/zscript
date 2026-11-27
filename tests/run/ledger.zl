@@ -1,0 +1,65 @@
+-- A ledger behind an effect, with a stateful handler and tests that mock it (written as a
+-- real program would be; `zl test` runs its tests).
+--- Bank accounts behind an effect: the logic never knows where balances live.
+effect Ledger
+    balance(account: String) -> Int
+    record(account: String, delta: Int) -> Unit
+end
+
+type TransferError
+    InsufficientFunds(String, Int)
+    SameAccount(String)
+end
+
+fn transfer(from: String, to: String, amount: Int) -> Unit ! {Ledger, Fail<TransferError>}
+    if from == to then fail(SameAccount(from)) end
+    have = Ledger.balance(from)
+    if have < amount then fail(InsufficientFunds(from, have)) end
+    Ledger.record(from, 0 - amount)
+    Ledger.record(to, amount)
+end
+
+--- Balances kept in memory.
+handler InMemory(start: Map<String, Int>): Ledger
+    book = Ref.new(start)
+    fn balance(account)
+        book.get().get(account).unwrapOr(0)
+    end
+    fn record(account, delta)
+        book.set(book.get().set(account, book.get().get(account).unwrapOr(0) + delta))
+    end
+end
+
+fn main()
+    handle
+        transfer("alice", "bob", 30)
+        print("alice {Ledger.balance("alice")}, bob {Ledger.balance("bob")}")
+        transfer("bob", "carol", 100)
+    with
+        InMemory(Map.new().set("alice", 100).set("bob", 5))
+        fn Fail.raise(InsufficientFunds(who, have)) print("{who} has only {have}") end
+        fn Fail.raise(e) print("refused: {e}") end
+    end
+end
+
+test("a transfer moves money") do
+    log = Ref.new([])
+    handle
+        transfer("a", "b", 10)
+    with
+        fn Ledger.balance(_account) 50 end
+        fn Ledger.record(account, delta) log.set(log.get().push("{account} {delta}")) end
+    end
+    assert(log.get() == ["a -10", "b 10"])
+end
+
+test("the same account is refused") do
+    handle
+        transfer("a", "a", 1)
+        assert(false)
+    with
+        fn Ledger.balance(_a) 0 end
+        fn Ledger.record(_a, _d) () end
+        fn Fail.raise(SameAccount(_x)) () end
+    end
+end

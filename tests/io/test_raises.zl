@@ -1,0 +1,11 @@
+-- A test may raise, like `main`: the error fails the test, with its trace (driven by run.sh).
+fn boom() -> Int ! {Fail<String>}
+    fail("kaboom")
+end
+
+test("raises") do
+    assert(boom() == 1)
+end
+
+fn main()
+end

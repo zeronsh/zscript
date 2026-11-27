@@ -178,6 +178,15 @@ if command -v "${CC:-cc}" >/dev/null 2>&1; then
   if "${CC:-cc}" -shared -fPIC -Iinclude tests/native/mathx.c -o "$nlib/libmathx.so" 2>/dev/null && [[ "$($ZL run --allow +Native:$nlib/libmathx.so tests/native/use_mathx.zl)" == "$(printf '27\nNATIVE!')" ]]; then pass=$((pass+1)); echo "PASS native extension"; else fail=$((fail+1)); echo "FAIL native extension"; fi
   rm -rf "$nlib"
 fi
+# the ledger's tests mock its effect with inline clauses
+for eng in vm t0; do
+  if $ZL test tests/run/ledger.zl --engine $eng >/dev/null 2>&1; then pass=$((pass+1)); echo "PASS ledger tests [$eng]"; else fail=$((fail+1)); echo "FAIL ledger tests [$eng]"; fi
+done
+# a test that raises fails, with the error and its trace
+for eng in vm t0; do
+  traised=$($ZL test tests/io/test_raises.zl --engine $eng 2>&1); tcode=$?
+  if [[ $tcode == 1 ]] && grep -q "FAIL  raises" <<<"$traised" && grep -q "error: kaboom" <<<"$traised"; then pass=$((pass+1)); echo "PASS test raises [$eng]"; else fail=$((fail+1)); echo "FAIL test raises [$eng]"; fi
+done
 # Regex differential fuzz against Go's regexp (RE2), when a Go toolchain is available
 if command -v go >/dev/null 2>&1; then
   oracle_dir=$(mktemp -d)

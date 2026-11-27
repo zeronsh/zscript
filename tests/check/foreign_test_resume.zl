@@ -1,0 +1,16 @@
+-- expect-codes: Z0110
+-- Habits from other languages, each answered with a machine fix: `test "name"` is written
+-- `test("name") do`, and a clause's value is its result (`resume 50` is Koka's and OCaml's).
+effect Store
+    get(key: String) -> Int
+end
+
+test "reads a value"
+    v = handle Store.get("k") with
+        fn Store.get(_k) resume 50 end
+    end
+    assert(v == 50)
+end
+
+fn main()
+end

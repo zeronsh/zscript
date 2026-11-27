@@ -1012,7 +1012,8 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 			solve_num_constraints(c)
 			check_formats(c, 0)
 			derive_finish(c)
-			check_root_row(c, c.eff, t.span, fmt.tprintf("test \"%s\"", t.name), t.body)
+			// a test may raise, like `main`: an error out of it fails the test (spec §20.1)
+			check_root_row(c, c.eff, t.span, fmt.tprintf("test \"%s\"", t.name), t.body, true)
 			c.level = 0
 			cmark := len(c.constraints)
 			rewrote := linear_test(c, t.body)
