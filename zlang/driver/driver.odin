@@ -79,6 +79,21 @@ load_imports :: proc(s: ^Session, m: ^syntax.Module, path: string, loading: ^map
 		file := strings.has_suffix(rel, ".zl") ? rel : fmt.tprintf("%s.zl", rel)
 		target := file
 		if !filepath.is_abs(file) do target, _ = filepath.join({dir, file})
+		module_name := strings.trim_suffix(rel, ".zl")
+		// `import("dep/module")`: a dependency the package names (spec §20.6)
+		if slash := strings.index_byte(rel, '/'); slash > 0 && !strings.has_prefix(rel, ".") {
+			root, dep_prefix, found, missing := resolve_dependency(dir, rel[:slash])
+			if found && missing != "" {
+				s.sink.current = m.file
+				d := diag.error(&s.sink, "Z0236", l.value.span, "dependency %s", missing)
+				diag.with_help(d, "`zl fetch` downloads every dependency named in package.zl (and checks its hash)")
+				continue
+			}
+			if found {
+				target, _ = filepath.join({root, file[slash + 1:]})
+				module_name = fmt.tprintf("%s/%s", dep_prefix, strings.trim_suffix(rel[slash + 1:], ".zl"))
+			}
+		}
 		abs, _ := filepath.abs(target)
 		prefix, done := loaded[abs]
 		if !done {
@@ -99,7 +114,7 @@ load_imports :: proc(s: ^Session, m: ^syntax.Module, path: string, loading: ^map
 			s.sink.current = f
 			mm := new(syntax.Module)
 			mm^ = syntax.parse_module(string(data), &s.sink, f)
-			prefix = fmt.aprintf("%s.", strings.trim_suffix(rel, ".zl"))
+			prefix = fmt.aprintf("%s.", module_name)
 			s.checker.file_prefix[f] = prefix
 			load_imports(s, mm, target, loading, loaded)
 			append(&s.modules, mm)

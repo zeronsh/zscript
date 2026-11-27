@@ -339,6 +339,10 @@ main :: proc() {
 		os.exit(cmd_mcp())
 	case "repl":
 		os.exit(cmd_repl(json))
+	case "add":
+		os.exit(cmd_add(positional[:]))
+	case "fetch":
+		os.exit(cmd_fetch())
 	case "lsp":
 		os.exit(cmd_lsp())
 	case "fix":

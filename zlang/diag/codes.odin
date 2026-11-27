@@ -225,6 +225,25 @@ module that both import.`},
     geo = import("lib/geometry")      -- loads lib/geometry.zl next to this file
     geo.area(shape)                   -- functions and values via the alias
     Circle(1.0)                       -- types, constructors, effects are global`},
+	{"Z0235", "invalid package manifest", `package.zl is one export of a record of literal strings and records (it is
+read from its syntax; nothing in it runs):
+    export({
+        name: "app",
+        version: "0.1.0",
+        deps: {
+            http: { url: "https://example.org/http-0.4.tar.gz", hash: "sha256-..." },
+            shared: { path: "../shared" },
+        },
+    })`},
+	{"Z0236", "dependency not fetched", `The import names a url dependency of the package, but its archive is not in the
+cache (~/.cache/zl/pkg, or $ZL_CACHE). Run:
+    zl fetch
+which downloads every dependency in package.zl, transitively, and checks each
+one against its pinned hash.`},
+	{"Z0237", "dependency hash mismatch", `The archive downloaded for a dependency does not have the SHA-256 that
+package.zl pins, so it is not the code that was reviewed. zl refuses it. If the
+change is expected (a new release at the same URL), re-add it:
+    zl add https://example.org/http-0.5.tar.gz`},
 	{"Z0301", "type mismatch", `The value's type is not the type required here. Numbers never convert
 implicitly (to_float(n), to_int(x)); text is built with interpolation
 ("{n} items"); Option values are unwrapped with match or .unwrapOr(default).`},

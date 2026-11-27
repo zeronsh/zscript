@@ -136,6 +136,23 @@ if ! $ZL build --exe -o "$exe" tests/run/net_tcp.zl >/dev/null 2>&1 && $ZL build
 $ZL build tests/run/frontier.zl -o "$exe.zbc" >/dev/null && { printf '#!/usr/bin/env zl\n'; cat "$exe.zbc"; } > "$exe.sh.zbc"
 if [[ "$($ZL "$exe.sh.zbc")" == "$(cat tests/run/frontier.out)" ]]; then pass=$((pass+1)); echo "PASS shebang image"; else fail=$((fail+1)); echo "FAIL shebang image"; fi
 rm -f "$exe" "$exe.zbc" "$exe.sh.zbc"
+# packages (spec §20.6): a path dependency, and a url dependency added, locked, fetched, verified
+pk=$(mktemp -d)
+mkdir -p "$pk/src/mathx-1.2" "$pk/app" "$pk/www" "$pk/shared"
+printf 'export({\n    name: "mathx",\n    version: "1.2.0",\n})\n' > "$pk/src/mathx-1.2/package.zl"
+printf 'fn square(n: Int) -> Int\n    n * n\nend\n' > "$pk/src/mathx-1.2/ops.zl"
+printf 'fn twice(s: String) -> String\n    s ++ s\nend\n' > "$pk/shared/text.zl"
+(cd "$pk/src" && tar czf "$pk/www/mathx-1.2.tar.gz" mathx-1.2)
+printf 'export({\n    name: "app",\n    version: "0.1.0",\n    deps: {\n        shared: { path: "../shared" },\n    },\n})\n' > "$pk/app/package.zl"
+printf 'ops = import("mathx/ops")\ntext = import("shared/text")\n\nfn main()\n    print(ops.square(12))\n    print(text.twice("ab"))\nend\n' > "$pk/app/main.zl"
+pport=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+python3 -m http.server "$pport" --bind 127.0.0.1 --directory "$pk/www" >/dev/null 2>&1 &
+ppid=$!
+for _ in $(seq 50); do (exec 3<>/dev/tcp/127.0.0.1/$pport) 2>/dev/null && break; sleep 0.1; done
+zlbin=$(realpath $ZL)
+if (cd "$pk/app" && export ZL_CACHE="$pk/cache" && $zlbin add "http://127.0.0.1:$pport/mathx-1.2.tar.gz" >/dev/null && grep -q '^mathx sha256-' zl.lock && [[ "$($zlbin run main.zl)" == "$(printf '144\nabab')" ]] && rm -rf "$pk/cache" && unfetched=$($zlbin run main.zl 2>&1; true) && grep -q Z0236 <<<"$unfetched" && $zlbin fetch >/dev/null && [[ "$($zlbin run main.zl)" == "$(printf '144\nabab')" ]] && sed -i 's/sha256-\([0-9a-f]\)/sha256-0\1/' package.zl && rm -rf "$pk/cache" && tampered=$($zlbin fetch 2>&1; true) && grep -q Z0237 <<<"$tampered"); then pass=$((pass+1)); echo "PASS packages"; else fail=$((fail+1)); echo "FAIL packages"; fi
+kill $ppid 2>/dev/null; wait $ppid 2>/dev/null
+rm -rf "$pk"
 # Regex differential fuzz against Go's regexp (RE2), when a Go toolchain is available
 if command -v go >/dev/null 2>&1; then
   oracle_dir=$(mktemp -d)
