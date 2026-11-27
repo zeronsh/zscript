@@ -53,6 +53,13 @@ tracked :: proc(l: Lin) -> bool {
 }
 
 is_resource_type :: proc(c: ^Checker, name: string) -> bool {
+	// a type with its own `fn T.close(x)` is a resource: its owner's scope ends with that call
+	if user_close(c, name) != "" do return true
+	return is_native_resource(c, name)
+}
+
+// A handle the runtime makes (`File`, `Socket`, …): a program can't build or take one apart.
+is_native_resource :: proc(c: ^Checker, name: string) -> bool {
 	for r in RESOURCE_TYPES {
 		if r != name do continue
 		ti, ok := c.types[name]
@@ -197,6 +204,7 @@ Intro :: struct {
 	moves: [dynamic]^syntax.Expr,
 	final: Moved,
 	close: bool,
+	ty:    Type_Id, // the value's type: a type with its own `close` gets that call
 }
 
 @(private)
@@ -300,6 +308,7 @@ declare_track :: proc(lv: ^Lv, name: string, ty: Type_Id, owned: bool, intro: In
 	t := Track{name = name, lin = l, ty = ty, owned = owned, depth = lv.depth, intro = -1, param = -1}
 	if owned && l.affine && !(intro.key in lv.c.closed_intros) {
 		in_ := intro
+		in_.ty = ty
 		in_.moves = make([dynamic]^syntax.Expr, context.temp_allocator)
 		append(&lv.intros, in_)
 		t.intro = len(lv.intros) - 1
@@ -769,8 +778,11 @@ analyze_fn :: proc(lv: ^Lv, f: ^syntax.Fn_Decl) -> []bool {
 	clear(&lv.intros)
 	lv.depth = 0
 	lv.unreachable = false
+	is_own_close := f.name == "close" && f.owner != "" && len(f.params) == 1 && user_close(lv.c, f.owner) != ""
 	for &p, i in f.params {
-		if t := declare_track(lv, p.name, p.ty, true, Intro{kind = .Param, name = p.name, key = &p, fn = f, span = p.span}); t != nil do t.param = i
+		// `fn T.close(x)` is where `x` ends: it doesn't own it (its cleanup would call itself)
+		owned := !(is_own_close && i == 0)
+		if t := declare_track(lv, p.name, p.ty, owned, Intro{kind = .Param, name = p.name, key = &p, fn = f, span = p.span}); t != nil do t.param = i
 	}
 	walk_lin(lv, f.body, .Consume)
 	sinks := make([]bool, len(f.params))
@@ -876,12 +888,12 @@ insert_closes :: proc(c: ^Checker, lv: ^Lv) -> bool {
 			span := in_.span
 			if flag != "" do append(&b.stmts, flag_let(flag, span))
 			body := len(rest.stmts) > 0 ? syntax.new_expr(span, rest) : syntax.new_expr(span, syntax.Unit_E{})
-			append(&b.stmts, closing_call(c, in_.name, flag, body, span))
+			append(&b.stmts, closing_call(c, in_.name, flag, body, span, in_.ty))
 		case .Param:
 			f := in_.fn
-			f.body = wrap_body(c, in_.name, flag, f.body, in_.span)
+			f.body = wrap_body(c, in_.name, flag, f.body, in_.span, in_.ty)
 		case .Arm:
-			in_.arm.body = wrap_body(c, in_.name, flag, in_.arm.body, in_.span)
+			in_.arm.body = wrap_body(c, in_.name, flag, in_.arm.body, in_.span, in_.ty)
 		}
 	}
 	return any
@@ -898,18 +910,28 @@ flag_let :: proc(flag: string, span: Span) -> ^syntax.Let_S {
 
 // `body` → `x$own = true; ensure(() => resource_close(x)) do body end`
 @(private)
-wrap_body :: proc(c: ^Checker, name, flag: string, body: ^syntax.Expr, span: Span) -> ^syntax.Expr {
+wrap_body :: proc(c: ^Checker, name, flag: string, body: ^syntax.Expr, span: Span, ty: Type_Id = 0) -> ^syntax.Expr {
 	b := syntax.Block_E{}
 	if flag != "" do append(&b.stmts, flag_let(flag, span))
-	append(&b.stmts, closing_call(c, name, flag, body, span))
+	append(&b.stmts, closing_call(c, name, flag, body, span, ty))
 	return syntax.new_expr(span, b)
 }
 
 @(private)
-closing_call :: proc(c: ^Checker, name, flag: string, body: ^syntax.Expr, span: Span) -> ^syntax.Expr {
+closing_call :: proc(c: ^Checker, name, flag: string, body: ^syntax.Expr, span: Span, ty: Type_Id = 0) -> ^syntax.Expr {
 	close := syntax.Call_E{callee = syntax.new_expr(span, syntax.Ident_E{name = "resource_close"})}
 	append(&close.args, syntax.new_expr(span, syntax.Ident_E{name = name}))
 	cleanup_body := syntax.new_expr(span, close)
+	if key := user_close(c, con_name(c, ty)); key != "" {
+		// the type's own `close` first, then the native handles it holds (Rust's Drop:
+		// `drop`, then the fields)
+		own := syntax.Call_E{callee = syntax.new_expr(span, syntax.Ident_E{name = key})}
+		append(&own.args, syntax.new_expr(span, syntax.Ident_E{name = name}))
+		both := syntax.Block_E{}
+		append(&both.stmts, syntax.new_expr(span, own))
+		append(&both.stmts, cleanup_body)
+		cleanup_body = syntax.new_expr(span, both)
+	}
 	if flag != "" {
 		get := syntax.Call_E{callee = syntax.new_expr(span, syntax.Ident_E{name = "ref_get"})}
 		append(&get.args, syntax.new_expr(span, syntax.Ident_E{name = flag}))
@@ -965,4 +987,23 @@ scoped_call :: proc(c: ^Checker, target: string) -> bool {
 	if !ok || g.fn_decl == nil || g.file != 0 do return false
 	for a in g.fn_decl.attrs do if a == "scoped" do return true
 	return false
+}
+
+// The key of `T.close` when the type `T` declares one taking just the value, else "".
+user_close :: proc(c: ^Checker, name: string) -> string {
+	// the native handles' `close` (`File.close`) closes early, by ownership: not this rule
+	for r in RESOURCE_TYPES do if r == name do return ""
+	key := fmt.tprintf("%s.close", name)
+	g, ok := c.globals[key]
+	if !ok || g.kind != .Fn || g.fn_decl == nil || len(g.fn_decl.params) != 1 do return ""
+	if _, isty := c.types[name]; !isty do return ""
+	return key
+}
+
+// The type name of a resource value's type, if it is a named type.
+@(private)
+con_name :: proc(c: ^Checker, t: Type_Id) -> string {
+	if t == 0 do return ""
+	n := c.s.nodes[resolve(&c.s, t)]
+	return n.kind == .Con ? n.name : ""
 }

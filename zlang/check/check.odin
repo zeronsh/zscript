@@ -1021,6 +1021,15 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 		ref_list := make([dynamic]string, 0, len(refs), context.temp_allocator)
 		for r in refs do append(&ref_list, r)
 		slice.sort(ref_list[:])
+		// a value of a type with its own `close` may be closed here (linear.odin inserts the
+		// call): `T.close` must be inferred first. A mention of `T` or `T.f` stands for it.
+		for r in ref_list {
+			owner := r
+			if dot := strings.index_byte(r, '.'); dot > 0 do owner = r[:dot]
+			if len(owner) > 0 && owner[0] >= 'A' && owner[0] <= 'Z' {
+				if j, ok := index[fmt.tprintf("%s.close", owner)]; ok && n.key != fmt.tprintf("%s.close", owner) do append(&n.edges, j)
+			}
+		}
 		for r0 in ref_list {
 			r := r0
 			is_method := len(r) > 1 && r[0] == '.'

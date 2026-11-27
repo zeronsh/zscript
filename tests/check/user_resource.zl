@@ -1,0 +1,28 @@
+-- expect-codes: Z0447 Z0449
+-- A type with its own `close` is a resource like a native handle: using it after moving it
+-- (Z0447) and copying it into two owners (Z0449) are errors.
+type Lock
+    Lock(String)
+end
+
+fn Lock.close(l: Lock)
+    match l with
+        Lock(name) then print("released {name}")
+    end
+end
+
+fn keep(l: Lock) -> Lock
+    l
+end
+
+fn twice(x: a) -> (a, a)
+    (x, x)
+end
+
+fn main()
+    l = Lock("db")
+    m = keep(l)
+    print(show(l))
+    pair = twice(m)
+    print(pair.0)
+end

@@ -1,0 +1,43 @@
+-- A type with its own `close` is a resource (register 111): its owner's scope ends with
+-- `T.close`, on every exit path, as native handles' scopes end with closing them.
+type Conn
+    Conn(String, Ref<List<String>>)
+end
+
+fn Conn.open(name: String, log: Ref<List<String>>) -> Conn
+    log.set(log.get().push("open {name}"))
+    Conn(name, log)
+end
+
+fn Conn.send(c: Conn, msg: String)
+    match c with
+        Conn(name, log) then log.set(log.get().push("{name} <- {msg}"))
+    end
+end
+
+fn Conn.close(c: Conn)
+    match c with
+        Conn(name, log) then log.set(log.get().push("close {name}"))
+    end
+end
+
+type ParseError
+    Bad
+end
+
+fn work(log: Ref<List<String>>, failing: Bool) -> Unit ! {Fail<ParseError>}
+    a = Conn.open("a", log)
+    b = Conn.open("b", log)
+    a.send("hi")
+    if failing then fail(Bad) end
+    b.send("bye")
+end
+
+fn main()
+    log = Ref.new([])
+    work(log, false)
+    handle work(log, true) with fn Fail.raise(_) () end end
+    log.get().each do |l|
+        print(l)
+    end
+end

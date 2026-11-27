@@ -1,0 +1,11 @@
+open a
+open b
+a <- hi
+b <- bye
+close b
+close a
+open a
+open b
+a <- hi
+close b
+close a
