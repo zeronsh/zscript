@@ -28,11 +28,11 @@ io_error :: proc(vm: ^VM, err: os.Error, path: string) -> Val {
 	#partial switch e in err {
 	case os.General_Error:
 		#partial switch e {
-		case .Not_Exist: return ctor_val(vm, "FileNotFound", vstr(path))
+		case .Not_Exist: return ctor_val(vm, "IoError.FileNotFound", vstr(path))
 		}
 	}
-	if strings.contains(os.error_string(err), "ermission") do return ctor_val(vm, "AccessDenied", vstr(path))
-	return ctor_val(vm, "IoFailed", vstr(strings.concatenate({path, ": ", os.error_string(err)}, context.temp_allocator)))
+	if strings.contains(os.error_string(err), "ermission") do return ctor_val(vm, "IoError.AccessDenied", vstr(path))
+	return ctor_val(vm, "IoError.IoFailed", vstr(strings.concatenate({path, ": ", os.error_string(err)}, context.temp_allocator)))
 }
 
 native_io :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
@@ -42,25 +42,25 @@ native_io :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 		case "tryRead":
 			path := as_str(args[0])
 			data, err := os.read_entire_file(path, context.temp_allocator)
-			if err != nil do return ctor_val(vm, "Err", io_error(vm, err, path)), true
-			return ctor_val(vm, "Ok", vstr(string(data))), true
+			if err != nil do return ctor_val(vm, "Result.Err", io_error(vm, err, path)), true
+			return ctor_val(vm, "Result.Ok", vstr(string(data))), true
 		case "tryWrite":
 			path := as_str(args[0])
 			err := os.write_entire_file(path, transmute([]u8)as_str(args[1]))
-			if err != nil do return ctor_val(vm, "Err", io_error(vm, err, path)), true
-			return ctor_val(vm, "Ok", UNIT), true
+			if err != nil do return ctor_val(vm, "Result.Err", io_error(vm, err, path)), true
+			return ctor_val(vm, "Result.Ok", UNIT), true
 		case "exists":
 			return vbool(os.exists(as_str(args[0]))), true
 		case "tryList":
 			dir := as_str(args[0])
 			entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
-			if err != nil do return ctor_val(vm, "Err", io_error(vm, err, dir)), true
+			if err != nil do return ctor_val(vm, "Result.Err", io_error(vm, err, dir)), true
 			names := make([]string, len(entries), context.temp_allocator)
 			for e, i in entries do names[i] = e.name
 			slice.sort(names)
 			items := gc_vals(len(names))
 			for n, i in names do items[i] = vstr(n)
-			return ctor_val(vm, "Ok", new_list(items)), true
+			return ctor_val(vm, "Result.Ok", new_list(items)), true
 		}
 	case "UiCells":
 		switch op {
@@ -95,8 +95,8 @@ native_io :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 			return new_list(items), true
 		case "get":
 			v, found := os.lookup_env(as_str(args[0]), context.temp_allocator)
-			if !found do return ctor_val(vm, "None"), true
-			return ctor_val(vm, "Some", vstr(v)), true
+			if !found do return ctor_val(vm, "Option.None"), true
+			return ctor_val(vm, "Option.Some", vstr(v)), true
 		}
 	}
 	fail(vm, "Z0911", "internal: no native implementation of `%s.%s`", effect, op)

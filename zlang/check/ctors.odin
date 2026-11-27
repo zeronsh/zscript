@@ -1,0 +1,124 @@
+package check
+
+import "../diag"
+import "../syntax"
+import "core:fmt"
+import "core:strings"
+
+// Constructor namespaces (spec §3.4). A constructor belongs to its type, and its identity is
+// `Type.Ctor`, so modules can each declare `Timeout` and adding a module never changes the
+// identity of a constructor that already exists (hot reload keys live values by it, §11.4).
+//
+// Source may write the bare name. It resolves, in order, to:
+//   1. the only constructor with that name;
+//   2. the expected type's constructor (`fn Fail.raise(Timeout(ms))` against a known error,
+//      a pattern against its scrutinee, an argument against its parameter);
+//   3. the constructor declared in the current file (local declarations shadow);
+// otherwise it is ambiguous (Z0211) and the fix qualifies it: `NetError.Timeout`.
+// The checker rewrites every reference to its key, so later phases see only keys.
+
+ctor_key :: proc(type_name, name: string) -> string {
+	return fmt.aprintf("%s.%s", type_name, name)
+}
+
+// The bare name of a key: `Option.Some` → `Some`.
+ctor_short :: proc(key: string) -> string {
+	if i := strings.index_byte(key, '.'); i >= 0 do return key[i + 1:]
+	return key
+}
+
+// How diagnostics write a constructor: bare when that is unambiguous, qualified otherwise.
+ctor_display :: proc(c: ^Checker, key: string) -> string {
+	short := ctor_short(key)
+	if len(c.ctor_names[short]) > 1 do return key
+	return short
+}
+
+is_ctor_name :: proc(c: ^Checker, name: string) -> bool {
+	if strings.index_byte(name, '.') >= 0 do return name in c.ctors
+	return name in c.ctor_names
+}
+
+// Resolves a constructor reference to its key. `found` is false when no constructor has
+// the name (the caller reports it); an ambiguity is reported here and resolves to the first
+// candidate, so checking continues with one root cause. `span` covers the name alone (the
+// fix replaces it).
+resolve_ctor :: proc(c: ^Checker, name: string, span: Span, expected: Type_Id = 0) -> (key: string, found: bool) {
+	if strings.index_byte(name, '.') >= 0 {
+		if _, ok := c.ctors[name]; ok do return name, true
+		return "", false
+	}
+	cands, has := c.ctor_names[name]
+	if !has || len(cands) == 0 do return "", false
+	if len(cands) == 1 do return cands[0], true
+	if expected != 0 {
+		if tn, ok := expected_type_name(c, expected); ok {
+			k := fmt.tprintf("%s.%s", tn, name)
+			if ci, ok2 := c.ctors[k]; ok2 do return ci.key, true
+		}
+	}
+	local := ""
+	nlocal := 0
+	for k in cands {
+		if c.ctors[k].file == c.cur_file {
+			local = k
+			nlocal += 1
+		}
+	}
+	if nlocal == 1 do return local, true
+	quoted := make([dynamic]string, context.temp_allocator)
+	for k in cands do append(&quoted, fmt.tprintf("`%s`", k))
+	d := err(c, "Z0211", span, "constructor `%s` is ambiguous: it could be %s", name, strings.join(quoted[:], " or ", context.temp_allocator))
+	for k in cands do diag.with_fix(d, fmt.tprintf("use `%s`", k), span, k, .Review)
+	diag.with_help(d, "qualify it with its type, or give the value a type the constructor can be read from")
+	return cands[0], true
+}
+
+// The head of the expected type, looking through a constructor's function type to its result
+// (a constructor used as a function value) and a raised member (`$member(T, set)`).
+@(private)
+expected_type_name :: proc(c: ^Checker, t: Type_Id) -> (string, bool) {
+	n := node(&c.s, t)
+	#partial switch n.kind {
+	case .Con:
+		if n.name == MEMBER && len(n.args) == 2 do return expected_type_name(c, n.args[0])
+		return n.name, true
+	case .Fun:
+		return expected_type_name(c, n.a)
+	}
+	return "", false
+}
+
+// Resolves a constructor pattern against its scrutinee type and rewrites it to the key.
+resolve_ctor_pattern :: proc(c: ^Checker, p: ^syntax.Pattern, scrutinee: Type_Id) -> (Ctor_Info, bool) {
+	cp := &p.v.(syntax.Ctor_P)
+	key, ok := resolve_ctor(c, cp.name, Span{p.span.lo, p.span.lo + u32(len(cp.name))}, scrutinee)
+	if !ok do return {}, false
+	cp.name = key
+	return c.ctors[key], true
+}
+
+// A constructor by key, or by a bare name that only one type declares (no diagnostics: for
+// passes that run before or beside the one that reports).
+lookup_ctor :: proc(c: ^Checker, name: string) -> (Ctor_Info, bool) {
+	if ci, ok := c.ctors[name]; ok do return ci, true
+	if cands := c.ctor_names[name]; len(cands) == 1 do return c.ctors[cands[0]], true
+	return {}, false
+}
+
+// `Type.Name` that names no constructor: the type's own constructors are the suggestions.
+unknown_qualified_ctor :: proc(c: ^Checker, span: Span, name: string) -> Type_Id {
+	dot := strings.index_byte(name, '.')
+	tn, cn := name[:dot], name[dot + 1:]
+	ti, ok := c.types[tn]
+	if !ok {
+		return unknown_name(c, span, tn)
+	}
+	d := err(c, "Z0202", span, "`%s` has no constructor `%s`", tn, cn)
+	if sug := diag.suggest(cn, ti.ctors[:]); sug != "" {
+		diag.with_fix(d, fmt.tprintf("did you mean `%s.%s`?", tn, sug), span, fmt.tprintf("%s.%s", tn, sug), .Review)
+	} else if len(ti.ctors) > 0 {
+		diag.with_help(d, "its constructors are: %s", strings.join(ti.ctors[:], ", ", context.temp_allocator))
+	}
+	return c.s.t_error
+}

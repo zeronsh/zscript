@@ -49,14 +49,29 @@ closed_set :: proc(c: ^Checker, names: []string) -> Type_Id {
 
 // The union payload for raising a value of type `t`: constructor `ctor` when the raise names
 // it (`fail(NotFound(id))`), every constructor of the type otherwise.
-member_of :: proc(c: ^Checker, t: Type_Id, ctor: string) -> Type_Id {
+member_of :: proc(c: ^Checker, t: Type_Id, ctor_ref: string) -> Type_Id {
 	s := &c.s
+	ctor := ctor_short(ctor_ref) // set labels are bare: a set lives inside its type
 	set := s.t_empty_row
 	if cs := type_ctors(c, t); cs != nil {
 		if ctor != "" do set = row_ext(s, ctor, s.t_unit, new_var(s, c.level, true))
 		else do set = closed_set(c, cs)
 	}
 	return con(s, MEMBER, t, set)
+}
+
+// For a bare constructor in a `Fail.raise` clause: the raised error type that declares it, when
+// exactly one does (`fn Fail.raise(Timeout(ms))` picks `NetError` when only it is raised).
+@(private)
+raised_type_hint :: proc(c: ^Checker, name: string, members: []Member) -> Type_Id {
+	hit: Type_Id
+	for m in members {
+		if fmt.tprintf("%s.%s", m.head, name) in c.ctors {
+			if hit != 0 do return 0
+			hit = m.ty
+		}
+	}
+	return hit
 }
 
 type_head :: proc(c: ^Checker, t: Type_Id) -> (string, bool) {
@@ -74,8 +89,9 @@ type_head :: proc(c: ^Checker, t: Type_Id) -> (string, bool) {
 }
 
 // Adds error type `t` to union row `u` (deferred while `t`'s head is unknown).
-union_add :: proc(c: ^Checker, u, t: Type_Id, span: Span, ctor := "") {
+union_add :: proc(c: ^Checker, u, t: Type_Id, span: Span, ctor_ref := "") {
 	s := &c.s
+	ctor := ctor_short(ctor_ref)
 	h, ok := type_head(c, t)
 	if !ok {
 		if node(s, t).kind != .Error do append(&c.pending_members, Pending_Member{u, t, span, c.cur_file, ctor})
@@ -279,8 +295,8 @@ check_fail_clauses :: proc(c: ^Checker, clauses: []^syntax.Clause, eargs: Type_I
 		if p.ann != nil {
 			tvars := make(map[string]Type_Id, 2, context.temp_allocator)
 			t = type_from_ann(c, p.ann, &tvars)
-		} else if cp, isc := pat.v.(syntax.Ctor_P); isc {
-			if ci, ok := c.ctors[cp.name]; ok {
+		} else if _, isc := pat.v.(syntax.Ctor_P); isc {
+			if ci, ok := resolve_ctor_pattern(c, pat, raised_type_hint(c, pat.v.(syntax.Ctor_P).name, members)); ok {
 				inst := instantiate(s, ci.scheme, c.level)
 				n := node(s, inst)
 				t = n.kind == .Fun ? n.a : inst
@@ -350,12 +366,12 @@ check_fail_clauses :: proc(c: ^Checker, clauses: []^syntax.Clause, eargs: Type_I
 			handled := make(map[string]bool)
 			tn := node(s, t).name
 			for name in cs {
-				ci := c.ctors[name]
+				ci := c.ctors[fmt.tprintf("%s.%s", tn, name)]
 				args := make([]^SPat, ci.arity, context.temp_allocator)
 				for j in 0 ..< ci.arity do args[j] = &WILD
 				q := make([]^SPat, 1, context.temp_allocator)
 				q[0] = new(SPat, context.temp_allocator)
-				q[0]^ = SPat{kind = .Ctor, name = name, group = tn, args = args}
+				q[0]^ = SPat{kind = .Ctor, name = ci.key, group = tn, args = args}
 				if !useful(c, rs, q) do handled[name] = true
 			}
 			cov.ctors[strings.clone(head)] = handled

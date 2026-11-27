@@ -23,9 +23,13 @@ Global :: struct {
 	file:    int,
 }
 
+// A constructor's identity is its key `Type.Ctor` (spec §3.4): two types may each declare
+// `Timeout`. `name` is the bare name written in source.
 Ctor_Info :: struct {
+	key:       string,
 	name:      string,
 	type_name: string,
+	file:      int,
 	tag:       int,
 	arity:     int,
 	scheme:    Type_Id, // Fun(fields) -> T, or T when nullary
@@ -121,7 +125,8 @@ Checker :: struct {
 	level:        u32,
 	globals:      map[string]Global,
 	types:        map[string]Type_Info,
-	ctors:        map[string]Ctor_Info,
+	ctors:        map[string]Ctor_Info,          // by key `Type.Ctor`
+	ctor_names:   map[string][dynamic]string,    // bare name → keys
 	effects:      map[string]Effect_Info,
 	handlers:     map[string]Handler_Info,
 	methods:      map[string][dynamic]string, // method name → owner type names
@@ -541,15 +546,19 @@ resolve_type_decls :: proc(c: ^Checker, m: ^syntax.Module) {
 		} else {
 			result := con_slice(&c.s, td.name, params)
 			for cd, tag in td.ctors {
-				if _, exists := c.ctors[cd.name]; exists {
-					err(c, "Z0206", cd.span, "constructor `%s` is already declared", cd.name)
+				key := ctor_key(td.name, cd.name)
+				if _, exists := c.ctors[key]; exists {
+					err(c, "Z0206", cd.span, "constructor `%s` is declared twice in `%s`", cd.name, td.name)
 					continue
 				}
 				fields := make([]Type_Id, len(cd.fields))
 				for f, i in cd.fields do fields[i] = type_from_ann(c, f, &tvars)
 				scheme := result
 				if len(fields) > 0 do scheme = fun(&c.s, fields, result, c.s.t_empty_row)
-				c.ctors[cd.name] = Ctor_Info{name = cd.name, type_name = td.name, tag = tag, arity = len(fields), scheme = scheme}
+				c.ctors[key] = Ctor_Info{key = key, name = cd.name, type_name = td.name, file = c.cur_file, tag = tag, arity = len(fields), scheme = scheme}
+				keys := c.ctor_names[cd.name]
+				append(&keys, key)
+				c.ctor_names[cd.name] = keys
 				append(&ti.ctors, cd.name)
 			}
 		}

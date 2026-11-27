@@ -166,12 +166,12 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 		return strings.has_suffix(args[0].(string), args[1].(string)), true
 	case "str_to_int":
 		x, ok := strconv.parse_i64(strings.trim_space(args[0].(string)))
-		if !ok do return ctor("None"), true
-		return ctor("Some", x), true
+		if !ok do return ctor("Option.None"), true
+		return ctor("Option.Some", x), true
 	case "str_to_float":
 		x, ok := strconv.parse_f64(strings.trim_space(args[0].(string)))
-		if !ok do return ctor("None"), true
-		return ctor("Some", x), true
+		if !ok do return ctor("Option.None"), true
+		return ctor("Option.Some", x), true
 	case "str_to_upper":
 		return strings.to_upper(args[0].(string)), true
 	case "str_to_lower":

@@ -345,7 +345,7 @@ migrate_lazily :: proc(vm: ^VM, r: ^Rec_O) -> bool {
 
 @(private)
 none_value :: proc(p: ^Program) -> Val {
-	id, ok := p.ctor_ids["None"]
+	id, ok := p.ctor_ids["Option.None"]
 	if !ok do return UNIT
 	c := gc_new(Ctor_O, .Ctor)
 	c.ctor = p.ctors[id]

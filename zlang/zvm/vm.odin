@@ -1503,12 +1503,12 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		return vbool(strings.has_suffix(as_str(args[0]), as_str(args[1]))), true
 	case "str_to_int":
 		x, ok := strconv.parse_i64(strings.trim_space(as_str(args[0])))
-		if !ok do return ctor_val(vm, "None"), true
-		return ctor_val(vm, "Some", vint(x)), true
+		if !ok do return ctor_val(vm, "Option.None"), true
+		return ctor_val(vm, "Option.Some", vint(x)), true
 	case "str_to_float":
 		x, ok := strconv.parse_f64(strings.trim_space(as_str(args[0])))
-		if !ok do return ctor_val(vm, "None"), true
-		return ctor_val(vm, "Some", vfloat(x)), true
+		if !ok do return ctor_val(vm, "Option.None"), true
+		return ctor_val(vm, "Option.Some", vfloat(x)), true
 	case "ref_new":
 		r := gc_new(Ref_O, .Ref)
 		r.v = args[0]

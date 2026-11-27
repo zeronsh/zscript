@@ -1,0 +1,18 @@
+-- expect-codes: Z0211 Z0211 Z0202 Z0206
+net = import("lib/net")
+db = import("lib/db")
+
+type Twice
+    Same
+    Same
+end
+
+fn main()
+    x = Timeout(1)
+    print(x)
+    print(handle "{net.call(1)} {db.query(1)}" with
+        fn Fail.raise(Timeout(t)) "timed out {t}" end
+        fn Fail.raise(_) "other" end
+    end)
+    print(NetError.Timeut(3))
+end

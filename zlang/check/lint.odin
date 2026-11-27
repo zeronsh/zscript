@@ -173,8 +173,8 @@ lint_unwrap_or :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Match_E, src: st
 	for arm, i in v.arms {
 		cp, ok := arm.pat.v.(syntax.Ctor_P)
 		if !ok do return
-		if cp.name == "Some" && len(cp.args) == 1 do some_arm = i
-		else if cp.name == "None" do none_arm = i
+		if cp.name == "Option.Some" && len(cp.args) == 1 do some_arm = i
+		else if cp.name == "Option.None" do none_arm = i
 	}
 	if some_arm < 0 || none_arm < 0 do return
 	bind, isb := v.arms[some_arm].pat.v.(syntax.Ctor_P).args[0].v.(syntax.Bind_P)

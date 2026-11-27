@@ -124,6 +124,13 @@ function f(x, ...). ` + "`zl sig`" + ` lists every method of a type.`},
 	{"Z0210", "ambiguous method", `Several types define this method and the receiver's type is not known at this
 point. Annotate the parameter or binding: fn total(xs: List<Int>) ... end.`},
 	{"Z0209", "method without receiver", `A method's first parameter is the value: fn Point.norm(p) ... end, called p.norm().`},
+	{"Z0211", "ambiguous constructor", `Several types declare a constructor with this name, and nothing here says
+which one is meant. A constructor belongs to its type, so qualify it:
+    fail(NetError.Timeout(ms))
+    fn Fail.raise(DbError.Timeout(ms)) "db timed out" end
+A bare name is fine when it is unique, when the expected type decides it
+(e: DbError = Timeout(5), a pattern against a known scrutinee), or when the
+current file declares it.`},
 	{"Z0230", "no such module member", `The module has no top-level function or value with this name. ` + "`zl sig module.zl`" + ` lists them.`},
 	{"Z0231", "not exported", `When a module has export({ ... }), only the listed names are visible as alias.name.
 Add the name to the export list, or use what the module exports.`},

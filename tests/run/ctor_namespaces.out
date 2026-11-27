@@ -1,0 +1,10 @@
+ok rows
+db timed out after 70
+net timed out after 200
+db locked
+locked
+open
+Timeout(5)
+true
+[Timeout(1), Refused]
+3

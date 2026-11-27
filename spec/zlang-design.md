@@ -110,6 +110,7 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 62 | Primitives `Char`, `Bytes`, `I8`…`U64`, `F32` (§3.2) | **Changed / staged** | No `Char`: a character is a one-scalar `String` (`s.chars()`), with `codes()` and `String.fromCodes` for code points. A separate type would double the text API for no gain in an application language (Python and JavaScript manage without one). `Bytes` and the sized numeric types are staged to the native-buffer and FFI milestone, where their widths matter (host data, binary I/O, numeric kernels in T3). Until then `Int` (`I64`) and `Float` (`F64`) are exact for every program the bootstrap can express. Trigger: the first host or file API that exchanges binary data. |
 | 63 | `Row.map` / `Row.fold` with Rose-style typing (§5.6) | **Staged** | The motivating case, `Async.all` over a record of thunks, is typed exactly by elaborating it into a supervised scope with one fiber per field and a record of their results. No type-level row functions are needed. General `Row.map`/`Row.fold` (for `Json.decode` of records and form builders) arrive with their first consumer. |
 | 64 | Parallel workers share immutable values through refcounts that turn atomic when shared (§6.4) | **Bootstrap deviation** | Under the tracing collector, each worker has its own heap and VM, and values cross by deep copy (in, and back in order). Each object records its heap and a collector marks only its own, so threads never race on the heap. Send is checked as specified (no effects; no `Ref`, `Channel`, `Fiber` or function captured). Copying costs O(input + output) per call. Under Perceus (§10) the specified design (shared immutable values with atomic refcounts) replaces the copies. Until then, the copy cost is measurable and `Parallel.map` is for CPU-bound blocks. |
+| 65 | Constructor names are global (implicit in §3.4) | **Changed** | A constructor belongs to its type, and its identity is `Type.Ctor`. A bare name resolves by uniqueness, then the expected type, then the current file; otherwise it is ambiguous (Z0211) and the fix qualifies it. Prior art: OCaml's type-directed disambiguation of constructors, Swift's `.case` against a contextual type, Rust's `Enum::Variant`. Global names would let one module break another by declaring a common name like `Timeout`, and qualification only on collision would make a constructor's identity depend on which modules exist, which hot reload cannot afford. Type names remain global across modules (see the regret table). |
 
 ---
 
@@ -372,6 +373,7 @@ handlerDecl ::= 'handler' Name ('(' params ')')? ':' type block? clause* 'end'  
 clause      ::= 'fn' opRef '(' patterns? ')' ('with' name)? block 'end'
 handleExpr  ::= 'handle' (expr | NEWLINE block) 'with' (handlerRef | valueExpr | clause)* 'end'   -- valueExpr: a handler value (§4.4)
 matchExpr   ::= 'match' expr 'with' (pattern ('if' expr)? 'then' block)* 'end'
+ctorRef     ::= Upper ('.' Upper)?                         -- `Some`, `NetError.Timeout` (§3.4)
 ifExpr      ::= 'if' expr 'then' block ('else' block)? 'end'
 doBlock     ::= 'do' ('|' params '|')? block 'end'
 lambda      ::= ident '=>' expr | '(' params ')' '=>' expr | '=>' expr | '.' ident
@@ -448,6 +450,8 @@ end
 ```
 
 Constructors are nominal: each belongs to exactly one type. A value of type `Shape` may be *refined* to a subset of its constructors (§5.3).
+
+A constructor's identity is `Type.Ctor`, so two modules may each declare `Timeout`, and adding a module never changes the identity of a constructor that already exists (hot reload keys live values by it, §11.4). Source may always write `NetError.Timeout`, in expressions and patterns. A bare `Timeout` resolves, in order, to: the only constructor with that name; the constructor of the expected type (an annotated binding, a parameter, a pattern's scrutinee, the error types a `Fail.raise` clause can receive); the one declared in the current file. Anything else is ambiguous (Z0211), and the fixes offer each qualified form. Values print the bare name.
 
 ## 3.5 Tuples, lists, maps
 
@@ -1387,6 +1391,7 @@ These are **targets**, not measurements. Each will be evaluated on named referen
 | Parallelism | One worker per core, `Send` inferred, atomic RC only once shared |
 | Memory | Perceus RC with borrowing and reuse, mutable value semantics, type-directed cycle collection, scope arenas, no tracing GC |
 | Maps | Persistent sorted maps (AVL), structural key order, value semantics |
+| Constructors | Namespaced by type (`Type.Ctor` identity); bare names resolve by uniqueness, expected type, then current file (Z0211 otherwise) |
 | Continuations | Copy-out of live slots; lazy thaw; one mechanism for one-shot and multi-shot |
 | Bytecode | Typed-register ZBC, verified in one linear pass, mmap-executable, the canonical artifact |
 | Tiers | T0 oracle; T1/T1p interpreter; T2 copy-and-patch; T3 SSA with ægraphs. T1 and T2 are generated from one opcode DSL. |
@@ -1422,7 +1427,7 @@ The standard is "nothing left you wish you'd done differently". This section lis
 | The foreign-idiom table misses what agents actually write | Hand-written table covering the most common constructs from about ten languages | Unrecognized-construct parse errors are more than 5% of first-attempt agent diagnostics in transcript sampling | A data-driven table regenerated from transcripts, with each entry tested by a check test |
 | Re-inference for deferred methods costs compile time | Up to three passes per SCC, only when an ambiguity was learned | More than 5% of SCCs in the reference corpus need a second pass, or the pass count shows up in the compile-time profile | Constraint-based deferral: suspend the call's constraints in a worklist instead of re-running the SCC |
 | The interim tracing collector is mistaken for the design | Precise mark-sweep at safepoints | Pause times above 1 ms at the reference heap size, or any production use before Perceus | Perceus RC with borrowing and reuse on a Core IR (§10). Keep the collector only for the cycle-capable types of §10.4. |
-| Global constructor names collide with the prelude and between modules | The prelude uses distinctive names (`FileNotFound`) | A second collision reported against the prelude or `std` | Type-directed constructor disambiguation with module-local constructor namespaces |
+| Type names are global across modules (constructors are namespaced by their type, register 65) | One namespace for types, effects and handlers | Two packages in one program declare the same type name, or an agent hits Z0206 on a type it did not write | Module-qualified type identity (`net.Error`) with the same resolution order as constructors: unique, then expected, then current file |
 | Escape analysis treats calls through function values as blocks | A dynamic Z0907 check covers that boundary | A Z0907 defect in real code that static modes would have caught | Mode polymorphism in function types |
 | Abilities dispatch on the run-time type, so records can't implement them | Bootstrap dispatch for variants and built-ins; constraints are fully typed | A real program wants an ability on a record type, or ability dispatch shows up in profiles | Dictionary passing with specialization (§8.3), which also serves records |
 | Error sets close when a handled body's remainder is forwarded | Row-encoded sets, final at the `handle` | A correct program inside a recursive component is rejected with a set conflict | Flix-style Boolean unification over constructor sets |

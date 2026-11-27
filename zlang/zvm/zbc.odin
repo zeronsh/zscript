@@ -17,7 +17,7 @@ import "core:strings"
 // in range; code cannot run off its end). The typed-register verification of §8.7, which
 // would make untrusted ZBC memory-safe, is not implemented yet: load only ZBC you built.
 
-ZBC_MAGIC :: "ZBC3" // 2: hand-written instances; 3: ability method table
+ZBC_MAGIC :: "ZBC4" // 2: hand-written instances; 3: ability method table; 4: constructors keyed `Type.Ctor`
 
 Source_File :: struct {
 	path, text: string,

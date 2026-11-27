@@ -1,0 +1,12 @@
+type DbError
+    Timeout(Int)
+    Locked
+end
+
+fn query(ms)
+    if ms > 50 then fail(Timeout(ms)) end
+    if ms < 0 then fail(Locked) end
+    "rows"
+end
+
+export({ query })

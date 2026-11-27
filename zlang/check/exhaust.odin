@@ -37,7 +37,7 @@ lower_pat :: proc(c: ^Checker, p: ^syntax.Pattern) -> ^SPat {
 	case syntax.Bool_P:
 		out^ = SPat{kind = .Ctor, name = v.value ? "true" : "false", group = "Bool"}
 	case syntax.Ctor_P:
-		ci, ok := c.ctors[v.name]
+		ci, ok := lookup_ctor(c, v.name)
 		if !ok {
 			out.kind = .Wild
 			return out
@@ -46,7 +46,7 @@ lower_pat :: proc(c: ^Checker, p: ^syntax.Pattern) -> ^SPat {
 		for i in 0 ..< ci.arity {
 			args[i] = i < len(v.args) ? lower_pat(c, v.args[i]) : &WILD
 		}
-		out^ = SPat{kind = .Ctor, name = v.name, group = ci.type_name, args = args}
+		out^ = SPat{kind = .Ctor, name = ci.key, group = ci.type_name, args = args}
 	case syntax.Record_P:
 		// A record type has exactly one constructor. Its fields are aligned to the field
 		// universe of the match (every field any record pattern in it names); a field this
@@ -123,9 +123,13 @@ group_ctors :: proc(c: ^Checker, group: string) -> (names: []string, arities: []
 		return REC_CTOR[:], ar
 	}
 	ti := c.types[group]
-	names = ti.ctors[:]
+	names = make([]string, len(ti.ctors), context.temp_allocator)
 	ar := make([]int, len(names), context.temp_allocator)
-	for n, i in names do ar[i] = c.ctors[n].arity
+	for n, i in ti.ctors {
+		ci := c.ctors[fmt.tprintf("%s.%s", group, n)]
+		names[i] = ci.key
+		ar[i] = ci.arity
+	}
 	return names, ar
 }
 
@@ -217,7 +221,7 @@ missing :: proc(c: ^Checker, rows: [dynamic]Row, n: int) -> (witness: []^SPat, f
 c_rec_fields_for_print: []string
 
 @(private)
-spat_string :: proc(b: ^strings.Builder, p: ^SPat) {
+spat_string :: proc(c: ^Checker, b: ^strings.Builder, p: ^SPat) {
 	switch p.kind {
 	case .Wild, .Lit:
 		strings.write_string(b, "_")
@@ -233,12 +237,12 @@ spat_string :: proc(b: ^strings.Builder, p: ^SPat) {
 			for cur.kind == .Ctor && cur.name == "::" {
 				if !first do strings.write_string(b, ", ")
 				first = false
-				spat_string(b, cur.args[0])
+				spat_string(c, b, cur.args[0])
 				cur = cur.args[1]
 			}
 			if !(cur.kind == .Ctor && cur.name == "[]") {
 				strings.write_string(b, ", ...")
-				if cur.kind != .Wild do spat_string(b, cur)
+				if cur.kind != .Wild do spat_string(c, b, cur)
 				else do strings.write_string(b, "_")
 			}
 			strings.write_byte(b, ']')
@@ -252,17 +256,17 @@ spat_string :: proc(b: ^strings.Builder, p: ^SPat) {
 			for a, i in p.args {
 				if i > 0 do strings.write_string(b, ", ")
 				if !tuple do fmt.sbprintf(b, "%s: ", c_rec_fields_for_print[i])
-				spat_string(b, a)
+				spat_string(c, b, a)
 			}
 			strings.write_string(b, tuple ? ")" : " }")
 			return
 		}
-		strings.write_string(b, p.name)
+		strings.write_string(b, p.group == "Bool" ? p.name : ctor_display(c, p.name))
 		if len(p.args) > 0 {
 			strings.write_byte(b, '(')
 			for a, i in p.args {
 				if i > 0 do strings.write_string(b, ", ")
-				spat_string(b, a)
+				spat_string(c, b, a)
 			}
 			strings.write_byte(b, ')')
 		}
@@ -292,7 +296,7 @@ check_exhaustive :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Match_E, scrut
 	w, found := missing(c, rows, 1)
 	if !found do return
 	b := strings.builder_make()
-	spat_string(&b, w[0])
+	spat_string(c, &b, w[0])
 	wit := strings.to_string(b)
 	n: Namer
 	d := err(c, "Z0307", v.scrutinee.span, "`match` is not exhaustive: `%s` is not covered (scrutinee type `%s`)", wit, type_string(&c.s, scrut, &n))

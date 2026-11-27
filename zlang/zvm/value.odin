@@ -217,7 +217,7 @@ write_val :: proc(b: ^strings.Builder, v: Val, top: bool) {
 			return
 		}
 		c := as_ctor(v)
-		strings.write_string(b, c.ctor.name)
+		strings.write_string(b, short_ctor_name(c.ctor.name))
 		if len(c.args) > 0 {
 			strings.write_byte(b, '(')
 			for a, i in c.args {
@@ -323,14 +323,14 @@ compare :: proc(a, b: Val) -> int {
 is_map :: proc(v: Val) -> bool {
 	if v.tag != .Ctor do return false
 	n := as_ctor(v).ctor.name
-	return n == "MapNode" || n == "MapEmpty"
+	return n == "Map.MapNode" || n == "Map.MapEmpty"
 }
 
 map_entries :: proc(v: Val) -> [dynamic]Val {
 	out := make([dynamic]Val, context.temp_allocator)
 	walk :: proc(v: Val, out: ^[dynamic]Val) {
 		c := as_ctor(v)
-		if c.ctor.name != "MapNode" do return
+		if c.ctor.name != "Map.MapNode" do return
 		walk(c.args[0], out)
 		append(out, c.args[1], c.args[2])
 		walk(c.args[3], out)
@@ -389,3 +389,9 @@ intern_shape :: proc(sh: ^Shapes, sorted_names: []string) -> ^Shape {
 // Unused import guard for syntax in this file.
 @(private)
 _syntax_marker :: proc(_: ^syntax.Expr) {}
+
+// A constructor's identity is `Type.Ctor`; values print the name source writes: `Some(1)`.
+short_ctor_name :: proc(key: string) -> string {
+	for i in 0 ..< len(key) do if key[i] == '.' do return key[i + 1:]
+	return key
+}

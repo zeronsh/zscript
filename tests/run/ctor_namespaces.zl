@@ -1,0 +1,39 @@
+-- Constructors belong to their type (spec §3.4): two modules both declare `Timeout`.
+net = import("lib/net")
+db = import("lib/db")
+
+type Phase
+    Locked -- shares a name with `DbError.Locked`; this file's declaration shadows
+    Open
+end
+
+fn describe(p)
+    match p with
+        Locked then "locked"
+        Open then "open"
+    end
+end
+
+fn fetch(ms)
+    handle "{net.call(ms)} {db.query(ms)}" with
+        fn Fail.raise(NetError.Timeout(t)) "net timed out after {t}" end
+        fn Fail.raise(DbError.Timeout(t)) "db timed out after {t}" end
+        fn Fail.raise(Refused) "refused" end
+        fn Fail.raise(DbError.Locked) "db locked" end
+    end
+end
+
+fn main()
+    print(fetch(10))
+    print(fetch(70))
+    print(fetch(200))
+    print(fetch(-1))
+    print(describe(Locked))
+    print(describe(Phase.Open))
+    -- the expected type picks the constructor
+    e: DbError = Timeout(5)
+    print(e)
+    print(e == DbError.Timeout(5))
+    print([NetError.Timeout(1), NetError.Refused])
+    print(Option.Some(3).unwrapOr(0))
+end

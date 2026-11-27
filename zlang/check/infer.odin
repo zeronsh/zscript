@@ -39,7 +39,7 @@ infer_inner :: proc(c: ^Checker, e: ^syntax.Expr, expected: Type_Id) -> Type_Id 
 		return t
 	case syntax.Ident_E:
 		if expected != 0 && eta_expand_latent(c, e, expected) do return infer_lambda(c, e, &e.v.(syntax.Lambda_E), expected)
-		return infer_ident(c, e, &v)
+		return infer_ident(c, e, &v, expected)
 	case syntax.List_E:
 		// the expected element type flows into the elements (a list of blocks gets its
 		// blocks' latent effects from the parameter type, like a single block argument)
@@ -65,7 +65,7 @@ infer_inner :: proc(c: ^Checker, e: ^syntax.Expr, expected: Type_Id) -> Type_Id 
 		expect_type(c, it, s.t_int, v.index.span, "a list index")
 		return elem
 	case syntax.Call_E:
-		return infer_call(c, e, &v)
+		return infer_call(c, e, &v, expected)
 	case syntax.Lambda_E:
 		return infer_lambda(c, e, &v, expected)
 	case syntax.Binary_E:
@@ -117,6 +117,7 @@ all_names :: proc(c: ^Checker) -> [dynamic]string {
 @(private)
 unknown_name :: proc(c: ^Checker, span: Span, name: string) -> Type_Id {
 	is_upper := len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z'
+	if is_upper && strings.index_byte(name, '.') >= 0 do return unknown_qualified_ctor(c, span, name)
 	if is_upper {
 		if _, ok := c.effects[name]; ok {
 			d := err(c, "Z0202", span, "`%s` is an effect; call one of its operations: `%s.op(...)`", name, name)
@@ -131,7 +132,7 @@ unknown_name :: proc(c: ^Checker, span: Span, name: string) -> Type_Id {
 			return c.s.t_error
 		}
 		cands := make([dynamic]string, context.temp_allocator)
-		for k in c.ctors do append(&cands, k)
+		for k in c.ctor_names do append(&cands, k)
 		d := err(c, "Z0202", span, "unknown constructor `%s`", name)
 		if sug := diag.suggest(name, cands[:]); sug != "" {
 			diag.with_fix(d, fmt.tprintf("did you mean `%s`?", sug), span, sug, .Review)
@@ -159,7 +160,7 @@ unknown_name :: proc(c: ^Checker, span: Span, name: string) -> Type_Id {
 }
 
 @(private)
-infer_ident :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Ident_E) -> Type_Id {
+infer_ident :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Ident_E, expected: Type_Id = 0) -> Type_Id {
 	s := &c.s
 	if l := lookup_local(c, v.name); l != nil {
 		l.used = true
@@ -189,16 +190,17 @@ infer_ident :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Ident_E) -> Type_Id
 		}
 	}
 	if _, ish := c.handlers[v.name]; ish {
-		if _, isctor := c.ctors[v.name]; !isctor {
+		if !is_ctor_name(c, v.name) {
 			// `cache = LiveUsers`: a handler with no parameters, used as a value
 			callee := syntax.new_expr(e.span, syntax.Ident_E{name = v.name})
 			e.v = syntax.Call_E{callee = callee}
 			return infer_handler_value(c, e, &e.v.(syntax.Call_E), callee.v.(syntax.Ident_E).name)
 		}
 	}
-	if ci, ok := c.ctors[v.name]; ok {
+	if key, ok := resolve_ctor(c, v.name, e.span, expected); ok {
+		v.name = key
 		v.res = .Ctor
-		return instantiate(s, ci.scheme, c.level)
+		return instantiate(s, c.ctors[key].scheme, c.level)
 	}
 	v.res = .Unresolved
 	return unknown_name(c, e.span, v.name)
@@ -439,7 +441,7 @@ raised_ctor :: proc(e: ^syntax.Expr) -> string {
 }
 
 @(private)
-infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> Type_Id {
+infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Type_Id = 0) -> Type_Id {
 	s := &c.s
 	if v.injected {
 		// re-inference (deferred method resolution): undo the receiver rewrite
@@ -488,23 +490,25 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> Type_Id {
 			return fn.a
 		}
 		if ti, ok := c.types[name]; ok && ti.is_record {
-			if _, isctor := c.ctors[name]; !isctor do return infer_record_construct(c, e, v, name, ti)
+			if !is_ctor_name(c, name) do return infer_record_construct(c, e, v, name, ti)
 		}
 		if _, ish := c.handlers[name]; ish {
-			if _, isctor := c.ctors[name]; !isctor do return infer_handler_value(c, e, v, name)
+			if !is_ctor_name(c, name) do return infer_handler_value(c, e, v, name)
 		}
-		if ci, ok := c.ctors[name]; ok {
+		if key, ok := resolve_ctor(c, name, v.callee.span, expected); ok {
+			ci := c.ctors[key]
 			v.kind = .Ctor
-			v.target = name
+			v.target = key
+			cv.name = key
 			cv.res = .Ctor
 			t := instantiate(s, ci.scheme, c.level)
 			if ci.arity == 0 {
-				d := err(c, "Z0303", e.span, "constructor `%s` takes no arguments; write `%s`", name, name)
-				diag.with_fix(d, "remove the parentheses", e.span, name)
+				d := err(c, "Z0303", e.span, "constructor `%s` takes no arguments; write `%s`", ci.name, ci.name)
+				diag.with_fix(d, "remove the parentheses", e.span, ctor_display(c, key))
 				return t
 			}
 			fn := node(s, t)
-			check_args(c, fn.args, v.args[:], e.span, fmt.tprintf("constructor `%s`", name))
+			check_args(c, fn.args, v.args[:], e.span, fmt.tprintf("constructor `%s`", ci.name))
 			return fn.a
 		}
 	case syntax.Field_E:
@@ -521,7 +525,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> Type_Id {
 		}
 		// `T.f(args)`: a static function of type `T` (also when `T` names its constructor,
 		// as in `type Semaphore  Semaphore(...) end` with `fn Semaphore.new`)
-		if id, ok := cv.object.v.(syntax.Ident_E); ok && is_upper(id.name) && (!(id.name in c.ctors) || fmt.tprintf("%s.%s", id.name, cv.name) in c.globals) {
+		if id, ok := cv.object.v.(syntax.Ident_E); ok && is_upper(id.name) && (!(id.name in c.ctor_names) || fmt.tprintf("%s.%s", id.name, cv.name) in c.globals) {
 			if ei, isfx := c.effects[id.name]; isfx {
 				if _, is_op := ei.ops[cv.name]; is_op || !(fmt.tprintf("%s.%s", id.name, cv.name) in c.globals) {
 					v.kind = .Op
@@ -563,9 +567,9 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> Type_Id {
 		if cv.name == "orFail" && len(v.args) == 0 {
 			span := e.span
 			m := syntax.Match_E{scrutinee = cv.object}
-			ok_p := syntax.Ctor_P{name = "Ok"}
+			ok_p := syntax.Ctor_P{name = "Result.Ok"}
 			append(&ok_p.args, syntax.new_pat(span, syntax.Bind_P{name = "$ok"}))
-			err_p := syntax.Ctor_P{name = "Err"}
+			err_p := syntax.Ctor_P{name = "Result.Err"}
 			append(&err_p.args, syntax.new_pat(span, syntax.Bind_P{name = "$err"}))
 			raise := syntax.Call_E{callee = syntax.new_expr(span, syntax.Ident_E{name = "fail"})}
 			append(&raise.args, syntax.new_expr(span, syntax.Ident_E{name = "$err"}))
@@ -752,7 +756,7 @@ infer_record_construct :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, 
 	}
 	none_expr :: proc(span: Span) -> ^syntax.Expr {
 		x := new(syntax.Expr)
-		x^ = syntax.Expr{span = span, v = syntax.Ident_E{name = "None"}}
+		x^ = syntax.Expr{span = span, v = syntax.Ident_E{name = "Option.None"}}
 		return x
 	}
 	// an `Option` field without a default starts as `None` (as it does when a reload adds it)
@@ -1296,7 +1300,7 @@ check_pattern :: proc(c: ^Checker, p: ^syntax.Pattern, ty: Type_Id) {
 	case syntax.Unit_P:
 		expect_type(c, ty, s.t_unit, p.span, "a `()` pattern")
 	case syntax.Ctor_P:
-		ci, ok := c.ctors[v.name]
+		ci, ok := resolve_ctor_pattern(c, p, ty)
 		if !ok {
 			unknown_name(c, p.span, v.name)
 			for a in v.args do check_pattern(c, a, s.t_error)

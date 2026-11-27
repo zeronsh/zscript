@@ -201,7 +201,7 @@ write_value :: proc(b: ^strings.Builder, v: Value, top: bool) {
 			strings.write_string(b, " }")
 			return
 		}
-		strings.write_string(b, x.name)
+		strings.write_string(b, short_ctor_name(x.name))
 		if len(x.args) > 0 {
 			strings.write_byte(b, '(')
 			for a, i in x.args {
@@ -354,14 +354,14 @@ kind_rank :: proc(v: Value) -> int {
 
 is_map :: proc(v: Value) -> bool {
 	c, ok := v.(^Ctor_V)
-	return ok && (c.name == "MapNode" || c.name == "MapEmpty")
+	return ok && (c.name == "Map.MapNode" || c.name == "Map.MapEmpty")
 }
 
 map_entries :: proc(v: Value) -> [dynamic]Value {
 	out := make([dynamic]Value)
 	walk :: proc(v: Value, out: ^[dynamic]Value) {
 		c := v.(^Ctor_V)
-		if c.name != "MapNode" do return
+		if c.name != "Map.MapNode" do return
 		walk(c.args[0], out)
 		append(out, c.args[1], c.args[2])
 		walk(c.args[3], out)
@@ -381,4 +381,10 @@ is_tuple :: proc(r: ^Record_V) -> bool {
 		if _, ok := record_get(r, fmt.tprintf("_%d", i)); !ok do return false
 	}
 	return true
+}
+
+// A constructor's identity is `Type.Ctor`; values print the name source writes: `Some(1)`.
+short_ctor_name :: proc(key: string) -> string {
+	for i in 0 ..< len(key) do if key[i] == '.' do return key[i + 1:]
+	return key
 }

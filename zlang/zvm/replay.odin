@@ -86,7 +86,7 @@ quoted :: proc(args: []string) -> string {
 }
 
 // A value as tagged JSON: {"i":1} {"f":1.5} {"b":true} {"s":"…"} {"u":0} {"l":[…]}
-// {"c":"Some","a":[…]} {"r":{"name":…}}.
+// {"c":"Option.Some","a":[…]} {"r":{"name":…}}.
 encode_val :: proc(b: ^strings.Builder, v: Val) {
 	switch v.tag {
 	case .Unit:  strings.write_string(b, `{"u":0}`)

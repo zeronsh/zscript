@@ -1117,7 +1117,8 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 		return new_expr(t.span, Ident_E{name = w})
 	case .Upper:
 		advance(p)
-		return new_expr(t.span, Ident_E{name = text(p, t)})
+		name, span := qualified_ctor(p, t)
+		return new_expr(span, Ident_E{name = name})
 	case .LParen:
 		if is_lambda_parens(p) {
 			advance(p)
@@ -1523,6 +1524,18 @@ parse_string_lit :: proc(p: ^Parser, t: Token) -> ^Expr {
 
 // ---------------------------------------------------------------- patterns
 
+// `Type.Ctor`: a constructor qualified by its type (spec §3.4). Two capitalized names joined
+// by a dot can't be anything else: methods and operations are lowercase.
+@(private)
+qualified_ctor :: proc(p: ^Parser, t: Token) -> (string, Span) {
+	if peek(p).kind == .Dot && peek(p, 1).kind == .Upper {
+		advance(p)
+		c := advance(p)
+		return fmt.aprintf("%s.%s", text(p, t), text(p, c)), diag.span_join(t.span, c.span)
+	}
+	return text(p, t), t.span
+}
+
 @(private)
 parse_pattern :: proc(p: ^Parser) -> ^Pattern {
 	t := peek(p)
@@ -1534,8 +1547,8 @@ parse_pattern :: proc(p: ^Parser) -> ^Pattern {
 		return new_pat(t.span, Bind_P{name = w})
 	case .Upper:
 		advance(p)
-		c := Ctor_P{name = text(p, t)}
-		end_span := t.span
+		name, end_span := qualified_ctor(p, t)
+		c := Ctor_P{name = name}
 		if accept(p, .LParen) {
 			for !at(p, .RParen) && !at(p, .EOF) {
 				append(&c.args, parse_pattern(p))

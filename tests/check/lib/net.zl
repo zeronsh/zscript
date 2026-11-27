@@ -1,0 +1,11 @@
+type NetError
+    Timeout(Int)
+    Refused
+end
+
+fn call(ms)
+    if ms > 100 then fail(Timeout(ms)) end
+    "ok"
+end
+
+export({ call })
