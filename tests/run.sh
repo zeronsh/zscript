@@ -200,6 +200,20 @@ if command -v go >/dev/null 2>&1; then
   fi
   rm -rf "$oracle_dir"
 fi
+# zl fix never changes behaviour (spec §13.1, register 100): every run test, fixed in place
+# (a copy beside it, so its imports resolve), still prints its golden output
+fix_changed=0; fix_bad=""
+for f in tests/run/*.zl; do
+  grep -q '^-- run-args:\|^-- expect-exit:\|^-- engines:' "$f" && continue
+  c="tests/run/zzfixtmp_$(basename "$f")"; cp "$f" "$c"
+  $ZL fix "$c" >/dev/null 2>&1
+  if ! cmp -s "$f" "$c"; then
+    fix_changed=$((fix_changed+1))
+    diff -q <($ZL run "$c" 2>/dev/null) "${f%.zl}.out" >/dev/null || fix_bad="$fix_bad $f"
+  fi
+  rm -f "$c"
+done
+if [[ -z "$fix_bad" ]]; then pass=$((pass+1)); echo "PASS zl fix preserves behaviour ($fix_changed programs rewritten)"; else fail=$((fail+1)); echo "FAIL zl fix changed behaviour:$fix_bad"; fi
 # zl fix: a foreign-style draft becomes idiomatic; review-level fixes are left alone
 # (with a `.out`, the fixed program must also run and print it)
 for draft in tests/fix/*.zl; do

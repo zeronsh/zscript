@@ -172,7 +172,8 @@ unknown_name :: proc(c: ^Checker, span: Span, name: string) -> Type_Id {
 		_, is_eff := c.effects[up]
 		_, is_ty := c.types[up]
 		if is_eff || is_ty {
-			diag.with_fix(d, fmt.tprintf("capitalize: `%s`", up), span, up, .Machine)
+			// for review: the name may be a module whose import failed, not the type
+			diag.with_fix(d, fmt.tprintf("capitalize: `%s`", up), span, up, .Review)
 			return c.s.t_error
 		}
 	}
