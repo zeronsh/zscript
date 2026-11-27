@@ -328,7 +328,9 @@ parse_type_decl :: proc(p: ^Parser) -> ^Type_Decl {
 	}
 	for {
 		skip_nl(p)
-		if at(p, .End) || at(p, .EOF) do break
+		// a field may be named like a keyword (`end: Int`): a following `:` decides
+		keyword_field := peek(p, 1).kind == .Colon && peek(p).kind != .Ident && peek(p).kind != .Upper && is_keyword_text(text(p, peek(p)))
+		if (at(p, .End) && !keyword_field) || at(p, .EOF) do break
 		t := peek(p)
 		if t.kind == .Upper {
 			advance(p)
@@ -347,7 +349,7 @@ parse_type_decl :: proc(p: ^Parser) -> ^Type_Decl {
 				expect(p, .RParen, "to close the constructor fields")
 			}
 			append(&td.ctors, c)
-		} else if t.kind == .Fn {
+		} else if t.kind == .Fn && !keyword_field {
 			// an ability's method signature: `fn area(self) -> Float` (no body)
 			advance(p)
 			name := expect(p, .Ident, "for the method name")
@@ -364,7 +366,7 @@ parse_type_decl :: proc(p: ^Parser) -> ^Type_Decl {
 				_ = d
 			}
 			append(&td.sigs, sig)
-		} else if t.kind == .Ident && peek(p, 1).kind == .Colon {
+		} else if (t.kind == .Ident || keyword_field) && peek(p, 1).kind == .Colon {
 			advance(p)
 			advance(p)
 			f := Field_T{name = text(p, t), ty = parse_type(p), span = t.span}
@@ -1040,7 +1042,7 @@ parse_postfix :: proc(p: ^Parser) -> ^Expr {
 		#partial switch k {
 		case .Dot:
 			advance(p)
-			name := expect(p, .Ident, "after `.`")
+			name := expect_field_name(p, "after `.`")
 			e = new_expr(diag.span_join(e.span, name.span), Field_E{object = e, name = text(p, name), name_span = name.span})
 		case .LParen:
 			advance(p)
@@ -1182,6 +1184,22 @@ parse_use_rest :: proc(p: ^Parser, terms: Terminators, arm_mode: bool, use_span:
 	return rest
 }
 
+is_keyword_text :: proc(w: string) -> bool {
+	if _, is_kw := keyword(w); is_kw do return true
+	return w == "true" || w == "false" || w == "and" || w == "or" || w == "not"
+}
+
+// A field name: an identifier, or a keyword, since data often has fields like `end`, `type`
+// or `match` (JSON, protocols) and a field position can't be confused with the keyword.
+@(private)
+expect_field_name :: proc(p: ^Parser, what: string) -> Token {
+	t := peek(p)
+	if t.kind != .Ident {
+		if is_keyword_text(text(p, t)) do return advance(p)
+	}
+	return expect(p, .Ident, what)
+}
+
 @(private)
 parse_do :: proc(p: ^Parser) -> ^Expr {
 	start := expect(p, .Do, "")
@@ -1309,7 +1327,7 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 	case .Dot:
 		// `.name` accessor function
 		advance(p)
-		name := expect(p, .Ident, "after `.` (accessor functions are written `.field`)")
+		name := expect_field_name(p, "after `.` (accessor functions are written `.field`)")
 		lam := Lambda_E{}
 		append(&lam.params, Param{name = "$it", span = name.span})
 		obj := new_expr(name.span, Ident_E{name = "$it"})
@@ -1378,7 +1396,7 @@ parse_record :: proc(p: ^Parser) -> ^Expr {
 			}
 			r.spread = parse_expr(p)
 		} else {
-			name := expect(p, .Ident, "for a field name")
+			name := expect_field_name(p, "for a field name")
 			fi := Field_Init{name = text(p, name), span = name.span}
 			if accept(p, .Colon) {
 				fi.value = parse_expr(p)
@@ -1808,10 +1826,16 @@ parse_pattern :: proc(p: ^Parser) -> ^Pattern {
 		advance(p)
 		r := Record_P{}
 		for !at(p, .RBrace) && !at(p, .EOF) {
-			n := expect(p, .Ident, "for a field name")
+			n := expect_field_name(p, "for a field name")
 			fp := Field_Pat{name = text(p, n)}
 			if accept(p, .Colon) do fp.pat = parse_pattern(p)
-			else do fp.pat = new_pat(n.span, Bind_P{name = fp.name})
+			else {
+				if n.kind != .Ident {
+					d := diag.error(p.sink, "Z0110", n.span, "`%s` is a keyword, so it can't name a variable; bind the field to another name", fp.name)
+					diag.with_fix(d, "bind it", n.span, fmt.tprintf("%s: %s_", fp.name, fp.name))
+				}
+				fp.pat = new_pat(n.span, Bind_P{name = fp.name})
+			}
 			append(&r.fields, fp)
 			if !accept(p, .Comma) do break
 		}
@@ -1901,7 +1925,7 @@ parse_type :: proc(p: ^Parser) -> ^Type_Expr {
 		advance(p)
 		r := Record_T{}
 		for !at(p, .RBrace) && !at(p, .EOF) {
-			n := expect(p, .Ident, "for a field name")
+			n := expect_field_name(p, "for a field name")
 			expect(p, .Colon, "after the field name")
 			append(&r.fields, Field_T{name = text(p, n), ty = parse_type(p)})
 			if !accept(p, .Comma) do break

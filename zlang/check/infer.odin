@@ -1,6 +1,7 @@
 package check
 
 import "../diag"
+import "../native"
 import "../syntax"
 import "core:fmt"
 import "core:slice"
@@ -613,6 +614,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 				fn := node(s, t)
 				v.kind = .Global
 				v.target = strings.clone(key)
+				if key == "Regex.new" && len(v.args) == 1 do check_regex_literal(c, v.args[0])
 				elaborate_options(c, fn.args, &v.args, e.span)
 				check_args(c, fn.args, v.args[:], e.span, fmt.tprintf("`%s`", key))
 				require_row(c, fn.b, e.span, fmt.tprintf("the effects of `%s`", key))
@@ -693,7 +695,7 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 			cands := make([dynamic]string, context.temp_allocator)
 			for o in owners {
 				ti, isrec := c.types[o]
-				if !isrec || !ti.is_record do continue
+				if !isrec || !(ti.is_record || (ti.is_alias && ti.record != 0 && node(s, ti.record).kind == .Record)) do continue
 				if record_fits(s, ot, owner_type(c, o)) do append(&cands, o)
 			}
 			if len(cands) == 1 do target = fmt.aprintf("%s.%s", cands[0], f.name)
@@ -1899,4 +1901,20 @@ infer_handle :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Handle_E) -> Type_
 		}
 	}
 	return answer
+}
+
+// `Regex.new("...")` (spec §20.3): the pattern must be a literal, and it is compiled now, so a
+// bad pattern is a compile-time error rather than a failure at run time.
+@(private)
+check_regex_literal :: proc(c: ^Checker, arg: ^syntax.Expr) {
+	lit, ok := arg.v.(syntax.Str_E)
+	if !ok {
+		d := err(c, "Z0217", arg.span, "`Regex.new` takes a string literal, so the pattern can be checked at compile time")
+		diag.with_help(d, "for a pattern computed at run time, use `Regex.parse(pattern)`, which raises `Fail<RegexError>`")
+		return
+	}
+	if _, msg, at := native.regex_get(lit.value); msg != "" {
+		d := err(c, "Z0216", arg.span, "invalid regular expression: %s (at character %d of the pattern)", msg, at)
+		diag.with_help(d, "Zlang uses RE2 syntax, which matches in linear time: no backreferences or lookaround")
+	}
 }

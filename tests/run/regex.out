@@ -1,0 +1,21 @@
+Regex("(?P<key>\\w+)=(?P<val>\\d+)")
+true
+false
+Some("alpha=42 3 11 Some(\"alpha\") Some(\"42\") None")
+["a=1", "b=22", "d=333"]
+1:a 22:b
+$ a!
+["a", "b", "c", "d"]
+3
+true
+false
+Some("a")
+Some([Some("abcd"), Some("a"), Some("bcd"), Some("")])
+Some("éé 3 5")
+-a-b-c-
+2
+["one", "two", "three"]
+["def"]
+a<1>b<2>
+invalid at 9: missing `)`
+false

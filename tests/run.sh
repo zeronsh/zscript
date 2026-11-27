@@ -70,6 +70,19 @@ for eng in vm t0; do
   got=$(printf 'a\nb\r\nc' | $ZL run tests/io/stdin.zl --engine $eng 2>/tmp/zl_stdin_err)
   if [[ "$got" == "$(cat tests/io/stdin.out)" ]] && grep -qx "starting" /tmp/zl_stdin_err; then pass=$((pass+1)); echo "PASS stdin and stderr [$eng]"; else fail=$((fail+1)); echo "FAIL stdin and stderr [$eng]"; fi
 done
+# Regex differential fuzz against Go's regexp (RE2), when a Go toolchain is available
+if command -v go >/dev/null 2>&1; then
+  oracle_dir=$(mktemp -d)
+  if (cd tests/regex_oracle && go build -o "$oracle_dir/oracle" . >/dev/null 2>&1); then
+    ok=1
+    for seed in 1 2; do
+      python3 tests/regex_oracle/fuzz.py $seed "$oracle_dir/f.zl" "$oracle_dir/oracle" | grep -q " 0 mismatches" || ok=0
+      CAPS=1 python3 tests/regex_oracle/fuzz.py $seed "$oracle_dir/f.zl" "$oracle_dir/oracle" | grep -q " 0 mismatches" || ok=0
+    done
+    if [[ $ok == 1 ]]; then pass=$((pass+1)); echo "PASS regex vs Go regexp"; else fail=$((fail+1)); echo "FAIL regex vs Go regexp"; fi
+  fi
+  rm -rf "$oracle_dir"
+fi
 # zl fix: a foreign-style draft becomes idiomatic; review-level fixes are left alone
 fixtmp=$(mktemp --suffix=.zl); cp tests/fix/draft.zl "$fixtmp"
 $ZL fix "$fixtmp" >/dev/null 2>&1

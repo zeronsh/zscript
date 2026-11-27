@@ -130,6 +130,7 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 81 | One global namespace shared by the prelude and programs | **Changed (§12.1)** | A program's top-level function or value shadows a prelude one of the same name; prelude code still resolves to its own. Without this, every function added to the prelude (or a private helper such as `check`) could break programs with Z0206. |
 | 82 | `Bytes` (register 62) staged without an API | **Implemented (§20.3)** | An opaque prelude type over the engines' string storage, which holds any bytes: indexing (`b[i]`), shared slices, typed little- and big-endian accessors, `Bytes.build`, hex, Base64 (both alphabets), and `readBytes`/`writeBytes`. Only `toString` validates UTF-8. The constructor is unusable outside the prelude (Z0452), and the prelude's `_`-prefixed helpers are private, so no program can turn arbitrary bytes into a `String`. |
 | 83 | Method calls make dependency components over-approximate | **Fixed (§7.5)** | Before inference a call `x.get()` must depend on every `T.get`, which merged unrelated methods into one component and typed them monomorphically (`Map.get` became `Map<String, Json>`). After a component is inferred, every call is resolved; if the resolved call graph splits it, the parts are inferred again separately, in dependency order, keeping the method hints already learned. Ordering stays conservative, and generality is exact. Cost: one extra inference of a component that splits, which is measured by the same deferred-method trigger (§17). |
+| 84 | Keywords can't name record fields | **Changed (§2.1)** | Field positions (`x.end`, `{ type: 1 }`, record type fields, `.end` accessors) accept keywords, because real data has fields named `end`, `type` and `match`, and a field position can't be mistaken for the keyword. A keyword still can't name a variable, so the pattern shorthand `{ end }` asks for `{ end: e }`. |
 
 ---
 
@@ -1875,7 +1876,7 @@ re.replace(s, "$key")   re.replaceWith(s, m => ...)   re.split(s) -> List<String
 Regex.parse(pattern) -> Regex ! {Fail<RegexError>}  -- for patterns computed at run time
 ```
 
-An invalid literal pattern is a compile-time error (Z0216) with the position inside the pattern.
+An invalid literal pattern is a compile-time error (Z0216) with the position inside the pattern, and `Regex.new` requires a literal (Z0217). Patterns with braces or backslashes read best as raw strings, `Regex.new('''^\d{3}-\d{4}$''')`, because `{` starts an interpolation in an ordinary string. A star over something that can match the empty string compiles as `(x+)?`, as Go's does, and inline flags last to the end of their group across `|`; with those two rules, the engine agrees with Go's `regexp` on every match span and capture in the differential test.
 
 **Collections.** `List<T>`, `Map<K, V>` and `Set<T>` (persistent and sorted, with structural key order, §16), `Deque<T>` (Okasaki's banker's deque: amortized O(1) at both ends) and `Bytes`. The list surface includes `sortBy(key)` and `sortWith(cmp)` (both stable), `groupBy(key) -> Map`, `chunks(n)`, `windows(n)`, `zip`, `indexed`, `partition`, `distinct`, `flatMap`, `sum`, `minBy`, `maxBy` and `find`. A `Set` and a `Deque` print as `Set { 1, 2 }` and `Deque [1, 2]`.
 

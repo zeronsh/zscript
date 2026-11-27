@@ -1,0 +1,29 @@
+-- Regex (spec §20.3): RE2 syntax, linear-time Pike VM; also checked against Go's regexp by tests/regex_oracle.
+fn main()
+    kv = Regex.new("(?P<key>\\w+)=(?P<val>\\d+)")
+    print(kv)
+    print(kv.matches("a=1"))
+    print(kv.matches("nothing here"))
+    m = kv.find("x: alpha=42; beta=7")
+    print(m.map(x => "{x.text} {x.start} {x.end} {x.named("key")} {x.group(2)} {x.group(9)}"))
+    print(kv.findAll("a=1 b=22 c=x d=333").map(x => x.text))
+    print(kv.replace("a=1 b=22", "$val:$key"))
+    print(kv.replace("a=1", "$$ $key!"))
+    print(Regex.new("\\s*,\\s*").split("a , b,c ,d"))
+    print(Regex.new("(?i)hello").findAll("Hello HELLO hello").len())
+    print(Regex.new('''^\d{3}-\d{4}$''').matches("555-1234"))
+    print(Regex.new('''^\d{3}-\d{4}$''').matches("555-12345"))
+    print(Regex.new("a+?").find("aaa").map(x => x.text))
+    print(Regex.new("(a|ab)(c|bcd)(d*)").find("abcd").map(x => x.groups))
+    print(Regex.new("é+").find("caféé!").map(x => "{x.text} {x.start} {x.end}"))
+    print(Regex.new("x*").replace("abc", "-"))
+    print(Regex.new("\\bcat\\b").findAll("cat concat cat.").len())
+    print(Regex.new("(?m)^\\w+").findAll("one\ntwo\nthree").map(x => x.text))
+    print(Regex.new("[^a-c]+").findAll("abcdefabc").map(x => x.text))
+    print(Regex.new("\\d+").replaceWith("a1b22", x => "<{x.text.len()}>"))
+    handle print(Regex.parse("(unclosed")) with
+        fn Fail.raise(InvalidPattern(msg, at)) print("invalid at {at}: {msg}") end
+    end
+    big = "a".repeat(5000)
+    print(Regex.new("(a*)*b").matches(big))
+end

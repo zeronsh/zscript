@@ -1,0 +1,7 @@
+-- expect-codes: Z0216 Z0217
+fn main()
+    p = "a+"
+    print(Regex.new("(unclosed").matches("x"))
+    print(Regex.new(p).matches("a"))
+    print(Regex.new("(a)\\1").matches("aa"))
+end

@@ -1351,8 +1351,14 @@ builtin_arity :: proc(name: string) -> int {
 		return 2
 	case "float_op2", "int_op2":
 		return 3
-	case "json_parse", "json_encode", "json_quote", "json_num", "pretty_value":
+	case "json_parse", "json_encode", "json_quote", "json_num", "pretty_value", "regex_validate":
 		return 1
+	case "regex_split":
+		return 2
+	case "regex_find_all":
+		return 3
+	case "regex_replace":
+		return 4
 	case "url_encode", "url_parse", "csv_parse":
 		return 1
 	case "digest", "ct_equal", "url_decode":
@@ -1640,6 +1646,38 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 			out[i] = new_list(fs)
 		}
 		return ctor_val(vm, "Result.Ok", new_list(out)), true
+	case "regex_validate":
+		_, msg, at := native.regex_get(as_str(args[0]))
+		if msg != "" do return ctor_val(vm, "Result.Err", ctor_val(vm, "RegexError.InvalidPattern", vstr(msg), vint(i64(at)))), true
+		return ctor_val(vm, "Result.Ok", UNIT), true
+	case "regex_find_all":
+		prog, msg, _ := native.regex_get(as_str(args[0]))
+		if msg != "" {fail(vm, "Z0928", "invalid regular expression: %s", msg); return UNIT, false}
+		text := utf8.string_to_runes(as_str(args[1]), context.temp_allocator)
+		ms := native.regex_all(prog, text, int(args[2].i), context.temp_allocator)
+		out := gc_vals(len(ms))
+		for caps, i in ms {
+			groups := gc_vals(prog.ngroups)
+			names := gc_vals(prog.ngroups)
+			for g in 0 ..< prog.ngroups {
+				names[g] = vstr(prog.names[g])
+				if caps[2 * g] < 0 do groups[g] = ctor_val(vm, "Option.None")
+				else do groups[g] = ctor_val(vm, "Option.Some", vstr(native.runes_text(text, caps[2 * g], caps[2 * g + 1], context.temp_allocator)))
+			}
+			out[i] = ctor_val(vm, "MatchData.MatchData", vstr(native.runes_text(text, caps[0], caps[1], context.temp_allocator)), vint(i64(caps[0])), vint(i64(caps[1])), new_list(groups), new_list(names))
+		}
+		return new_list(out), true
+	case "regex_replace":
+		prog, msg, _ := native.regex_get(as_str(args[0]))
+		if msg != "" {fail(vm, "Z0928", "invalid regular expression: %s", msg); return UNIT, false}
+		return vstr(native.regex_replace(prog, as_str(args[1]), as_str(args[2]), args[3].b, context.temp_allocator)), true
+	case "regex_split":
+		prog, msg, _ := native.regex_get(as_str(args[0]))
+		if msg != "" {fail(vm, "Z0928", "invalid regular expression: %s", msg); return UNIT, false}
+		parts := native.regex_split(prog, as_str(args[1]), context.temp_allocator)
+		items := gc_vals(len(parts))
+		for p, i in parts do items[i] = vstr(p)
+		return new_list(items), true
 	case "pretty_value":
 		b := strings.builder_make(context.temp_allocator)
 		write_pretty(&b, args[0], 0)
@@ -1867,3 +1905,4 @@ write_json :: proc(vm: ^VM, b: ^strings.Builder, v: Val) -> bool {
 	}
 	return true
 }
+

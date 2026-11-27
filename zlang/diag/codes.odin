@@ -181,6 +181,14 @@ and the exit status is 1.
         report = summarize(readFile("data.csv"))
         print(report)
     end`},
+	{"Z0216", "invalid regular expression", `Regex.new compiles its pattern at compile time (spec §20.3). Zlang regexes use
+RE2 syntax and match in time linear in the input, so backreferences (\1) and
+lookaround ((?=...), (?<=...)) are not available. Escape a literal metacharacter
+with a backslash; inside a Zlang string the backslash itself is written \\:
+    Regex.new("\\d+\\.\\d+")`},
+	{"Z0217", "Regex.new without a literal", `Regex.new checks its pattern at compile time, so it takes a string literal.
+For a pattern built at run time, use Regex.parse, which raises Fail<RegexError>:
+    re = Regex.parse(userPattern)`},
 	{"Z0230", "no such module member", `The module has no top-level function or value with this name. ` + "`zl sig module.zl`" + ` lists them.`},
 	{"Z0231", "not exported", `When a module has export({ ... }), only the listed names are visible as alias.name.
 Add the name to the export list, or use what the module exports.`},
@@ -449,6 +457,12 @@ time (Z0127); prefer them:
     end`},
 	{"Z0926", "byte out of range (defect)", `Bytes.fromList takes values 0 to 255. Mask a larger value first:
     Bytes.fromList(xs.map(x => x & 0xff))`},
+	{"Z0927", "function in JSON (defect)", `Json.encode works on data: records, lists, maps, variants, strings, numbers,
+booleans, options and bytes. A function value has no JSON form. Encode the data
+the function would produce instead.`},
+	{"Z0928", "invalid regular expression (defect)", `A Regex was built around an invalid pattern without going through Regex.new
+(checked at compile time) or Regex.parse (which raises). This is a bug in the
+runtime or a host binding; please report it.`},
 	{"Z0927", "function in JSON (defect)", `Json.encode works on data: records, lists, maps, variants, strings, numbers,
 booleans, options and bytes. A function value has no JSON form. Encode the data
 the function would produce instead.`},

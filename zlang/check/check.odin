@@ -752,6 +752,11 @@ register_builtins :: proc(c: ^Checker) {
 	builtin(c, "url_decode", {S, B}, con(s, "Option", S))
 	builtin(c, "url_parse", {S}, con(s, "Option", con(s, "UrlData")))
 	builtin(c, "csv_parse", {S}, con(s, "Result", list_of(s, list_of(s, S)), con(s, "CsvError")))
+	// regular expressions (spec §20.3): the pattern string identifies the compiled program
+	builtin(c, "regex_validate", {S}, con(s, "Result", s.t_unit, con(s, "RegexError")))
+	builtin(c, "regex_find_all", {S, S, I}, list_of(s, con(s, "MatchData")))
+	builtin(c, "regex_replace", {S, S, S, B}, S)
+	builtin(c, "regex_split", {S, S}, list_of(s, S))
 	// `x.pretty()` (spec §20.5)
 	pv := gv(c)
 	builtin(c, "pretty_value", {pv}, S)
@@ -1326,7 +1331,7 @@ infer_scc :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int, refining := false)
 			case .Record:
 				if owners, ok := c.methods[a.name]; ok {
 					for o in owners {
-						if ti, isr := c.types[o]; isr && ti.is_record && record_fits(&c.s, a.receiver, owner_type(c, o)) do owner = o
+						if ti, isr := c.types[o]; isr && (ti.is_record || (ti.is_alias && ti.record != 0)) && record_fits(&c.s, a.receiver, owner_type(c, o)) do owner = o
 					}
 				}
 			}
@@ -1594,7 +1599,8 @@ owner_type :: proc(c: ^Checker, owner: string) -> Type_Id {
 	if ti, ok := c.types[owner]; ok {
 		args := make([]Type_Id, ti.nparams)
 		for i in 0 ..< ti.nparams do args[i] = new_var(&c.s, c.level)
-		if ti.is_record {
+		if ti.is_record || (ti.is_alias && ti.record != 0) {
+			// a record type, in block form or as `type X = { ... }` (also any other alias)
 			m := make(map[Type_Id]Type_Id, 4, context.temp_allocator)
 			for p, i in ti.params do m[p] = args[i]
 			return inst_rec(&c.s, ti.record, c.level, &m)

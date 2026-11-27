@@ -20,8 +20,14 @@ builtin_arity :: proc(name: string) -> int {
 		return 2
 	case "float_op2", "int_op2":
 		return 3
-	case "json_parse", "json_encode", "json_quote", "json_num", "pretty_value":
+	case "json_parse", "json_encode", "json_quote", "json_num", "pretty_value", "regex_validate":
 		return 1
+	case "regex_split":
+		return 2
+	case "regex_find_all":
+		return 3
+	case "regex_replace":
+		return 4
 	case "url_encode", "url_parse", "csv_parse":
 		return 1
 	case "digest", "ct_equal", "url_decode":
@@ -159,6 +165,46 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 		}
 		out.items = items
 		return ctor("Result.Ok", out), true
+	case "regex_validate":
+		_, msg, at := native.regex_get(args[0].(string))
+		if msg != "" do return ctor("Result.Err", ctor("RegexError.InvalidPattern", msg, i64(at))), true
+		return ctor("Result.Ok", Unit_V{}), true
+	case "regex_find_all":
+		prog, msg, _ := native.regex_get(args[0].(string))
+		if msg != "" {fail(m, "Z0928", span, "invalid regular expression: %s", msg); return nil, false}
+		text := utf8.string_to_runes(args[1].(string))
+		ms := native.regex_all(prog, text, int(args[2].(i64)))
+		out := new(List_V)
+		items := make([]Value, len(ms))
+		for caps, i in ms {
+			groups := new(List_V)
+			gs := make([]Value, prog.ngroups)
+			names := new(List_V)
+			ns := make([]Value, prog.ngroups)
+			for g in 0 ..< prog.ngroups {
+				ns[g] = prog.names[g]
+				if caps[2 * g] < 0 do gs[g] = ctor("Option.None")
+				else do gs[g] = ctor("Option.Some", native.runes_text(text, caps[2 * g], caps[2 * g + 1]))
+			}
+			groups.items = gs
+			names.items = ns
+			items[i] = ctor("MatchData.MatchData", native.runes_text(text, caps[0], caps[1]), i64(caps[0]), i64(caps[1]), groups, names)
+		}
+		out.items = items
+		return out, true
+	case "regex_replace":
+		prog, msg, _ := native.regex_get(args[0].(string))
+		if msg != "" {fail(m, "Z0928", span, "invalid regular expression: %s", msg); return nil, false}
+		return native.regex_replace(prog, args[1].(string), args[2].(string), args[3].(bool)), true
+	case "regex_split":
+		prog, msg, _ := native.regex_get(args[0].(string))
+		if msg != "" {fail(m, "Z0928", span, "invalid regular expression: %s", msg); return nil, false}
+		parts := native.regex_split(prog, args[1].(string))
+		l := new(List_V)
+		items := make([]Value, len(parts))
+		for p, i in parts do items[i] = p
+		l.items = items
+		return l, true
 	case "pretty_value":
 		b := strings.builder_make()
 		write_pretty(&b, args[0], 0)
@@ -499,3 +545,4 @@ write_json :: proc(m: ^Machine, b: ^strings.Builder, v: Value) -> bool {
 	}
 	return true
 }
+

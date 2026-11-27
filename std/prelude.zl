@@ -475,6 +475,123 @@ fn Json.isNull(j) -> Bool
     end
 end
 
+-- ------------------------------------------------------------------ regular expressions (spec §20.3)
+
+--- A regular expression in RE2 syntax, matched in time linear in the input (no
+--- backreferences or lookaround). `Regex.new("…")` checks the pattern at compile time;
+--- `Regex.parse(p)` is for patterns computed at run time.
+type Regex
+    RegexOf(String)
+end
+
+--- Why a pattern is invalid: a message and the character offset in the pattern.
+type RegexError
+    InvalidPattern(String, Int)
+end
+
+--- One match: its text, its start and end (character offsets, end exclusive), and the
+--- capture groups (`group(0)` is the whole match).
+type Match
+    text: String
+    start: Int
+end: Int
+groups: List<Option<String>>
+names: List<String>
+end
+
+type MatchData
+    MatchData(String, Int, Int, List<Option<String>>, List<String>)
+end
+
+--- A regex from a pattern literal, checked at compile time (Z0216).
+fn Regex.new(pattern: String) -> Regex
+    RegexOf(pattern)
+end
+
+--- A regex from a pattern computed at run time, or `Fail<RegexError>`.
+fn Regex.parse(pattern: String) -> Regex ! {Fail<RegexError>}
+    match regex_validate(pattern) with
+        Ok(_) then RegexOf(pattern)
+        Err(e) then fail(e)
+    end
+end
+
+fn _pattern(re: Regex) -> String
+    match re with
+        RegexOf(p) then p
+    end
+end
+
+fn Regex.pattern(re) -> String
+    _pattern(re)
+end
+
+fn Regex.show(re) -> String
+    "Regex({_pattern(re):?})"
+end
+
+--- Whether the regex matches anywhere in `s` (anchor it with `^…$` for the whole string).
+fn Regex.matches(re, s: String) -> Bool
+    not regex_find_all(_pattern(re), s, 1).isEmpty()
+end
+
+--- The leftmost match, or `None`.
+fn Regex.find(re, s: String) -> Option<Match>
+    regex_find_all(_pattern(re), s, 1).first().map(d => _match(d))
+end
+
+--- Every non-overlapping match, left to right.
+fn Regex.findAll(re, s: String) -> List<Match>
+    regex_find_all(_pattern(re), s, -1).map(d => _match(d))
+end
+
+fn _match(d: MatchData) -> Match
+    match d with
+        MatchData(text, start, stop, groups, names) then { text: text, start: start, end: stop, groups: groups, names: names }
+end
+end
+
+--- A capture group's text; `None` if the group didn't take part or doesn't exist.
+fn Match.group(m, i: Int) -> Option<String>
+    match m.groups.get(i) with
+        Some(g) then g
+        None then None
+    end
+end
+
+--- A named group's text: `(?P<year>\\d+)` is `m.named("year")`.
+fn Match.named(m, name: String) -> Option<String>
+    i = _nameIndex(m.names, name, 1)
+    if i < 0 then None else m.group(i) end
+end
+
+fn _nameIndex(names: List<String>, name: String, i: Int) -> Int
+    if i >= names.len() then -1 else if names[i] == name then i else _nameIndex(names, name, i + 1) end
+end
+
+--- Replaces every match with `template`, where `$1`, `${1}`, `$name` and `${name}` insert
+--- groups and `$$` is a dollar sign.
+fn Regex.replace(re, s: String, template: String) -> String
+    regex_replace(_pattern(re), s, template, true)
+end
+
+--- Replaces only the first match.
+fn Regex.replaceFirst(re, s: String, template: String) -> String
+    regex_replace(_pattern(re), s, template, false)
+end
+
+--- Replaces every match with what `f` returns for it.
+fn Regex.replaceWith(re, s: String, f: (Match) -> String) -> String
+    chars = s.chars()
+    pieces = re.findAll(s).fold((0, ""), (acc, m) => (m.end, acc._1 ++ chars.slice(acc._0, m.start).join("") ++ f(m)))
+pieces._1 ++ chars.slice(pieces._0, chars.len()).join("")
+end
+
+--- The pieces of `s` between matches.
+fn Regex.split(re, s: String) -> List<String>
+    regex_split(_pattern(re), s)
+end
+
 -- ------------------------------------------------------------------ digests (spec §20.3)
 
 --- SHA-256 of the bytes: `Crypto.sha256("abc".toBytes()).toHex()`.
