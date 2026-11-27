@@ -119,6 +119,9 @@ check_attributes :: proc(c: ^Checker, modules: []^syntax.Module) {
 					tail_calls(c, fd.body, key, true)
 				case "inline_blocks":
 					inline_blocks(c, fd.body)
+				case "scoped":
+					d := err(c, "Z0441", fd.name_span, "`#scoped` is the library's promise that a function's blocks don't outlive the call; it can't be proved for a program's function yet (register 104)")
+					diag.with_help(d, "spawn the blocks into an `Async.scope` written where the resources are owned: `Async.scope do Async.spawn do ... end end`")
 				case "fip":
 					d := err(c, "Z0441", fd.name_span, "`#fip` (functional in place) can't be proved yet: it needs Perceus reuse analysis (spec §10), which the bootstrap does not have")
 					diag.with_help(d, "remove the attribute for now; attributes never change meaning, so the program is the same without it")

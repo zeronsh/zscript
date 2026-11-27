@@ -1580,6 +1580,7 @@ end
 
 --- Runs `body`, retrying while it fails, at most `opts.attempts` times in total; the last
 --- failure propagates with its precise type: `Async.retry(attempts: 3) do fetch(url) end`.
+#scoped
 fn Async.retry(opts: { attempts: Int }, body: () -> a ! {Fail<e>}) -> a ! {Fail<e>}
     retryGo(opts.attempts, body)
 end
@@ -1594,6 +1595,7 @@ end
 
 --- Runs the thunks concurrently; the first to finish wins and the rest are cancelled. If
 --- one fails before any finishes, the failure is re-raised.
+#scoped
 fn Async.race(bodies: List<() -> a ! {Fail<e>}>) -> a ! {Async, Fail<e>}
     Async.scope do
         results = Channel.new()
@@ -1607,6 +1609,7 @@ fn Async.race(bodies: List<() -> a ! {Fail<e>}>) -> a ! {Async, Fail<e>}
 end
 
 --- `Some(result)` if `body` finishes within `limit`, else `None`.
+#scoped
 fn Async.timeout(limit: Duration, body: () -> a ! {Fail<e>}) -> Option<a> ! {Async, Fail<e>}
     Async.race([=> Some(body()), => sleepThenNone(limit)])
 end
@@ -1661,6 +1664,7 @@ end
 
 --- Runs the thunks concurrently, at most `opts.limit` at a time, and returns their results
 --- in order: `Async.parallel(jobs, limit: 4)`. The first failure cancels the rest.
+#scoped
 fn Async.parallel(bodies: List<() -> a ! {Fail<e>}>, opts: { limit: Int }) -> List<a> ! {Async, Fail<e>}
     Async.scope do
         permits = Semaphore.new(opts.limit)
@@ -1670,6 +1674,7 @@ end
 
 --- Runs every thunk concurrently and returns their results in order. The first failure
 --- cancels the rest and is re-raised.
+#scoped
 fn Async.all(bodies: List<() -> a ! {Fail<e>}>) -> List<a> ! {Async, Fail<e>}
     Async.scope do
         bodies.map(b => Async.spawn(b)).map(f => f.join())

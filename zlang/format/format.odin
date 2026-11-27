@@ -123,11 +123,13 @@ format_source :: proc(src: string) -> (string, bool) {
 			}
 		}
 		is_comment := strings.has_prefix(content, "--")
+		// an attribute (`#tail`) belongs to the declaration below it, like a doc comment
+		is_attr := strings.has_prefix(content, "#") && !strings.has_prefix(content, "#!")
 		// top-level declarations are separated by exactly one blank line (doc comments attach)
 		if indent == 0 && ft >= 0 && wrote_any && !prev_comment && starts_decl(src, toks[ft]) && prev_indent0_code do blank_run = max(blank_run, 1)
 		if blank_run > 0 && wrote_any do strings.write_byte(&out, '\n')
 		blank_run = 0
-		prev_comment = is_comment && indent == 0
+		prev_comment = (is_comment || is_attr) && indent == 0
 		prev_indent0_code = true
 		for _ in 0 ..< indent do strings.write_string(&out, INDENT)
 		strings.write_string(&out, content)
@@ -204,7 +206,7 @@ format_source :: proc(src: string) -> (string, bool) {
 @(private)
 starts_decl :: proc(src: string, t: syntax.Token) -> bool {
 	#partial switch t.kind {
-	case .Fn, .Type, .Effect, .Handler: return true
+	case .Fn, .Type, .Effect, .Handler, .Hash: return true
 	case .Ident:
 		w := src[t.span.lo:t.span.hi]
 		return w == "test" || w == "export"

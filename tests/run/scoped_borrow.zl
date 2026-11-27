@@ -1,0 +1,15 @@
+-- run-args: --allow +Net
+-- Blocks given to Async.timeout, Async.race and Async.all may borrow the caller's
+-- resources: those combinators end their blocks before they return (`#scoped`, register 104).
+fn later(ms: Int) -> Option<String>
+    Async.sleep(Duration.ms(ms))
+    None
+end
+
+fn main()
+    l = Net.listen("127.0.0.1", 0)
+    c = Net.connect("127.0.0.1", l.port())
+    print(Async.timeout(Duration.ms(50), () => c.readLine()))
+    print(Async.race([=> c.readLine(), => later(30)]))
+    print(Async.all([=> c.port() > 0, => l.port() > 0]))
+end

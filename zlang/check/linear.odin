@@ -212,6 +212,7 @@ Lv :: struct {
 	firsts:      [dynamic]First_Frame, // the enclosing closures (escape flags set by the escape pass)
 	scope_bodies: [dynamic]int, // depth of each enclosing `Async.scope` body; -1: a `handle` in between
 	spawning:    int,           // the next lambda is spawned into a scope whose body is at this depth
+	scoped_args: int,           // walking the arguments of a `#scoped` call at this depth − 1
 }
 
 // A closure being walked. `scoped` > 0: it is spawned into the `Async.scope` whose body is at
@@ -463,9 +464,15 @@ walk_lin :: proc(lv: ^Lv, e: ^syntax.Expr, pos: Use) {
 			walk_lin(lv, v.body, .Consume)
 			return
 		}
-		append(&lv.firsts, First_Frame{flag = &v.first, depth = lv.depth + 1, scoped = lv.spawning})
+		// a block given to a `#scoped` call (directly or in a list argument) ends before the call
+		// returns, like one spawned into an inner scope
+		scoped := max(lv.spawning, lv.scoped_args)
+		append(&lv.firsts, First_Frame{flag = &v.first, depth = lv.depth + 1, scoped = scoped})
 		lv.spawning = 0
+		saved_args := lv.scoped_args
+		lv.scoped_args = 0 // lambdas inside this one are on their own
 		walk_fn_like(lv, v.params[:], v.body)
+		lv.scoped_args = saved_args
 		pop(&lv.firsts)
 		return
 	case syntax.Binary_E:
@@ -541,7 +548,9 @@ walk_call :: proc(lv: ^Lv, e: ^syntax.Expr, v: ^syntax.Call_E) {
 				if top := lv.scope_bodies[len(lv.scope_bodies) - 1]; top > 0 do lv.spawning = top
 			}
 			_ = lam
+			if scoped_call(c, v.target) do lv.scoped_args = lv.depth + 1
 			walk_lin(lv, a, i < len(sinks) && sinks[i] ? .Consume : .Borrow)
+			lv.scoped_args = 0
 			lv.spawning = 0
 		}
 	case .Builtin:
@@ -945,4 +954,15 @@ check_resource_captures :: proc(c: ^Checker) {
 		d := err(c, "Z0449", rc.span, "`%s` is a resource, and this closure outlives the scope that owns it", rc.name)
 		diag.with_help(d, "use the resource where it is owned, or spawn the fiber into an `Async.scope` inside its owner's scope (the scope ends first): `Async.scope do Async.spawn do ... end end`; a closure that is stored or returned can't hold a resource")
 	}
+}
+
+// A library function marked `#scoped`: its block parameters end before it returns (it spawns
+// them only into an `Async.scope` it opens itself), so blocks passed to it may borrow the
+// caller's resources (register 104). Only the prelude may say so.
+@(private)
+scoped_call :: proc(c: ^Checker, target: string) -> bool {
+	g, ok := c.globals[target]
+	if !ok || g.fn_decl == nil || g.file != 0 do return false
+	for a in g.fn_decl.attrs do if a == "scoped" do return true
+	return false
 }
