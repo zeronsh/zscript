@@ -325,6 +325,21 @@ args_to_json :: proc(args: []string, set: ^Schema_Set, allocator := context.allo
 			append_value(&values, name, v)
 			continue
 		}
+		// a positional argument: the next required field not yet given (Python's Typer: a
+		// field without a default is an argument, `zgrep PATTERN`; `--pattern x` works too),
+		// then the `paths`/`rest` list
+		taken := false
+		for name, fi in rec.names {
+			ft := rec.items[fi]
+			if rec.flags[fi] != '-' || ft.kind == .Option || ft.kind == .List || base(ft).kind == .Bool do continue
+			if name in values do continue
+			v, ok := scalar(ft, a)
+			if !ok do return {}, .Bad, strings.concatenate({"<", kebab_case(name), ">: `", a, "` is not a valid value"})
+			append_value(&values, name, v)
+			taken = true
+			break
+		}
+		if taken do continue
 		if positional_field == "" do return {}, .Bad, strings.concatenate({"unexpected argument `", a, "`"})
 		append_value(&values, positional_field, Json_Node{kind = .Str, s = a})
 	}
@@ -342,7 +357,7 @@ args_to_json :: proc(args: []string, set: ^Schema_Set, allocator := context.allo
 				append(&keys, name)
 				append(&items, Json_Node{kind = .Arr})
 			} else if rec.flags[i] == '-' {
-				return {}, .Bad, strings.concatenate({"missing --", kebab_case(name)})
+				return {}, .Bad, strings.concatenate({"missing <", kebab_case(name), "> (or --", kebab_case(name), ")"})
 			}
 			continue
 		}

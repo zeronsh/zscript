@@ -1,0 +1,1 @@
+{ dst: "a.txt", force: true, paths: ["extra.txt"], src: "b.txt" }

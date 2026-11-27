@@ -1171,6 +1171,45 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 				// otherwise a static library function on the effect, e.g. `Async.scope`
 			}
 			key := fmt.tprintf("%s.%s", id.name, cv.name)
+			if (key == "Regex.new" || key == "Regex.parse") && len(v.args) == 2 {
+				// `Regex.new(p, "i")` (JavaScript's `RegExp`, Python's `re.compile` flags): a Zlang
+				// regex carries its flags in the pattern, `(?i)`
+				d := rerr(c, "Z0303", e.span, "`%s` takes the pattern alone: its flags are part of it, `(?i)…`", key)
+				diag.with_help(d, "`(?i)` ignores case, `(?m)` makes `^`/`$` match at lines, `(?s)` lets `.` match a newline")
+				flags := ""
+				if lit, isl := v.args[1].v.(syntax.Str_E); isl {
+					ok := len(lit.value) > 0
+					for ch in lit.value do if ch != 'i' && ch != 'm' && ch != 's' do ok = false
+					if ok do flags = lit.value
+				}
+				if flags != "" {
+					pat := v.args[0]
+					repl := ""
+					if pl, ispl := pat.v.(syntax.Str_E); ispl && expr_text(c, pat)[0] == '"' {
+						_ = pl
+						src := expr_text(c, pat)
+						repl = fmt.tprintf("\"(?%s)%s", flags, src[1:])
+					} else {
+						repl = fmt.tprintf("\"(?%s)\" ++ %s", flags, expr_text(c, pat))
+					}
+					fix_span := Span{pat.span.lo, v.args[1].span.hi}
+					if key == "Regex.new" && !strings.has_prefix(repl, "\"(?") || strings.contains(repl, "\" ++ ") {
+						// a pattern known only at run time is parsed, and may fail: `Regex.parse`
+						if strings.contains(repl, "\" ++ ") && key == "Regex.new" {
+							cv.name = "parse"
+							key = "Regex.parse"
+							fix_span = Span{cv.name_span.lo, v.args[1].span.hi}
+							repl = fmt.tprintf("parse(%s", repl)
+						}
+					}
+					diag.with_fix(d, fmt.tprintf("write `%s(…)`", key), fix_span, repl, .Machine)
+					prefix := syntax.new_expr(pat.span, syntax.Str_E{value = fmt.aprintf("(?%s)", flags)})
+					joined := syntax.new_expr(pat.span, syntax.Binary_E{op = .PlusPlus, lhs = prefix, rhs = pat})
+					clear(&v.args)
+					append(&v.args, joined)
+					return infer_call(c, e, v, expected)
+				}
+			}
 			if (key == "Json.stringify" || key == "Json.parse") && len(v.args) == 1 {
 				// `JSON.stringify(todos)`, `back: List<Todo> = JSON.parse(text)` (JavaScript): a
 				// value that isn't `Json` is encoded with `Json.encode`, and text is decoded into

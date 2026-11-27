@@ -1988,7 +1988,7 @@ type Opts = {
 opts: Opts = Args.parse()     -- ! {Env, Fail<ArgsError>}
 ```
 
-`Bool` fields are flags (`--verbose`), other fields take a value (`--limit 10` or `--limit=10`), `Option` fields are optional, fields with defaults take the default, and a `List<String>` field named `paths` or `rest` collects positional arguments. Field names in camelCase become kebab-case flags. `--help` prints usage generated from the type's doc comments. An `ArgsError` that reaches `main` prints the usage too. The derivation is the same as `Json`'s. Prior art: Rust's `clap` derive, Swift ArgumentParser, Python's Typer.
+`Bool` fields are flags (`--verbose`), other fields take a value (`--limit 10` or `--limit=10`), `Option` fields are optional, fields with defaults take the default, and a `List<String>` field named `paths` or `rest` collects positional arguments. A *required* field (no default, not an `Option`, a `List` or a flag) is also an argument: positional arguments fill the required fields not given as `--name value`, in declaration order, and the rest go to `paths`, so `zgrep PATTERN` needs no `--pattern` (Python's Typer makes the same split between arguments and options). Field names in camelCase become kebab-case flags. `--help` prints usage generated from the type's doc comments. An `ArgsError` that reaches `main` prints the usage too. The derivation is the same as `Json`'s. Prior art: Rust's `clap` derive, Swift ArgumentParser, Python's Typer.
 
 ## 20.4 Host interop and extensibility
 

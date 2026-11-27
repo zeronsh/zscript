@@ -1,0 +1,19 @@
+-- run-args: -- a.txt --force b.txt extra.txt
+-- A required field (no default, not an Option, a List or a flag) is also a positional argument,
+-- in declaration order (Python's Typer); `--src x` still works, and the `paths` list takes
+-- what's left (spec §20.3).
+--- Copies a file.
+type Opts
+    --- the file to copy
+    src: String
+    --- where to put it
+    dst: String
+    --- overwrite what's there
+    force: Bool
+    paths: List<String>
+end
+
+fn main()
+    opts: Opts = Args.parse()
+    print(opts)
+end

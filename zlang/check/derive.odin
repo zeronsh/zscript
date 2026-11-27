@@ -243,17 +243,36 @@ args_usage :: proc(c: ^Checker, t: Type_Id) -> string {
 	}
 	b := strings.builder_make(context.temp_allocator)
 	if decl != nil && decl.doc != "" do fmt.sbprintf(&b, "%s\n\n", decl.doc)
+	// a required field (no default, not an `Option`, a `List` or a flag) is also an argument
+	required :: proc(f: syntax.Field_T) -> bool {
+		if f.default != nil || f.name == "paths" || f.name == "rest" do return false
+		nt, ok := f.ty.v.(syntax.Named_T)
+		return ok && nt.name != "Option" && nt.name != "List" && nt.name != "Bool"
+	}
 	positional := ""
 	if decl != nil {
-		for f in decl.fields do if f.name == "paths" || f.name == "rest" do positional = fmt.tprintf(" [%s...]", f.name)
+		for f in decl.fields do if required(f) do positional = fmt.tprintf("%s <%s>", positional, kebab(f.name))
+		for f in decl.fields do if f.name == "paths" || f.name == "rest" do positional = fmt.tprintf("%s [%s...]", positional, f.name)
 	}
-	fmt.sbprintf(&b, "Usage: [options]%s\n\nOptions:\n", positional)
+	fmt.sbprintf(&b, "Usage: [options]%s\n", positional)
+	if decl != nil {
+		args_shown := false
+		for f in decl.fields {
+			if !required(f) do continue
+			if !args_shown do fmt.sbprintf(&b, "\nArguments:\n")
+			args_shown = true
+			line := fmt.tprintf("  <%s>", kebab(f.name))
+			if f.doc != "" do fmt.sbprintf(&b, "%-28s %s\n", line, f.doc)
+			else do fmt.sbprintf(&b, "%s\n", line)
+		}
+	}
+	fmt.sbprintf(&b, "\nOptions:\n")
 	if decl != nil {
 		for f in decl.fields {
 			flag := kebab(f.name)
 			ft := ""
 			if nt, ok := f.ty.v.(syntax.Named_T); ok do ft = nt.name
-			if f.name == "paths" || f.name == "rest" do continue
+			if f.name == "paths" || f.name == "rest" || required(f) do continue
 			arg := ft == "Bool" ? "" : " <value>"
 			line := fmt.tprintf("  --%s%s", flag, arg)
 			doc := f.doc
