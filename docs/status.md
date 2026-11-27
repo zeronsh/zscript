@@ -21,8 +21,7 @@ The spec (`spec/zlang-design.md`) describes the design. This file describes the 
 |---|---|---|
 | Flat post-order parse tree, `u32` handles throughout (§7.3) | Pointer AST; types are `u32` handles | The goal so far was semantics. The production front end replaces the AST behind the same checker interface. |
 | `x.f()` resolution deferred to the end of the SCC (§2.7) | Resolved eagerly; ambiguity on an unknown receiver is Z0210 with an annotation fix | Challenge register row 42. Regret audit trigger recorded. |
-| Restrictable variant sets on `Fail<T[...]>`, with handling that subtracts constructors (§5.3) | `Fail<E>` covers the whole error type. Inline clause parameters are names, not refutable patterns. | Needs Boolean unification over constructor sets. |
-| `Fail` entries keyed by the head of the error type (§5.3) | Keyed by effect name, so one function can't raise two *different* error types | Comes together with restrictable variants. |
+| Restrictable variant sets `Fail<T[...]>` (§5.3) | `Fail<A \| B>` is a union keyed by type head. Clauses are refutable patterns; unmatched errors are forwarded at run time. A type leaves the signature when its clauses are exhaustive. Partial handling keeps the whole type (no `UserError[NotFound]` subsets yet). | Constructor-set rows with Boolean unification (Flix) are the next refinement. |
 | Control-flow linearity qualifiers (§5.5), escape modes (§2.4), capability classes enforced statically (§4.4) | Not checked. T0 reports a scoped-control effect used after its handler ends as defect Z0907 at run time. | Next type-system milestone. |
 | No assignment to captured variables from escaping closures (§2.3) | Allowed: T0 environments are shared by reference | Needs escape-mode inference. |
 | Rose-style row mapping (§5.6), abilities (§3.8), `distinct` types, tuples, named arguments, `import`/`export` | Not yet; each reports a clear diagnostic where one applies | Planned. |

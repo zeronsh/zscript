@@ -1,0 +1,18 @@
+-- expect-codes: Z0401 Z0412 Z0413
+type AppError
+    Missing
+    Broken(String)
+end
+fn work(n)
+    if n == 0 then fail(Missing) end
+    n
+end
+fn main()
+    print(handle work(1) with
+        fn Fail.raise(_e: String) 0 end
+        fn Fail.raise(Missing) 1 end
+    end)
+    print(handle work(2) with
+        fn Fail.raise(42) 0 end
+    end)
+end

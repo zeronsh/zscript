@@ -84,7 +84,7 @@ Caps :: struct {
 
 Instance :: struct {
 	effect:       string,
-	clauses:      map[string]^syntax.Clause,
+	clauses:      map[string][dynamic]^syntax.Clause, // tried in order; unmatched → forwarded
 	value_clause: ^syntax.Clause,
 	env:          ^Env,  // lexical environment of the clauses
 	clause_caps:  ^Caps, // capabilities the clauses see (deep handler: outer + siblings)

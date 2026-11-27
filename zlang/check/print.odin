@@ -57,7 +57,21 @@ write_row :: proc(b: ^strings.Builder, s: ^Store, r: Type_Id, n: ^Namer, braces:
 				strings.write_byte(b, '<')
 				for a, i in p.args {
 					if i > 0 do strings.write_string(b, ", ")
-					write_type(b, s, a, n)
+					an := node(s, a)
+					if an.is_row {
+						// a union of error types: Fail<UserError | PgError>
+						r2 := resolve(s, a)
+						first2 := true
+						for s.nodes[r2].kind == .Row_Ext {
+							if !first2 do strings.write_string(b, " | ")
+							first2 = false
+							write_type(b, s, s.nodes[r2].a, n)
+							r2 = resolve(s, s.nodes[r2].b)
+						}
+						if first2 do strings.write_string(b, "?")
+					} else {
+						write_type(b, s, a, n)
+					}
 				}
 				strings.write_byte(b, '>')
 			}

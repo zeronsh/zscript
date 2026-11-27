@@ -54,10 +54,8 @@ fn print(value)
     Console.print(show(value))
 end
 
---- Raises a typed error. The caller's signature gains `Fail<E>`.
-fn fail(error)
-    Fail.raise(error)
-end
+-- `fail(error)` raises a typed error. It is `Fail.raise(error)`, resolved where it is
+-- called so the error's type is part of the caller's signature: `! {Fail<UserError>}`.
 
 --- Fails the program (a defect, not an error) unless `actual == expected`.
 fn assertEq(actual, expected)

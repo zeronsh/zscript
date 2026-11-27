@@ -178,11 +178,13 @@ Clause :: struct {
 	effect:  string, // "" for the value clause
 	op:      string, // "value" for the value clause
 	params:  [dynamic]Param,
+	pats:    [dynamic]^Pattern, // one per param: clauses are refutable (`fn Fail.raise(NotFound(id))`)
 	resume:  string, // name bound by `with resume`, or ""
 	body:    ^Expr,
 	span:    Span,
 	// (checker)
 	abortive: bool, // op returns Never and clause does not resume
+	heads:    [dynamic]string, // per param: required runtime type head ("" = any), for `e: PgError`
 }
 
 Handler_Ref :: struct {

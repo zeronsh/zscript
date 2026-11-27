@@ -368,7 +368,20 @@ parse_clause :: proc(p: ^Parser, default_effect: string) -> ^Clause {
 		c.effect = ""
 	}
 	expect(p, .LParen, "after the operation name")
-	c.params = parse_params(p, .RParen)
+	// clause parameters are patterns, optionally annotated: `e`, `NotFound(id)`, `e: PgError`
+	skip_nl(p)
+	for !at(p, .RParen) && !at(p, .EOF) {
+		pat := parse_pattern(p)
+		pr := Param{span = pat.span}
+		if b, isb := pat.v.(Bind_P); isb do pr.name = b.name
+		else do pr.name = fmt.aprintf("$cp%d", len(c.params))
+		if accept(p, .Colon) do pr.ann = parse_type(p)
+		append(&c.params, pr)
+		append(&c.pats, pat)
+		skip_nl(p)
+		if !accept(p, .Comma) do break
+		skip_nl(p)
+	}
 	expect(p, .RParen, "to close the clause parameters")
 	if accept(p, .With) {
 		r := expect(p, .Ident, "for the continuation name (conventionally `resume`)")

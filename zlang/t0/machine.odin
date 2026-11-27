@@ -55,6 +55,7 @@ Machine :: struct {
 	vals:       map[string]^syntax.Let_S,
 	val_cache:  map[string]Value,
 	ctors:      map[string]int, // name → arity
+	ctor_types: map[string]string, // ctor name → type name (runtime type heads for `e: PgError`)
 	globals:    ^Env,
 	root_caps:  ^Caps,
 	serial:     u64,
@@ -724,7 +725,11 @@ install_handlers :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, he: ^syntax.H
 			inst.env = henv
 			for cl in hd.clauses {
 				if cl.op == "value" do inst.value_clause = cl // `value` is reserved: never an op
-				else do inst.clauses[cl.op] = cl
+				else {
+					list := inst.clauses[cl.op]
+					append(&list, cl)
+					inst.clauses[cl.op] = list
+				}
 			}
 			append(&insts, inst)
 		case ^syntax.Clause:
@@ -740,7 +745,9 @@ install_handlers :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, he: ^syntax.H
 				inline[it.effect] = inst
 				append(&insts, inst)
 			}
-			inst.clauses[it.op] = it
+			list := inst.clauses[it.op]
+			append(&list, it)
+			inst.clauses[it.op] = list
 		}
 	}
 	// capabilities: the body sees all instances; each instance's clauses see the outer
@@ -772,7 +779,59 @@ install_handlers :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, he: ^syntax.H
 
 @(private)
 perform :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, effect, op: string, args: []Value, env: ^Env, k: ^Frame) {
-	inst := lookup_cap(env.caps, effect)
+	perform_caps(m, st, e, effect, op, args, env.caps, k)
+}
+
+// The runtime type head of a value, matching the checker's `type_head`.
+runtime_head :: proc(m: ^Machine, v: Value) -> string {
+	switch x in v {
+	case Unit_V:      return "Unit"
+	case i64:         return "Int"
+	case f64:         return "Float"
+	case bool:        return "Bool"
+	case string:      return "String"
+	case ^List_V:     return "List"
+	case ^Record_V:   return "{record}"
+	case ^Ctor_V:     return m.ctor_types[x.name]
+	case ^Closure_V:  return "fn"
+	case ^Cont_V:     return "fn"
+	}
+	return ""
+}
+
+@(private)
+clause_matches :: proc(m: ^Machine, cl: ^syntax.Clause, args: []Value, cenv: ^Env) -> bool {
+	for p, i in cl.params {
+		if i >= len(args) do return false
+		if i < len(cl.heads) && cl.heads[i] != "" {
+			h := runtime_head(m, args[i])
+			// record types are structural: a record value fits a record error type
+			if h != cl.heads[i] && !(h == "{record}" && !is_variant_type(m, cl.heads[i])) do return false
+		}
+		pat: ^syntax.Pattern = i < len(cl.pats) ? cl.pats[i] : nil
+		if pat == nil {
+			env_define(cenv, p.name, args[i])
+		} else if !match_pattern(pat, args[i], cenv) {
+			return false
+		} else if _, isb := pat.v.(syntax.Bind_P); !isb {
+			env_define(cenv, p.name, args[i])
+		}
+	}
+	return true
+}
+
+@(private)
+is_variant_type :: proc(m: ^Machine, name: string) -> bool {
+	switch name {
+	case "Int", "Float", "Bool", "String", "Unit", "List", "fn": return true
+	}
+	for _, t in m.ctor_types do if t == name do return true
+	return false
+}
+
+@(private)
+perform_caps :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, effect, op: string, args: []Value, caps: ^Caps, k: ^Frame) {
+	inst := lookup_cap(caps, effect)
 	if inst == nil {
 		fail(m, "Z0907", e.span, "`%s.%s` performed with no handler in scope", effect, op)
 		return
@@ -785,13 +844,21 @@ perform :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, effect, op: string, ar
 		}
 		return
 	}
-	cl, ok := inst.clauses[op]
-	if !ok {
-		fail(m, "Z0911", e.span, "internal: handler for `%s` has no clause `%s`", effect, op)
+	cl: ^syntax.Clause
+	cenv: ^Env
+	for cand in inst.clauses[op] {
+		env := new_env(m, inst.env, inst.clause_caps)
+		if clause_matches(m, cand, args, env) {
+			cl = cand
+			cenv = env
+			break
+		}
+	}
+	if cl == nil {
+		// no clause matched: forward to the next handler outward (refutable clauses, §4.3)
+		perform_caps(m, st, e, effect, op, args, inst.clause_caps, k)
 		return
 	}
-	cenv := new_env(m, inst.env, inst.clause_caps)
-	for p, i in cl.params do env_define(cenv, p.name, args[i])
 	if cl.resume == "" && !cl.abortive {
 		// tail-resumptive: runs like a call and returns to the perform site
 		go(st, cl.body, cenv, k)

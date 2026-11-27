@@ -141,6 +141,17 @@ annotation to let it be inferred, or add the effect to the ! {...} list.`},
 whose bodies are typed holes (?) — fill each in; ` + "`zl check`" + ` reports the type each needs.`},
 	{"Z0406", "conflicting handlers", `One handle lists one handler per effect. To layer two handlers for the same
 effect, nest handle expressions so the order is explicit.`},
+	{"Z0411", "error type unknown where it is raised", `Errors are typed by their declaration. Raise a constructor so the type is
+visible, e.g. fail(NotFound(id)), or annotate the variable holding the error.`},
+	{"Z0412", "clause handles an error that is never raised", `The handled expression cannot raise this error type, so the clause never runs.
+The note lists what it does raise. Remove the clause or handle the right type.`},
+	{"Z0413", "invalid Fail clause pattern", `A Fail.raise clause selects errors by type:
+
+    fn Fail.raise(NotFound(id)) ... end     -- one constructor
+    fn Fail.raise(e: DbError) ... end       -- any DbError
+    fn Fail.raise(e) ... end                -- anything (e: Error when several types are raised)
+
+Handling every constructor of a type removes it from the signature; the rest is forwarded.`},
 	{"Z0501", "typed hole", `? (or ?name) is a hole: a placeholder the compiler type-checks around. It
 reports the type needed, the effects available, and values in scope that fit.
 Programs with holes still compile; reaching a hole at run time is a defect.`},

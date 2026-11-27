@@ -121,7 +121,16 @@ end
 n = handle parse(input) with
     fn Fail.raise(e) 0 end            -- the clause's value becomes the result of `handle`
 end
+
+fn loadOrGuest(id)                    -- several error types: Fail<UserError | DbError>
+    handle load(id) with
+        fn Fail.raise(NotFound(_)) "guest" end     -- select by constructor
+        fn Fail.raise(Banned(why)) "banned: {why}" end
+    end                               -- every UserError is covered, so the signature drops it:
+end                                   -- loadOrGuest : (Int) -> String ! {Fail<DbError>}
 ```
+
+A clause selects errors with a constructor pattern (`NotFound(id)`), a type (`e: DbError`), or a catch-all name (`e`). Errors that match no clause are forwarded to the next handler outward. A catch-all over several error types receives an `Error` that supports only `show`.
 
 Bugs are *defects*, not errors: `panic(msg)`, `assert(c)`, `assertEq(a, b)`, overflow, and out-of-range `xs[i]`. They never appear in signatures.
 

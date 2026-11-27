@@ -362,6 +362,16 @@ perform_op :: proc(c: ^Checker, effect, op_name: string, args: []^syntax.Expr, s
 		for a in args do infer(c, a)
 		return unknown_op(c, name_span, effect, op_name)
 	}
+	if effect == UNION_EFFECT && op_name == "raise" {
+		if len(args) != 1 {
+			err(c, "Z0303", span, "`fail` takes exactly one argument: the error value")
+			for a in args do infer(c, a)
+			return new_var(s, c.level)
+		}
+		t := infer(c, args[0])
+		require_fail(c, c.eff, t, args[0].span)
+		return new_var(s, c.level) // never returns: any type
+	}
 	m := make(map[Type_Id]Type_Id, 4, context.temp_allocator)
 	eargs := make([]Type_Id, len(ei.param_vars))
 	for p, i in ei.param_vars {
@@ -400,6 +410,16 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> Type_Id {
 				return fn.a
 			}
 			break // value call below
+		}
+		if name == "fail" {
+			if _, user := c.globals[name]; !user {
+				// `fail(e)` is `Fail.raise(e)`, resolved here so the error's type is known
+				v.kind = .Op
+				v.effect = UNION_EFFECT
+				v.op = "raise"
+				cv.res = .Builtin
+				return perform_op(c, UNION_EFFECT, "raise", v.args[:], e.span, v.callee.span)
+			}
 		}
 		if g, ok := c.globals[name]; ok && (g.kind == .Fn || g.kind == .Builtin) {
 			t := instantiate(s, g.ty, c.level)
@@ -836,6 +856,7 @@ Instance :: struct {
 	r_out:    Type_Id,
 	is_named: bool,
 	has_value: bool,
+	handler:  string,
 }
 
 @(private)
@@ -853,7 +874,7 @@ op_signature :: proc(c: ^Checker, effect: string, op: ^Op_Info, eargs: Type_Id) 
 
 // Checks one clause. `answer` is the type of the whole handle expression.
 @(private)
-check_clause :: proc(c: ^Checker, cl: ^syntax.Clause, effect: string, eargs: Type_Id, answer: Type_Id, clause_eff: Type_Id) {
+check_clause :: proc(c: ^Checker, cl: ^syntax.Clause, effect: string, eargs: Type_Id, answer: Type_Id, clause_eff: Type_Id, param_override: Type_Id = 0) {
 	s := &c.s
 	ei := c.effects[effect]
 	op, ok := ei.ops[cl.op]
@@ -862,18 +883,26 @@ check_clause :: proc(c: ^Checker, cl: ^syntax.Clause, effect: string, eargs: Typ
 		return
 	}
 	params, ret := op_signature(c, effect, &op, eargs)
+	if param_override != 0 && len(params) > 0 do params[0] = param_override
 	mark := push_scope(c)
 	if len(cl.params) != len(params) {
 		err(c, "Z0303", cl.span, "`%s.%s` takes %d parameter(s), but the clause has %d", effect, cl.op, len(params), len(cl.params))
 	}
 	for &p, i in cl.params {
 		pt := i < len(params) ? params[i] : s.t_error
-		if p.ann != nil {
+		if p.ann != nil && param_override == 0 {
 			tvars := make(map[string]Type_Id, 2, context.temp_allocator)
 			expect_type(c, pt, type_from_ann(c, p.ann, &tvars), p.ann.span, "a clause parameter")
 		}
 		p.ty = pt
-		declare_local(c, p.name, pt, p.span, true)
+		pat: ^syntax.Pattern = i < len(cl.pats) ? cl.pats[i] : nil
+		if pat == nil {
+			declare_local(c, p.name, pt, p.span, true)
+		} else if _, isb := pat.v.(syntax.Bind_P); isb {
+			declare_local(c, p.name, pt, p.span, true)
+		} else {
+			check_pattern(c, pat, pt)
+		}
 	}
 	result_ty := ret
 	if cl.resume != "" {
@@ -897,6 +926,7 @@ check_clause :: proc(c: ^Checker, cl: ^syntax.Clause, effect: string, eargs: Typ
 
 @(private)
 fresh_eargs :: proc(c: ^Checker, effect: string) -> Type_Id {
+	if effect == UNION_EFFECT do return con(&c.s, "$args", new_var(&c.s, c.level, true))
 	ei := c.effects[effect]
 	args := make([]Type_Id, len(ei.param_vars))
 	for i in 0 ..< len(args) do args[i] = new_var(&c.s, c.level)
@@ -946,6 +976,7 @@ infer_handler_decl :: proc(c: ^Checker, h: ^Handler_Info) {
 		else do args[i] = new_var(s, c.level)
 	}
 	eargs := con_slice(s, "$args", args)
+	if n.name == UNION_EFFECT do eargs = fresh_eargs(c, UNION_EFFECT)
 	r_in := new_var(s, c.level)
 	r_out := r_in
 	needs := new_var(s, c.level, true)
@@ -958,6 +989,7 @@ infer_handler_decl :: proc(c: ^Checker, h: ^Handler_Info) {
 		declare_local(c, p.name, pts[i], p.span, true)
 	}
 	have := make(map[string]bool, 8, context.temp_allocator)
+	named_fail := make([dynamic]^syntax.Clause, context.temp_allocator)
 	for cl in hd.clauses {
 		if cl.op == "value" && cl.effect == n.name {
 			if _, isop := ei.ops["value"]; !isop {
@@ -983,9 +1015,18 @@ infer_handler_decl :: proc(c: ^Checker, h: ^Handler_Info) {
 			pop_scope(c, mark2)
 			continue
 		}
-		if have[cl.op] do err(c, "Z0206", cl.span, "operation `%s` is implemented twice", cl.op)
 		have[cl.op] = true
+		if n.name == UNION_EFFECT {
+			append(&named_fail, cl)
+			continue
+		}
 		check_clause(c, cl, n.name, eargs, r_out, needs)
+	}
+	if len(named_fail) > 0 {
+		cov := check_fail_clauses(c, named_fail[:], eargs, nil, r_out, needs, true)
+		h.fail_all = cov.all
+		h.fail_types = cov.types
+		h.fail_heads = cov.heads
 	}
 	pop_scope(c, mark)
 	if len(have) < len(ei.op_order) {
@@ -1039,7 +1080,7 @@ infer_handle :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Handle_E) -> Type_
 			continue
 		}
 		inst_index[hn.name] = len(insts)
-		append(&insts, Instance{effect = hn.name, eargs = sn.args[0], r_in = sn.args[1], r_out = sn.args[2], needs = sn.args[3], is_named = true, has_value = h.has_value})
+		append(&insts, Instance{effect = hn.name, eargs = sn.args[0], r_in = sn.args[1], r_out = sn.args[2], needs = sn.args[3], is_named = true, has_value = h.has_value, handler = ref.name})
 	}
 	// inline clauses, grouped by effect
 	for &item in v.items {
@@ -1123,6 +1164,8 @@ infer_handle :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Handle_E) -> Type_
 	}
 	// inline clauses: run in the handle's context (deep handlers), may use sibling handlers
 	have := make(map[string]map[string]bool, 4, context.temp_allocator)
+	by_op := make(map[string][dynamic]^syntax.Clause, 8, context.temp_allocator)
+	fail_clauses := make([dynamic]^syntax.Clause, context.temp_allocator)
 	for &item in v.items {
 		cl, ok := item.(^syntax.Clause)
 		if !ok || cl == value_clause || cl.effect == "" do continue
@@ -1130,10 +1173,42 @@ infer_handle :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Handle_E) -> Type_
 		if !found || insts[idx].is_named do continue
 		hs := have[cl.effect]
 		if hs == nil do hs = make(map[string]bool, 4, context.temp_allocator)
-		if hs[cl.op] do err(c, "Z0206", cl.span, "operation `%s.%s` is handled twice", cl.effect, cl.op)
 		hs[cl.op] = true
 		have[cl.effect] = hs
+		if cl.effect == UNION_EFFECT {
+			append(&fail_clauses, cl)
+			continue
+		}
 		check_clause(c, cl, cl.effect, insts[idx].eargs, answer, outer)
+		key := fmt.tprintf("%s.%s", cl.effect, cl.op)
+		list := by_op[key]
+		append(&list, cl)
+		by_op[key] = list
+	}
+	// refutable clauses forward unmatched operations: the outer context must provide them
+	for key, cls in by_op {
+		if clauses_exhaustive(c, cls[:]) do continue
+		eff := cls[0].effect
+		idx := inst_index[eff]
+		if !unify(s, outer, row_ext(s, eff, insts[idx].eargs, new_var(s, c.level, true))) {
+			d := err(c, "Z0404", cls[0].span, "these `%s` clauses do not match every case, and no outer handler for `%s` exists to forward the rest to", key, eff)
+			diag.with_help(d, "add a catch-all clause such as `fn %s(x) ... end`", key)
+		}
+	}
+	for &inst in insts {
+		if inst.effect != UNION_EFFECT do continue
+		members := union_members(c, union_of(c, inst.eargs))
+		cov: Fail_Coverage
+		if inst.is_named {
+			h := c.handlers[inst.handler]
+			cov = Fail_Coverage{heads = h.fail_heads, types = h.fail_types, all = h.fail_all}
+			for m in members {
+				if t, ok := cov.types[m.head]; ok do expect_type(c, m.ty, t, e.span, fmt.tprintf("the error type handled by `%s`", inst.handler))
+			}
+		} else {
+			cov = check_fail_clauses(c, fail_clauses[:], inst.eargs, members[:], answer, outer, false)
+		}
+		forward_fail(c, members[:], cov, outer, e.span)
 	}
 	for inst in insts {
 		if inst.is_named do continue

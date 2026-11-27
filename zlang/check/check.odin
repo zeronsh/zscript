@@ -55,6 +55,9 @@ Effect_Info :: struct {
 }
 
 Handler_Info :: struct {
+	fail_heads: map[string]bool,
+	fail_types: map[string]Type_Id,
+	fail_all:   bool,
 	decl:      ^syntax.Handler_Decl,
 	scheme:    Type_Id, // Con("$handler", [$args, in, out, needs, $params])
 	done:      bool,
@@ -112,6 +115,7 @@ Checker :: struct {
 	root_effects: []string,
 	user_file:    int,
 	cur_file:     int,
+	pending_members: [dynamic]Pending_Member,
 }
 
 ROOT_EFFECTS := []string{"Console"}
@@ -232,6 +236,8 @@ type_from_ann :: proc(c: ^Checker, te: ^syntax.Type_Expr, tvars: ^map[string]Typ
 			return con(s, t.name)
 		case "Never":
 			return new_var(s, c.level)
+		case "Error":
+			return con(s, "Error") // any error value (only `show` applies)
 		case "List":
 			if len(args) != 1 {
 				err(c, "Z0207", te.span, "`List` takes one type argument: `List<T>`")
@@ -281,6 +287,19 @@ row_from_ann :: proc(c: ^Checker, r: ^syntax.Row_T, tvars: ^map[string]Type_Id) 
 		ei, found := c.effects[n.name]
 		if !found {
 			err(c, "Z0203", te.span, "unknown effect `%s`", n.name)
+			continue
+		}
+		if n.name == UNION_EFFECT {
+			// `Fail<A, B>`: a union of error types
+			u := s.t_empty_row
+			if len(n.args) == 0 do u = new_var(s, c.level, true)
+			for j := len(n.args) - 1; j >= 0; j -= 1 {
+				t := type_from_ann(c, n.args[j], tvars)
+				h, ok := type_head(c, t)
+				if !ok do h = "?"
+				u = row_ext(s, h, t, u)
+			}
+			row = row_ext(s, n.name, con(s, "$args", u), row)
 			continue
 		}
 		args := make([]Type_Id, len(ei.param_vars))
@@ -824,6 +843,7 @@ solve_num_constraints :: proc(c: ^Checker) {
 		}
 	}
 	clear(&c.num_cs)
+	solve_pending_members(c)
 }
 
 // ---------------------------------------------------------------- functions

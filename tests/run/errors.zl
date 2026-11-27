@@ -1,0 +1,56 @@
+-- Typed errors (spec §5.3): several error types per function, subtraction by
+-- exhaustive clauses, forwarding of unmatched errors, catch-all over a union.
+type UserError
+    NotFound(Int)
+    Banned(String)
+end
+
+type DbError
+    Timeout
+    Corrupt(String)
+end
+
+fn load(id)
+    if id == 1 then fail(NotFound(id)) end
+    if id == 2 then fail(Timeout) end
+    if id == 3 then fail(Banned("spam")) end
+    if id == 4 then fail(Corrupt("page 7")) end
+    "user {id}"
+end
+
+-- handles every UserError; DbError passes through to the caller
+fn loadOrGuest(id)
+    handle load(id) with
+        fn Fail.raise(NotFound(_)) "guest"
+        end
+        fn Fail.raise(Banned(why)) "banned ({why})"
+        end
+    end
+end
+
+-- handles only Timeout; Corrupt is forwarded outward
+fn withRetry(id)
+    handle loadOrGuest(id) with
+        fn Fail.raise(Timeout) "retry later" end
+    end
+end
+
+handler Report: Fail
+    fn raise(e) "error: {e}" end
+end
+
+fn main()
+    for(0..6) do |i|
+        print(handle withRetry(i) with Report end)
+    end
+    -- a catch-all over two error types sees an opaque `Error` it can only show
+    msg = handle load(4) with
+        fn Fail.raise(e) "caught {e}" end
+    end
+    print(msg)
+    -- annotated binder: match by error type
+    print(handle load(2) with
+        fn Fail.raise(e: DbError) "db: {e}" end
+        fn Fail.raise(_e: UserError) "user" end
+    end)
+end

@@ -167,6 +167,7 @@ make_machine :: proc(s: ^Session) -> ^t0.Machine {
 	arity := make(map[string]int)
 	for name, ci in s.checker.ctors do arity[name] = ci.arity
 	t0.machine_init(m, s.modules[:], arity)
+	for name, ci in s.checker.ctors do m.ctor_types[name] = ci.type_name
 	m.cur_file = s.user
 	return m
 }
