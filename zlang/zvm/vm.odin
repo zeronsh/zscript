@@ -326,7 +326,7 @@ vm_init :: proc(vm: ^VM, p: ^Program, slots_of: ^VM = nil) {
 	async := gc_new(Inst, .Inst)
 	async^ = Inst{effect = "Async", native = true}
 	vm.root_caps = push_cap(push_cap(nil, "Console", console), "Async", async)
-	for name in ([]string{"Spawn", "Fs", "Env", "UiCells", "Stderr", "Stdin", "Clock"}) {
+	for name in ([]string{"Spawn", "Fs", "Env", "UiCells", "Stderr", "Stdin", "Clock", "Process"}) {
 		inst := gc_new(Inst, .Inst)
 		inst^ = Inst{effect = name, native = true}
 		vm.root_caps = push_cap(vm.root_caps, name, inst)
@@ -1614,7 +1614,12 @@ native_op :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 		native.stderr_write(as_str(args[0]), op == "print")
 		return UNIT, true
 	}
-	if effect == "Fs" || effect == "Env" || effect == "Stdin" || effect == "Clock" {
+	if effect == "Process" && op == "exit" {
+		// `Process.exit(code)`: unwind every fiber, running cleanups, then exit (spec §20.1)
+		fail(vm, EXIT, "%d", args[0].i)
+		return UNIT, false
+	}
+	if effect == "Fs" || effect == "Env" || effect == "Stdin" || effect == "Clock" || effect == "Process" {
 		// an input from outside: replayed from a recording, or performed and recorded
 		if vm.replaying do return replay_next(vm, effect, op, args)
 		v, ok := native_io(vm, effect, op, args)
@@ -1640,3 +1645,7 @@ native_op :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 // The defect code of an error that `main` raised and nothing handled (spec §20.1): the CLI
 // prints it as `error: …` and exits with status 1.
 UNCAUGHT :: "error"
+
+// The defect code of `Process.exit(code)`: the message is the status; the CLI exits with it
+// silently.
+EXIT :: "exit"

@@ -1,0 +1,6 @@
+-- expect-exit: 4
+-- expect-stderr: --allow +Process
+-- Process is new authority: zl run grants it only when named (spec §20.2).
+fn main()
+    print(Process.run("true", []).code)
+end

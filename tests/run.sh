@@ -19,7 +19,7 @@ for f in tests/run/*.zl; do
     [[ "$code" == "$want_exit" ]] || ok=0
     [[ "$out" == "$(cat "${f%.zl}.out")" ]] || ok=0
     if [[ -n "$want_defect" ]]; then grep -q "defect\[$want_defect\]" /tmp/zl_stderr || ok=0; fi
-    if [[ -n "$want_stderr" ]]; then grep -qF "$want_stderr" /tmp/zl_stderr || ok=0; fi
+    if [[ -n "$want_stderr" ]]; then grep -qF -- "$want_stderr" /tmp/zl_stderr || ok=0; fi
     if [[ $ok == 1 ]]; then pass=$((pass+1)); echo "PASS $f [$eng]"; else fail=$((fail+1)); echo "FAIL $f [$eng] (exit $code)"; diff <(echo "$out") "${f%.zl}.out" | head -10; head -5 /tmp/zl_stderr; fi
   done
 done

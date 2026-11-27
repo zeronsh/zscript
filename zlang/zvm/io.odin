@@ -135,6 +135,27 @@ native_io :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 			vm.ui_cursor += 1
 			return v, true
 		}
+	case "Process":
+		switch op {
+		case "pid":
+			return vint(i64(os.get_pid())), true
+		case "tryRun":
+			l := as_list(args[1])
+			argv := make([]string, len(l.items), context.temp_allocator)
+			for x, i in l.items do argv[i] = as_str(x)
+			el := as_list(args[4])
+			envs := make([]string, len(el.items), context.temp_allocator)
+			for x, i in el.items do envs[i] = as_str(x)
+			cmd := as_str(args[0])
+			r := native.proc_run(cmd, argv, as_str(args[2]), as_str(args[3]), envs, args[5].i, context.temp_allocator)
+			switch r.err {
+			case .None:          return ctor_val(vm, "Result.Ok", ctor_val(vm, "RunData.RunData", vint(i64(r.code)), vstr(r.stdout), vstr(r.stderr))), true
+			case .Not_Found:     return ctor_val(vm, "Result.Err", ctor_val(vm, "ProcessError.ProgramNotFound", vstr(cmd))), true
+			case .Access_Denied: return ctor_val(vm, "Result.Err", ctor_val(vm, "ProcessError.NotPermitted", vstr(cmd))), true
+			case .Timed_Out:     return ctor_val(vm, "Result.Err", ctor_val(vm, "ProcessError.TimedOut", vstr(cmd))), true
+			case .Failed:        return ctor_val(vm, "Result.Err", ctor_val(vm, "ProcessError.SpawnFailed", vstr(strings.concatenate({cmd, ": ", r.msg}, context.temp_allocator)))), true
+			}
+		}
 	case "Clock":
 		switch op {
 		case "now":       return ctor_val(vm, "Time.Time", vint(time.to_unix_nanoseconds(time.now()))), true

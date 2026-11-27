@@ -388,6 +388,38 @@ check_args :: proc(c: ^Checker, params: []Type_Id, args: []^syntax.Expr, span: S
 	}
 }
 
+// Options records (spec §3.3, §20.2): when a function's last parameter has a declared record
+// type with defaults, named arguments build that record with its defaults filled in
+// (`Process.run("git", ["log"], cwd: repo)`), and the argument may be left out entirely when
+// every field has a default (`Process.run("ls", [])`).
+@(private)
+elaborate_options :: proc(c: ^Checker, params: []Type_Id, args: ^[dynamic]^syntax.Expr, span: Span) {
+	if len(params) == 0 do return
+	last := params[len(params) - 1]
+	if node(&c.s, last).kind != .Record do return
+	name := ""
+	for al in c.s.aliases do if types_equal(&c.s, last, al.ty) do name = al.name
+	if name == "" do return
+	ti, ok := c.types[name]
+	if !ok || ti.decl == nil || !ti.is_record do return
+	if len(args) == len(params) {
+		a := args[len(args) - 1]
+		if _, isr := a.v.(syntax.Record_E); isr {
+			call := syntax.Call_E{callee = syntax.new_expr(a.span, syntax.Ident_E{name = name})}
+			append(&call.args, syntax.new_expr(a.span, a.v))
+			a.v = call
+		}
+	} else if len(args) == len(params) - 1 {
+		for f in ti.decl.fields {
+			if f.default != nil do continue
+			if n, isn := f.ty.v.(syntax.Named_T); isn && n.name == "Option" do continue
+			return // a required field: the caller must pass the record
+		}
+		pos := Span{span.hi - 1, span.hi - 1}
+		append(args, syntax.new_expr(pos, syntax.Call_E{callee = syntax.new_expr(pos, syntax.Ident_E{name = name})}))
+	}
+}
+
 @(private)
 unknown_op :: proc(c: ^Checker, span: Span, effect, op: string) -> Type_Id {
 	ei := c.effects[effect]
@@ -493,6 +525,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 			cv.key = key
 			cv.res = g.kind == .Fn ? .Global_Fn : .Builtin
 			v.callee.ty = t
+			elaborate_options(c, fn.args, &v.args, e.span)
 			check_args(c, fn.args, v.args[:], e.span, fmt.tprintf("`%s`", name))
 			if key == "format_value" && len(v.args) == 2 {
 				if lit, ok := v.args[1].v.(syntax.Str_E); ok {
@@ -562,6 +595,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 				fn := node(s, t)
 				v.kind = .Global
 				v.target = strings.clone(key)
+				elaborate_options(c, fn.args, &v.args, e.span)
 				check_args(c, fn.args, v.args[:], e.span, fmt.tprintf("`%s`", key))
 				require_row(c, fn.b, e.span, fmt.tprintf("the effects of `%s`", key))
 				if key == "Parallel.map" && len(v.args) == 2 do check_send(c, v.args[1])

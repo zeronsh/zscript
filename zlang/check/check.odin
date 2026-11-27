@@ -195,7 +195,11 @@ Checker :: struct {
 
 SPAWN_EFFECT :: "Spawn"
 
-ROOT_EFFECTS := []string{"Console", "Stderr", "Stdin", "Clock", "Async", "Spawn", "Fs", "Env", "UiCells"}
+ROOT_EFFECTS := []string{"Console", "Stderr", "Stdin", "Clock", "Async", "Spawn", "Fs", "Env", "UiCells", "Process"}
+
+// Root effects that `zl run` grants only when named in `--allow` (spec §20.2): new authority
+// over the machine, not over the program's own streams and files.
+NAMED_GRANTS := []string{"Process", "Net", "Signal", "Native"}
 
 // ---------------------------------------------------------------- errors
 
@@ -848,6 +852,22 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 				for f in ti.decl.fields {
 					if f.default == nil do continue
 					if j, ok2 := index[default_key(r, f.name)]; ok2 do append(&n.edges, j)
+				}
+			}
+			// a call may build the callee's options record from named arguments (or leave it
+			// out), which uses that record type's defaults (elaborate_options)
+			for key in ([]string{r, fmt.tprintf("%s%s", c.file_prefix[n.file], r)}) {
+				g, isg := c.globals[key]
+				if !isg || g.kind != .Fn || g.fn_decl == nil || len(g.fn_decl.params) == 0 do continue
+				ann := g.fn_decl.params[len(g.fn_decl.params) - 1].ann
+				if ann == nil do continue
+				nt, isn := ann.v.(syntax.Named_T)
+				if !isn do continue
+				if ti, ok := c.types[nt.name]; ok && ti.is_record && ti.decl != nil {
+					for f in ti.decl.fields {
+						if f.default == nil do continue
+						if j, ok2 := index[default_key(nt.name, f.name)]; ok2 do append(&n.edges, j)
+					}
 				}
 			}
 		}

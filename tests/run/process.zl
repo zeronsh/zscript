@@ -1,0 +1,24 @@
+-- run-args: --allow +Process
+-- expect-exit: 7
+-- Process.run, options records and Process.exit (spec §20.1, §20.2).
+fn main()
+    r = Process.run("echo", ["hello", "world"])
+    print("{r.code} [{r.stdout.trim()}]")
+    c = Process.run("sh", ["-c", "cat; echo err >&2; exit 3"], stdin: "piped in\n")
+    print("{c.code} [{c.stdout.trim()}] [{c.stderr.trim()}]")
+    p = Process.run("pwd", [], cwd: "/tmp")
+    print(p.stdout.trim())
+    e = Process.run("sh", ["-c", "echo $ZL_TEST_VAR"], env: Map.new().set("ZL_TEST_VAR", "set"))
+    print(e.stdout.trim())
+    handle print(Process.run("definitely-not-a-program-zl", []).code) with
+        fn Fail.raise(ProgramNotFound(n)) print("not found: {n}") end
+        fn Fail.raise(e2) print("other {e2}") end
+    end
+    handle print(Process.run("sleep", ["5"], timeout: Some(Duration.ms(200))).code) with
+        fn Fail.raise(TimedOut(n)) print("timed out: {n}") end
+        fn Fail.raise(e3) print("other {e3}") end
+    end
+    ensure(=> print("cleanup before exit")) do
+        Process.exit(7)
+    end
+end

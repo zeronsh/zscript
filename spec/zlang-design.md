@@ -125,6 +125,7 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 76 | Packages: manifest and resolution unstated (§12.1) | **Specified (§20.6)** | A `package.zl` manifest that is a pure Zlang record; dependencies pinned by content hash with no version solver (Zig, Nix); a lockfile; module-qualified type identity; single-file images and executables (`zl build --exe`). |
 | 77 | Nesting one level per callback (scopes, transactions, cleanups, handlers) | **Added: `use` (§2.4)** | A 13th keyword. `use [names =] expr` passes the rest of the block as the callback; `use handle H` handles the rest of the block. It is pure desugaring into an ordinary `do` block, so escape modes, effects and linearity apply unchanged (Gleam's `use`). It is not `with`, which ends multi-line `handle` bodies. Inline clauses are excluded, because their answer would replace the rest of the block. |
 | 78 | Constants live in modules only | **Added (§20.3)** | `Type.name = value` declares a pure top-level constant keyed by its type and read as `Type.name` (`Float.pi`, `Int.maxValue`), so the numeric library has one place to look instead of a separate `Math` module. Constants and methods share the `Type.` namespace, which is why the integer bounds are `maxValue`/`minValue` beside the `min`/`max` methods (Kotlin's naming). |
+| 79 | Named arguments are a structural record (§3.3) | **Strengthened** | When a function's last parameter has a declared record type, named arguments build that record with its field defaults, and the argument may be omitted when every field has a default or is an `Option`. Options APIs (`Process.run(cmd, args, cwd: dir)`) then need no builder types or overloads (Python's keyword arguments, Swift's default arguments), and the signature still shows one parameter of one type. |
 
 ---
 
@@ -1694,7 +1695,7 @@ Embedded code has no `main`. The host calls exported functions (§12.3), and `Pr
 
 ## 20.2 Host capabilities
 
-Root effects implemented by the runtime. `zl run` grants `Console`, `Stderr`, `Stdin`, `Fs`, `Env`, `Clock`, `Random` and `Debug` unless `--allow` narrows the set; `Process`, `Signal`, `Net` and `Native` must be granted by name. Reading the stream a script was given grants no authority beyond that stream, and `cat data | zl run filter.zl` is the most common script there is, so `Stdin` is granted by default. Starting programs, talking to the network and loading native code are new authority. The check is static (Z0430, before anything runs), and a script states its needs on its first line: `#!/usr/bin/env -S zl run --allow Process,Net`. An embedding host grants exactly the effects it implements or enables.
+Root effects implemented by the runtime. `zl run` grants `Console`, `Stderr`, `Stdin`, `Fs`, `Env`, `Clock`, `Random` and `Debug` unless `--allow` narrows the set; `Process`, `Signal`, `Net` and `Native` must be granted by name. Reading the stream a script was given grants no authority beyond that stream, and `cat data | zl run filter.zl` is the most common script there is, so `Stdin` is granted by default. Starting programs, talking to the network and loading native code are new authority. The check is static (Z0430, before anything runs). `--allow Console,Fs` grants exactly the listed effects (a sandbox); `--allow +Process,+Net` adds named grants to the defaults, and a script states that on its first line: `#!/usr/bin/env -S zl run --allow +Process`. An embedding host grants exactly the effects it implements or enables.
 
 **Console, Stderr, Stdin.** Three effects, not one, so that output-only code can't read input, and so that a trace records stdin exactly.
 
@@ -1714,7 +1715,9 @@ Process.run(cmd: String, args: List<String>, opts: RunOptions) -> Output
 type Output = { code: Int, stdout: String, stderr: String }
 type RunOptions = { stdin: String = "", cwd: String = ".",
                     env: Map<String, String> = Map.new(), timeout: Option<Duration> }
--- every option has a default, so callers name only what they change (named arguments, §3.3):
+-- every option has a default, so callers name only what they change, and may omit the options
+-- entirely: named arguments to a final parameter of a declared record type build that record
+-- with its defaults (§3.3)
 -- Process.run("git", ["log", "-1"], cwd: repo)
 Process.spawn(cmd, args, opts) -> Child              -- a resource (§6.5), same options
 child.writeStdin(text); child.closeStdin(); child.readLine() -> Option<String>
@@ -1723,7 +1726,7 @@ Process.exit(code: Int) -> Never
 Process.pid() -> Int
 ```
 
-Arguments are passed as a list, so there is no quoting and no injection. A script that wants a shell says so: `Process.run("sh", ["-c", line])`. A `Child` is a resource: if its owner's scope ends while it still runs, it is killed and reaped, so a script can't leak zombies. Reading and waiting suspend the fiber, not the thread (§20.2, asynchronous I/O). A nonzero exit status is data (`Output.code`), not an error. `ProcessError` covers failing to start the program (`NotFound`, `AccessDenied`) and timeouts. Prior art: Python's `subprocess.run`, Rust's `std::process::Command`, Deno's `Deno.Command`.
+Arguments are passed as a list, so there is no quoting and no injection. A script that wants a shell says so: `Process.run("sh", ["-c", line])`. A `Child` is a resource: if its owner's scope ends while it still runs, it is killed and reaped, so a script can't leak zombies. Reading and waiting suspend the fiber, not the thread (§20.2, asynchronous I/O). A nonzero exit status is data (`Output.code`), not an error. `ProcessError` covers failing to start the program (`ProgramNotFound`, `NotPermitted`, `SpawnFailed`) and exceeding `timeout` (`TimedOut`, after which the child is killed and reaped). Prior art: Python's `subprocess.run`, Rust's `std::process::Command`, Deno's `Deno.Command`.
 
 **Fs and Path.** `Fs` is the filesystem; `Path` is pure string manipulation and needs no capability.
 

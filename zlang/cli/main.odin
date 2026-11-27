@@ -54,6 +54,7 @@ real_time := false // `--real-time`: Async.sleep really sleeps (default: a virtu
 stream_output := false // human `zl run`/`zl dev`: print as the program runs
 allow_list: [dynamic]string // `--allow Console,Async`: the only root effects the program may use
 allow_set := false
+extra_grants: [dynamic]string // `--allow +Process`: named grants added to the defaults
 git_rev := ""
 out_path := ""
 trace_path := ""             // `--trace file.jsonl` (or `-` for stderr): every host-boundary effect
@@ -207,8 +208,16 @@ main :: proc() {
 			continue
 		}
 		if a == "--allow" && i + 1 < len(args) {
-			allow_set = true
-			for x in strings.split(args[i + 1], ",") do if x != "" do append(&allow_list, strings.trim_space(x))
+			// `--allow Console,Fs`: exactly these. `--allow +Process`: the defaults plus these.
+			additive := true
+			for x in strings.split(args[i + 1], ",") do if x != "" && !strings.has_prefix(strings.trim_space(x), "+") do additive = false
+			if !additive do allow_set = true
+			for x in strings.split(args[i + 1], ",") {
+				x := strings.trim_space(x)
+				if x == "" do continue
+				if additive do append(&extra_grants, x[1:])
+				else do append(&allow_list, strings.trim_prefix(x, "+"))
+			}
 			i += 1
 			continue
 		}
@@ -344,6 +353,7 @@ defect_json :: proc(b: ^strings.Builder, s: ^Session, d: t0.Defect) {
 }
 
 defect_human :: proc(s: ^Session, d: t0.Defect) {
+	if d.code == "exit" do return // `Process.exit`: not a failure
 	src := &s.sink.sources[d.file]
 	lc := diag.line_col(src, d.span.lo)
 	if d.code == "error" {
@@ -386,6 +396,24 @@ cmd_run :: proc(args: []string, json: bool, fuel: i64) -> int {
 			fmt.eprintln("error[Z0910]: no `fn main()` to run")
 		}
 		return 1
+	}
+	if !allow_set {
+		// without `--allow`, everything is granted except new authority over the machine
+		// (spec §20.2), which a script names: `#!/usr/bin/env -S zl run --allow Process`
+		g := s.checker.globals["main"]
+		fnode := check.node(&s.checker.s, g.ty)
+		needed := make([dynamic]string, context.temp_allocator)
+		for l in check.row_labels(&s.checker.s, fnode.b) do if slice.contains(check.NAMED_GRANTS, l) && !slice.contains(extra_grants[:], l) do append(&needed, l)
+		if len(needed) > 0 {
+			list := strings.join(needed[:], ",", context.temp_allocator)
+			if json {
+				fmt.printf(`{{"error":"main needs %s, which zl run grants only by name","code":"Z0430","denied":["%s"]}}`+"\n", list, strings.join(needed[:], `","`, context.temp_allocator))
+			} else {
+				plus := strings.join(needed[:], ",+", context.temp_allocator)
+				fmt.eprintf("error[Z0430]: `main` needs %s, which `zl run` grants only when named\n  help: add it to the default grants with `--allow +%s`; a script can say so on its first line: `#!/usr/bin/env -S zl run --allow +%s`\n", strings.join(needed[:], ", ", context.temp_allocator), plus, plus)
+			}
+			return 4
+		}
 	}
 	if allow_set {
 		// capability-scoped run (spec §13.6): refuse before executing anything
@@ -452,7 +480,13 @@ cmd_run :: proc(args: []string, json: bool, fuel: i64) -> int {
 // Exit statuses (spec §20.1): `main`'s `Int`, 1 for an error raised out of `main`, 70
 // (EX_SOFTWARE) for a defect.
 exit_status :: proc(r: Run_Result) -> int {
-	if d, has := r.defect.?; has do return d.code == "error" ? 1 : 70
+	if d, has := r.defect.?; has {
+		if d.code == "exit" {
+			n, _ := strconv.parse_int(d.message) // `Process.exit(code)`
+			return clamp(n, 0, 255)
+		}
+		return d.code == "error" ? 1 : 70
+	}
 	if !r.ok do return 70
 	if r.status < 0 || r.status > 255 {
 		fmt.eprintf("defect[Z0923]: `main` returned %d; an exit status is 0 to 255\n", r.status)

@@ -136,6 +136,27 @@ native_io :: proc(effect, op: string, args: []Value) -> (Value, bool) {
 			ui_cursor += 1
 			return r, true
 		}
+	case "Process":
+		switch op {
+		case "pid":
+			return i64(os.get_pid()), true
+		case "tryRun":
+			l := args[1].(^List_V)
+			argv := make([]string, len(l.items))
+			for x, i in l.items do argv[i] = x.(string)
+			el := args[4].(^List_V)
+			envs := make([]string, len(el.items))
+			for x, i in el.items do envs[i] = x.(string)
+			cmd := args[0].(string)
+			r := native.proc_run(cmd, argv, args[2].(string), args[3].(string), envs, args[5].(i64))
+			switch r.err {
+			case .None:          return ctor("Result.Ok", ctor("RunData.RunData", i64(r.code), r.stdout, r.stderr)), true
+			case .Not_Found:     return ctor("Result.Err", ctor("ProcessError.ProgramNotFound", cmd)), true
+			case .Access_Denied: return ctor("Result.Err", ctor("ProcessError.NotPermitted", cmd)), true
+			case .Timed_Out:     return ctor("Result.Err", ctor("ProcessError.TimedOut", cmd)), true
+			case .Failed:        return ctor("Result.Err", ctor("ProcessError.SpawnFailed", strings.concatenate({cmd, ": ", r.msg}))), true
+			}
+		}
 	case "Clock":
 		switch op {
 		case "now":       return ctor("Time.Time", time.to_unix_nanoseconds(time.now())), true

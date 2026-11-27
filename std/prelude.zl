@@ -110,6 +110,40 @@ type IoError
     IoFailed(String)
 end
 
+--- Subprocesses (spec §20.2): `Process.run` for a program that finishes, `Process.exit` to
+--- end the whole program (cleanups still run). Granted only by name: `--allow Process`.
+effect Process
+    tryRun(cmd: String, args: List<String>, stdin: String, cwd: String, env: List<String>, timeoutMs: Int) -> Result<RunData, ProcessError>
+    exit(code: Int) -> Never
+    pid() -> Int
+end
+
+--- Why a program could not be run. A nonzero exit status is not an error: it is
+--- `Output.code`.
+type ProcessError
+    ProgramNotFound(String)
+    NotPermitted(String)
+    TimedOut(String)
+    SpawnFailed(String)
+end
+
+--- What a finished program produced.
+type Output = { code: Int, stdout: String, stderr: String }
+
+--- Options for `Process.run`. Every field has a default, so a call names only what it
+--- changes: `Process.run("git", ["log", "-1"], cwd: repo)`.
+type RunOptions
+    stdin: String = ""
+    cwd: String = "."
+    env: Map<String, String> = Map.new()
+    timeout: Option<Duration>
+end
+
+--- The raw result of `Process.tryRun`: exit status, stdout, stderr.
+type RunData
+    RunData(Int, String, String)
+end
+
 --- What a path names.
 type FileKind
     RegularFile
@@ -767,6 +801,21 @@ end
 fn check(r: Result<Unit, IoError>) -> Unit ! {Fail<IoError>}
     match r with
         Ok(_) then ()
+        Err(e) then fail(e)
+    end
+end
+
+--- Runs a program to completion with its arguments as a list (no shell, so no quoting),
+--- and returns its exit status and output. Fails with `ProcessError` only when the program
+--- can't be run or exceeds `timeout`; a nonzero status is data.
+fn Process.run(cmd: String, args: List<String>, opts: RunOptions) -> Output ! {Process, Fail<ProcessError>}
+    env = opts.env.keys().map(k => "{k}={opts.env.get(k).unwrapOr("")}")
+    ms = match opts.timeout with
+        Some(d) then d.toMs()
+        None then -1
+    end
+    match Process.tryRun(cmd, args, opts.stdin, opts.cwd, env, ms) with
+        Ok(RunData(code, out, err)) then { code: code, stdout: out, stderr: err }
         Err(e) then fail(e)
     end
 end
