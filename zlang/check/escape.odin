@@ -280,6 +280,13 @@ esc_expr :: proc(x: ^Esc, e: ^syntax.Expr, pos: Pos) {
 				}
 			}
 		case .Value, .Unresolved:
+			// a callee with latent `Break`/`Continue` needs the enclosing loop's handler as a
+			// value, so that loop can't be compiled to jumps (is_inlinable_loop)
+			if v.callee.ty != 0 {
+				if fnode := c.s.nodes[resolve(&c.s, v.callee.ty)]; fnode.kind == .Fun {
+					for l in row_labels(&c.s, fnode.b) do if l == "Break" || l == "Continue" do v.ctl_value = true
+				}
+			}
 			esc_expr(x, v.callee, .Callee)
 			for a in v.args do esc_expr(x, a, .Block) // see the boundary note above
 		case .Resume, .Op, .Ctor:

@@ -2836,6 +2836,14 @@ fn Map.entries(m)
     mapEntries(m, [])
 end
 
+--- Runs `body` on each key and value, in key order: `counts.each do |word, n| ... end`.
+--- `break()` and `continue()` work as in a list's `each`.
+fn Map.each(m, body: (k, v) -> r ! {Break, Continue})
+    m.entries().each do |e|
+        body(e.0, e.1)
+    end
+end
+
 --- Keys in order.
 fn Map.keys(m)
     m.entries().map(e => e.0)

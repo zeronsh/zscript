@@ -115,6 +115,7 @@ Call_E :: struct {
 	injected: bool, // (checker) receiver of `x.f(...)` was inserted as the first argument
 	derived:  bool, // (checker) `Json.decode`/`Args.parse`: the hidden schema arguments were added
 	inline_loop: bool, // (zvm) a prelude loop with a block argument, compiled to a jump loop
+	ctl_value:   bool, // (escape pass) calls a function value whose latent effects include `Break`/`Continue`
 }
 
 Param :: struct {

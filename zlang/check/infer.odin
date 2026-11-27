@@ -179,7 +179,10 @@ unknown_name :: proc(c: ^Checker, span: Span, name: string) -> Type_Id {
 		}
 		diag.with_fix(d, fmt.tprintf("use `%s`", to), span, to, .Machine)
 		return c.s.t_error
-	case "console", "println", "printf", "puts", "echo", "log":
+	case "println", "puts", "echo", "say":
+		diag.with_fix(d, "use `print`", span, "print", .Machine) // the same: one value, then a newline
+		return c.s.t_error
+	case "console", "printf", "log":
 		diag.with_fix(d, "use `print`", span, "print", .Review)
 		return c.s.t_error
 	case "len", "length", "size", "count":
@@ -691,7 +694,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 			check_args(c, fn.args, v.args[:], e.span, fmt.tprintf("`%s`", name))
 			if key == "format_value" && len(v.args) == 2 {
 				if lit, ok := v.args[1].v.(syntax.Str_E); ok {
-					append(&c.format_checks, Format_Check{ty = v.args[0].ty, spec = lit.value, span = v.args[1].span, file = c.cur_file})
+					append(&c.format_checks, Format_Check{ty = v.args[0].ty, spec = lit.value, span = v.args[1].span, value = v.args[0].span, file = c.cur_file})
 				}
 			}
 			if g.kind == .Fn {
@@ -878,6 +881,13 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 	ret := new_var(s, c.level)
 	if !unify(s, ft, fun(s, params, ret, s.t_empty_row)) {
 		n: Namer
+		if fe, isf := v.callee.v.(syntax.Field_E); isf && len(v.args) == 0 {
+			// `m.text()` where `text` is a field (a property elsewhere, a method in some
+			// languages): the value is read without a call
+			d := err(c, "Z0301", fe.name_span, "`%s` is a field (`%s`), not a method: write `.%s` without `()`", fe.name, type_string(s, ft, &n), fe.name)
+			diag.with_fix(d, "remove `()`", Span{v.callee.span.hi, e.span.hi}, "", .Machine)
+			return ft
+		}
 		err(c, "Z0301", v.callee.span, "this is not a function: it has type `%s`", type_string(s, ft, &n))
 		return s.t_error
 	}
@@ -1152,7 +1162,14 @@ expr_text :: proc(c: ^Checker, x: ^syntax.Expr) -> string {
 foreign_free_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, name: string) -> bool {
 	if len(v.args) != 1 do return false
 	method := ""
+	review := false
 	switch name {
+	case "parseInt", "int", "atoi", "Number", "toInt", "parse_int":
+		method = "toInt().unwrap"
+		review = true
+	case "parseFloat", "float", "atof", "toFloat", "parse_float":
+		method = "toFloat().unwrap"
+		review = true
 	case "len", "length", "size", "count": method = "len"
 	case "sum":                            method = "sum"
 	case "sorted":                         method = "sort"
@@ -1171,7 +1188,14 @@ foreign_free_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, name:
 	}
 	repl := method == "show" ? fmt.tprintf("show(%s)", arg) : fmt.tprintf("%s.%s()", recv, method)
 	d := err(c, "Z0201", v.callee.span, "unknown name `%s`: Zlang writes `%s`", name, repl)
-	diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Machine)
+	if review {
+		// a number from text may not be one: `toInt()` is an `Option`, and `unwrap` makes
+		// bad input a defect (Python's `int` raises); `match` or `unwrapOr(d)` handle it
+		diag.with_help(d, "`s.toInt()` is `None` for text that isn't a number; `unwrap()` makes that a defect, `unwrapOr(0)` or a `match` handles it")
+		diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Review)
+	} else {
+		diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Machine)
+	}
 	return true
 }
 
@@ -1626,9 +1650,15 @@ infer_match :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Match_E, expected: 
 	s := &c.s
 	st := infer(c, v.scrutinee)
 	result := expected != 0 ? expected : new_var(s, c.level)
+	// refinement: an arm may rebind the scrutinee's own name to what it matched,
+	// `match m with Some(m) then …` (spec §2.3)
+	refine := ""
+	if id, isid := v.scrutinee.v.(syntax.Ident_E); isid && id.res == .Local do refine = id.name
 	for arm in v.arms {
 		mark := push_scope(c)
+		c.refine = refine
 		check_pattern(c, arm.pat, st)
+		c.refine = ""
 		if arm.guard != nil {
 			gt := infer(c, arm.guard)
 			expect_type(c, gt, s.t_bool, arm.guard.span, "a match guard (`Pattern if condition then …`)")
@@ -2335,6 +2365,12 @@ foreign_method :: proc(c: ^Checker, owner, name: string) -> (string, bool) {
 	case "keySet", "allKeys":                           cands = {"keys"}
 	case "allValues":                                   cands = {"values"}
 	case "getOrDefault", "getOr", "get_or":             cands = {"getOr", "get"}
+	case "match", "exec", "search", "firstMatch", "matchEntire", "find_first":
+		cands = {"find"}
+	case "test", "isMatch", "fullmatch", "matchesIn", "is_match":
+		cands = {"matches"}
+	case "matchAll", "finditer", "findall", "allMatches", "scan", "find_iter":
+		cands = {"findAll"}
 	}
 	for x in cands do if x != name && fmt.tprintf("%s.%s", owner, x) in c.globals do return x, true
 	return "", false

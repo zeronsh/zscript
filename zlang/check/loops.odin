@@ -53,6 +53,7 @@ ctl_escapes :: proc(e: ^syntax.Expr, nested: bool) -> bool {
 		return ctl_escapes(v.object, nested) || ctl_escapes(v.index, nested)
 	case syntax.Call_E:
 		if v.kind == .Global && (v.target == "break" || v.target == "continue") do return nested
+		if v.ctl_value do return true // `body(x)` where `body` may `break()`: it needs a real handler
 		if is_inlinable_loop(&v) {
 			// an inner inlined loop owns the break/continue in its own block
 			for a, i in v.args {

@@ -113,6 +113,7 @@ Format_Check :: struct {
 	spec: string,
 	span: Span,
 	file: int,
+	value: Span, // the formatted expression
 }
 
 check_formats :: proc(c: ^Checker, from: int) {
@@ -123,6 +124,14 @@ check_formats :: proc(c: ^Checker, from: int) {
 		if perr != "" {
 			d := err(c, "Z0127", fc.span, "invalid format specification `%s`: %s", fc.spec, perr)
 			diag.with_help(d, "a spec is [[fill]align][+][0][width][.precision][kind]: `{x:.2}`, `{n:>8}`, `{id:08x}`")
+			// Python's `f` (fixed point), `d` (integer) and `s` (string) are what Zlang does
+			// without a kind: `{x:.2f}` is `{x:.2}`
+			n := len(fc.spec)
+			if n > 0 && strings.index_byte("fFds", fc.spec[n - 1]) >= 0 {
+				if _, e2 := native.parse_spec(fc.spec[:n - 1]); e2 == "" {
+					diag.with_fix(d, fmt.tprintf("write `%s`", fc.spec[:n - 1]), fc.span, fc.spec[:n - 1], .Machine)
+				}
+			}
 			continue
 		}
 		class := native.Value_Class.Other
@@ -136,7 +145,19 @@ check_formats :: proc(c: ^Checker, from: int) {
 		}
 		if why := native.check_spec(sp, class); why != "" {
 			d := err(c, "Z0127", fc.span, "`%s` can't format a `%s`: %s", fc.spec, type_string(&c.s, fc.ty), why)
-			_ = d
+			if class == .Int && strings.contains(fc.spec, ".") {
+				// decimal places of a whole number: convert it (and note that `/` on two
+				// `Int`s has already dropped the fraction)
+				src := c.sink.sources[fc.file].text
+				if int(fc.value.hi) <= len(src) && fc.value.lo < fc.value.hi {
+					txt := src[fc.value.lo:fc.value.hi]
+					simple := true
+					for ch in txt do if !(ch == '_' || ch == '.' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) do simple = false
+					repl := simple ? fmt.tprintf("%s.toFloat()", txt) : fmt.tprintf("(%s).toFloat()", txt)
+					diag.with_help(d, "`/` on two `Int`s keeps only the whole part, so convert before dividing to keep the fraction: `a.toFloat() / b.toFloat()`")
+					diag.with_fix(d, fmt.tprintf("format `%s`", repl), fc.value, repl, .Review)
+				}
+			}
 		}
 	}
 	resize(&c.format_checks, from)
@@ -161,6 +182,7 @@ Checker :: struct {
 	in_union_ann: bool,   // reading a member of `Fail<...>`, where `T[A | B]` sets are allowed
 	rec_fields:   [dynamic]string, // exhaustiveness: the field universe of the current match
 	or_alt:       bool, // checking a later alternative of an or-pattern: its binders reuse the first's
+	refine:       string, // a match arm's pattern may rebind this name (the scrutinee's) once
 	modules:      []^syntax.Module,
 	s:            Store,
 	sink:         ^diag.Sink,
@@ -247,6 +269,16 @@ expect_type :: proc(c: ^Checker, got, want: Type_Id, span: Span, what: string) -
 add_mismatch_help :: proc(c: ^Checker, d: ^diag.Diagnostic, got, want: Type_Id) {
 	g := node(&c.s, got)
 	w := node(&c.s, want)
+	if g.kind == .Con && w.kind == .Con && g.name == w.name && len(g.args) == len(w.args) && len(g.args) > 0 {
+		// `Option<A>` against `Option<B>`: the help is about the first argument that differs
+		for i in 0 ..< len(g.args) {
+			n: Namer
+			if type_string(&c.s, g.args[i], &n) != type_string(&c.s, w.args[i], &n) {
+				add_mismatch_help(c, d, g.args[i], w.args[i])
+				return
+			}
+		}
+	}
 	if g.kind == .Con && w.kind == .Con {
 		if (g.name == "Int" && w.name == "Float") || (g.name == "Float" && w.name == "Int") {
 			diag.with_help(d, "numbers never convert implicitly: use `n.toFloat()` or `x.toInt()`")
@@ -272,6 +304,23 @@ add_mismatch_help :: proc(c: ^Checker, d: ^diag.Diagnostic, got, want: Type_Id) 
 		for f in need do if !slice.contains(have[:], f) do append(&missing, f)
 		extra := make([dynamic]string, context.temp_allocator)
 		for f in have do if !slice.contains(need[:], f) do append(&extra, f)
+		if len(missing) == 0 && len(extra) == 0 {
+			// same fields: name the first whose type differs
+			for f in need {
+				gt, _ := row_find(&c.s, g.a, f)
+				wt, _ := row_find(&c.s, w.a, f)
+				n: Namer
+				gs, ws := type_string(&c.s, gt, &n), type_string(&c.s, wt, &n)
+				gk, wk := node(&c.s, gt).kind, node(&c.s, wt).kind
+				if gs == ws || gk == .Var || wk == .Var || gk == .Error || wk == .Error do continue
+				diag.with_note(d, "field `%s`: expected `%s`, found `%s`", f, ws, gs)
+				gn, wn := node(&c.s, gt), node(&c.s, wt)
+				if gn.kind == .Con && gn.name == "Option" && !(wn.kind == .Con && wn.name == "Option") {
+					diag.with_help(d, "`%s` is an `Option` here: take its value with `match`, `.unwrapOr(default)`, or `.unwrap()` when it must be there", f)
+				}
+				break
+			}
+		}
 		name := ""
 		for al in c.s.aliases do if types_equal(&c.s, want, al.ty) do name = al.name
 		all_defaulted := len(missing) > 0 && len(extra) == 0
@@ -330,7 +379,10 @@ lookup_local :: proc(c: ^Checker, name: string) -> ^Local {
 @(private)
 declare_local :: proc(c: ^Checker, name: string, ty: Type_Id, span: Span, is_param := false) -> ^Local {
 	if name == "_" do return nil
-	if prev := lookup_local(c, name); prev != nil && name[0] != '$' {
+	if name == c.refine && c.refine != "" {
+		// `match m with Some(m) then`: the arm's `m` is what `m` held (refinement, spec §2.3)
+		c.refine = ""
+	} else if prev := lookup_local(c, name); prev != nil && name[0] != '$' {
 		d := err(c, "Z0204", span, "`%s` is already defined in this scope; Zlang does not allow shadowing", name)
 		diag.with_label(d, prev.span, "previous definition")
 		diag.with_help(d, "pick a different name; to update the existing variable from a block, write `%s = ...` without redeclaring it in a pattern or parameter", name)

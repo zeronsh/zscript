@@ -1,0 +1,44 @@
+-- Guard clauses with `return` (Zlang has none), a None check that narrows (rewritten to a
+-- match that rebinds the name, spec §2.3), every foreign for-each header, Python format
+-- kinds, println, and Regex's `match`.
+fn classify(n: Int) -> String
+    if n < 0 then return "negative" end
+    if n == 0 then
+        return "zero"
+    end
+    if n > 100 then "big" else "small" end
+end
+
+fn firstWord(s: String) -> String
+    w = s.words().first()
+    if w == None then return "(empty)" end
+    w.upper()
+end
+
+fn digits(s: String) -> String
+    m = Regex.new("[0-9]+").match(s)
+    if m.isNone() then return "none" end
+    m.text()
+end
+
+fn main()
+    println([-5, 0, 7, 500].map(classify))
+    println(firstWord("hello world") ++ " " ++ firstWord("   "))
+    println(digits("abc 123 def") ++ " " ++ digits("abc"))
+    xs = [1, 2]
+    m = Map.fromList([("a", 1), ("b", 2)])
+    for (const x of xs) {
+        println("js {x}")
+    }
+    for (Int x : xs) {
+        println("java {x}")
+    }
+    for (k, v) in m {
+        println("rust {k}={v}")
+    }
+    for k, v in m:
+        println("py {k}={v}")
+    end
+    ratio = 2.0 / 3.0
+    println(f"{ratio:.2f} {ratio:8.3f}|")
+end

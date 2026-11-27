@@ -1,0 +1,31 @@
+-- A block that calls a function value able to break() or continue() needs a real loop handler,
+-- so that loop is not compiled to jumps (the VM once reported Z0907 here; T0 was right).
+fn over(body: (Int) -> r ! {Break, Continue})
+    [1, 2, 3].each do |x|
+        body(x)
+    end
+end
+
+fn over2(body: (Int) -> r ! {Break, Continue})
+    [1, 2, 3].each(body)
+end
+
+fn main()
+    over2 do |x|
+        if x == 2 then break() end
+        print("b {x}")
+    end
+    over do |x|
+        if x == 2 then break() end
+        print("a {x}")
+    end
+    over do |x|
+        if x == 1 then continue() end
+        print("c {x}")
+    end
+    m = Map.fromList([("b", 2), ("a", 1), ("c", 3)])
+    m.each do |k, v|
+        if k == "c" then break() end
+        print("{k}={v}")
+    end
+end

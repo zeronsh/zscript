@@ -1,0 +1,4 @@
+3
+0
+ok 8 (was Ok(4))
+err x (was Err("x"))

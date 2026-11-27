@@ -1,0 +1,23 @@
+-- Refinement (spec §2.3): a match arm may rebind the scrutinee's own name to what it matched;
+-- the outer variable is untouched after the match.
+fn f(m: Option<Int>) -> Int
+    match m with
+        None then 0
+        Some(m) then m + 1
+    end
+end
+
+fn g(r: Result<Int, String>) -> String
+    after = match r with
+        Ok(r) then "ok {r * 2}"
+        Err(r) then "err {r}"
+    end
+    "{after} (was {r})"
+end
+
+fn main()
+    print(f(Some(2)))
+    print(f(None))
+    print(g(Ok(4)))
+    print(g(Err("x")))
+end

@@ -1,0 +1,13 @@
+-- expect-codes: Z0204
+-- Refinement is for the scrutinee's own name: binding any other existing name is still
+-- shadowing.
+fn f(m: Option<Int>, n: Int) -> Int
+    match m with
+        Some(n) then n
+        None then 0
+    end
+end
+
+fn main()
+    print(f(Some(1), 2))
+end

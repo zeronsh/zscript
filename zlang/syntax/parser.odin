@@ -18,6 +18,8 @@ Parser :: struct {
 	open_brace_blocks: int, // foreign `{` blocks diagnosed and not yet closed
 	next_block_is_clause: bool, // the next block parsed is a handler clause's body
 	in_switch:     int,          // parsing a foreign `switch` body: `case`/`default` end a block
+	fn_body:       bool,         // the next block parsed is a function's body
+	return_diags:  [dynamic]int, // diagnostics (indices) of each foreign `return` met
 	switch_breaks: [dynamic]Span, // `break`s dropped from that body (the rewrite deletes them)
 	clause_cut:           bool, // that body was ended by the next clause's header (missing `end`)
 }
@@ -276,6 +278,7 @@ parse_fn :: proc(p: ^Parser, local: bool) -> ^Fn_Decl {
 		if accept(p, .Bang) do f.eff_ann = parse_row(p)
 	}
 	stray_do(p, "a function")
+	p.fn_body = true
 	f.body = parse_block(p, {.End})
 	end_tok := expect(p, .End, "to close the `fn`")
 	f.span = diag.span_join(start.span, end_tok.span)
@@ -706,6 +709,7 @@ foreign_statement :: proc(p: ^Parser) -> bool {
 		if n1.kind != .Newline && n1.kind != .End {
 			diag.with_fix(d, "remove `return` (valid when this is the last expression)", Span{t.span.lo, n1.span.lo}, "", .Review)
 		}
+		append(&p.return_diags, len(p.sink.diags) - 1)
 		advance(p)
 		return false
 	case "class", "struct", "interface", "enum", "trait", "impl", "record", "union", "object":
@@ -721,7 +725,7 @@ foreign_statement :: proc(p: ^Parser) -> bool {
 			return true
 		}
 	case "for":
-		if n1.kind == .Ident && peek(p, 2).kind == .Ident && text(p, peek(p, 2)) == "in" do return false // parse_primary rewrites it
+		if _, _, _, isfe := for_each_header(p); isfe do return false // parse_primary rewrites it
 		if n1.kind != .LParen {
 			d := diag.error(p.sink, "Z0111", t.span, "`for` is a library function in Zlang, not a keyword")
 			diag.with_help(d, "iterate a list with `xs.each do |x| ... end`, a range with `for(0..n) do |i| ... end`")
@@ -833,6 +837,8 @@ parse_block_ex :: proc(p: ^Parser, terms: Terminators, arm_mode: bool) -> ^Expr 
 	start := peek(p).span
 	is_clause_body := p.next_block_is_clause
 	p.next_block_is_clause = false
+	is_fn_body := p.fn_body
+	p.fn_body = false
 	for {
 		skip_nl(p)
 		k := peek(p).kind
@@ -864,8 +870,10 @@ parse_block_ex :: proc(p: ^Parser, terms: Terminators, arm_mode: bool) -> ^Expr 
 		if foreign_statement(p) do continue
 		if peek(p).kind != kind_before do continue // token rewritten during recovery: re-dispatch
 		before := p.pos
+		returns_before := len(p.return_diags)
 		s := parse_stmt(p)
 		if s != nil do append(&b.stmts, s)
+		if is_fn_body && s != nil && guard_return(p, s, returns_before, terms, arm_mode) do break
 		if p.pos == before {
 			advance(p)
 			continue
@@ -1428,8 +1436,8 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 			diag.with_fix(d, fmt.tprintf("remove `%s`", w), t.span, "", .Machine)
 			return parse_primary(p)
 		}
-		if w == "for" && peek(p, 1).kind == .Ident && peek(p, 2).kind == .Ident && text(p, peek(p, 2)) == "in" {
-			return foreign_for_in(p)
+		if w == "for" {
+			if _, _, _, isfe := for_each_header(p); isfe do return foreign_for_in(p)
 		}
 		if w == "switch" && switch_opener(p) > p.pos + 1 {
 			return foreign_switch(p)
@@ -2229,50 +2237,105 @@ c_style_for :: proc(p: ^Parser) -> bool {
 	return false
 }
 
-// `for x in xs { … }` (Rust, Swift, Go-ish), `for x in xs do … end` (Lua, Ruby), `for x in xs:`
-// (Python): reported with a machine rewrite to `xs.each do |x| … end` (a range or Python's
-// `range(n)` becomes `for(0..n) do |x| … end`), and parsed as that call, so the body is
-// checked with `x` bound instead of cascading.
+// The header of a foreign for-each loop at `for` (p.pos): the binder names, the token index
+// where the iterable starts, and whether the iterable sits inside the header's parentheses.
+// Forms: `x in` (Python, Rust, Swift, Lua, Ruby), `k, v in` (Python), `(k, v) in` (Rust),
+// `(const x of` (JavaScript), `(String x :` (Java, C#'s `foreach (var x in`).
+@(private)
+for_each_header :: proc(p: ^Parser) -> (names: [dynamic]Token, start: int, parens: bool, ok: bool) {
+	names = make([dynamic]Token, context.temp_allocator)
+	tk :: proc(p: ^Parser, i: int) -> Token {return i < len(p.toks) ? p.toks[i] : Token{kind = .EOF}}
+	word :: proc(p: ^Parser, i: int, w: string) -> bool {return tk(p, i).kind == .Ident && text(p, tk(p, i)) == w}
+	i := p.pos + 1
+	if tk(p, i).kind == .Ident && word(p, i + 1, "in") {
+		append(&names, tk(p, i))
+		return names, i + 2, false, true
+	}
+	if tk(p, i).kind == .Ident && tk(p, i + 1).kind == .Comma && tk(p, i + 2).kind == .Ident && word(p, i + 3, "in") {
+		append(&names, tk(p, i), tk(p, i + 2))
+		return names, i + 4, false, true
+	}
+	if tk(p, i).kind != .LParen do return names, 0, false, false
+	j := i + 1
+	if tk(p, j).kind == .Ident && tk(p, j + 1).kind == .Comma && tk(p, j + 2).kind == .Ident && tk(p, j + 3).kind == .RParen && word(p, j + 4, "in") {
+		append(&names, tk(p, j), tk(p, j + 2))
+		return names, j + 5, false, true
+	}
+	// inside the parentheses: an optional declaration word or type, the name, then `of`/`in`/`:`
+	if word(p, j, "const") || word(p, j, "let") || word(p, j, "var") || word(p, j, "final") || word(p, j, "auto") || tk(p, j).kind == .Upper {
+		if tk(p, j + 1).kind == .Ident do j += 1
+	}
+	if tk(p, j).kind == .Ident && (word(p, j + 1, "of") || word(p, j + 1, "in") || tk(p, j + 1).kind == .Colon) {
+		append(&names, tk(p, j))
+		return names, j + 2, true, true
+	}
+	return names, 0, false, false
+}
+
+// `for x in xs { … }`, `for (const x of xs) { … }`, `for k, v in m:` and the like: reported
+// with a machine rewrite to `xs.each do |x| … end` (`m.each do |k, v|`; a range or Python's
+// `range(n)` becomes `for(0..n) do |x| … end`), and parsed as that call, so the body is checked
+// with the names bound instead of cascading.
 @(private)
 foreign_for_in :: proc(p: ^Parser) -> ^Expr {
+	names, start, parens, _ := for_each_header(p)
 	kw := advance(p) // `for`
-	name := advance(p)
-	advance(p) // `in`
-	// the block opener: the last `{`, `do` or `:` on this line
+	p.pos = start
 	opener := -1
-	depth := 0
-	for i := p.pos; i < len(p.toks); i += 1 {
-		k := p.toks[i].kind
-		if k == .Newline || k == .EOF do break
-		#partial switch k {
-		case .LParen, .LBracket: depth += 1
-		case .RParen, .RBracket: depth -= 1
-		case .LBrace, .Do, .Colon: if depth == 0 do opener = i
+	saved: Tok
+	iter: ^Expr
+	head_hi: u32
+	if parens {
+		// the iterable runs to the header's closing `)`
+		if at(p, .RParen) || at(p, .Newline) || at(p, .EOF) {
+			d := diag.error(p.sink, "Z0111", kw.span, "Zlang has no `for … of`: write `xs.each do |x| ... end`")
+			_ = d
+			skip_until_end(p)
+			return new_expr(kw.span, Unit_E{})
+		}
+		iter = parse_expr(p)
+		close := expect(p, .RParen, "to close the `for` header")
+		head_hi = close.span.hi
+		if at(p, .LBrace) {
+			opener = p.pos
+			saved = .LBrace
+			head_hi = advance(p).span.hi
+		}
+	} else {
+		// the block opener: the last `{`, `do` or `:` on this line
+		depth := 0
+		for i := p.pos; i < len(p.toks); i += 1 {
+			k := p.toks[i].kind
+			if k == .Newline || k == .EOF do break
+			#partial switch k {
+			case .LParen, .LBracket: depth += 1
+			case .RParen, .RBracket: depth -= 1
+			case .LBrace, .Do, .Colon: if depth == 0 do opener = i
+			}
+		}
+		if opener == p.pos || at(p, .Newline) || at(p, .EOF) {
+			// no iterable to rewrite: report and skip the header
+			d := diag.error(p.sink, "Z0111", kw.span, "Zlang has no `for … in`: write `xs.each do |x| ... end`")
+			diag.with_help(d, "`for` is a library function over a range: `for(0..n) do |i| ... end`")
+			skip_until_end(p)
+			return new_expr(kw.span, Unit_E{})
+		}
+		if opener >= 0 {
+			saved = p.toks[opener].kind
+			p.toks[opener].kind = .Newline // the iterable ends here
+		}
+		iter = parse_expr(p)
+		head_hi = iter.span.hi
+		if opener >= 0 {
+			p.toks[opener].kind = saved
+			head_hi = p.toks[opener].span.hi
+			p.pos = opener + 1
 		}
 	}
-	if opener == p.pos || at(p, .Newline) || at(p, .EOF) {
-		// no iterable to rewrite: report and skip the header
-		d := diag.error(p.sink, "Z0111", kw.span, "Zlang has no `for … in`: write `xs.each do |x| ... end`")
-		diag.with_help(d, "`for` is a library function over a range: `for(0..n) do |i| ... end`")
-		skip_until_end(p)
-		return new_expr(kw.span, Unit_E{})
-	}
-	saved: Tok
-	if opener >= 0 {
-		saved = p.toks[opener].kind
-		p.toks[opener].kind = .Newline // the iterable ends here
-	}
-	iter := parse_expr(p)
 	iter_text := p.src[iter.span.lo - p.base:iter.span.hi - p.base]
-	head_hi := iter.span.hi
-	if opener >= 0 {
-		p.toks[opener].kind = saved
-		head_hi = p.toks[opener].span.hi
-		p.pos = opener + 1
-	}
 	// Python's `range(n)` / `range(a, b)` is Zlang's `0..n` / `a..b`
 	ranged := false
-	if c, ok := iter.v.(Call_E); ok {
+	if c, ok := iter.v.(Call_E); ok && len(names) == 1 {
 		if id, isid := c.callee.v.(Ident_E); isid && id.name == "range" && (len(c.args) == 1 || len(c.args) == 2) {
 			lo := len(c.args) == 2 ? c.args[0] : new_expr(iter.span, Int_E{value = 0})
 			hi := c.args[len(c.args) - 1]
@@ -2284,13 +2347,17 @@ foreign_for_in :: proc(p: ^Parser) -> ^Expr {
 			ranged = true
 		}
 	}
-	if c, ok := iter.v.(Call_E); ok {
+	if c, ok := iter.v.(Call_E); ok && len(names) == 1 {
 		if id, isid := c.callee.v.(Ident_E); isid && id.name == "Range" do ranged = true
 	}
-	x := text(p, name)
-	header := ranged ? fmt.tprintf("for(%s) do |%s|", iter_text, x) : fmt.tprintf("%s.each do |%s|", iter_text, x)
-	d := diag.error(p.sink, "Z0111", kw.span, "Zlang has no `for … in`: write `%s ... end`", header)
-	diag.with_help(d, "`for` is a library function over a range; a list, map or set is iterated with `.each do |x| ... end`")
+	binders := make([dynamic]string, context.temp_allocator)
+	for n in names do append(&binders, text(p, n))
+	xs := strings.join(binders[:], ", ", context.temp_allocator)
+	recv := iter_text
+	if _, isbin := iter.v.(Binary_E); isbin do recv = fmt.tprintf("(%s)", iter_text)
+	header := ranged ? fmt.tprintf("for(%s) do |%s|", iter_text, xs) : fmt.tprintf("%s.each do |%s|", recv, xs)
+	d := diag.error(p.sink, "Z0111", kw.span, "Zlang has no `for … %s`: write `%s ... end`", parens ? "of" : "in", header)
+	diag.with_help(d, "`for` is a library function over a range; a list, map or set is iterated with `.each do |x| ... end` (a map's block takes the key and the value)")
 	fix := diag.Fix{title = fmt.tprintf("rewrite as `%s`", header), applicability = .Machine}
 	append(&fix.edits, diag.Edit{Span{kw.span.lo, head_hi}, header})
 	brace := opener >= 0 && saved == .LBrace
@@ -2309,7 +2376,7 @@ foreign_for_in :: proc(p: ^Parser) -> ^Expr {
 	append(&d.fixes, fix)
 	lam := new_expr(body.span, Lambda_E{body = body, is_block = true})
 	l := &lam.v.(Lambda_E)
-	append(&l.params, Param{name = x, span = name.span})
+	for n in names do append(&l.params, Param{name = text(p, n), span = n.span})
 	callee := ranged ? new_expr(kw.span, Ident_E{name = "for"}) : new_expr(iter.span, Field_E{object = iter, name = "each", name_span = kw.span})
 	c := Call_E{callee = callee}
 	if ranged do append(&c.args, iter)
@@ -2642,4 +2709,80 @@ tuple_path :: proc(w: string) -> bool {
 		if c < '0' || c > '9' do return false
 	}
 	return dots <= 1
+}
+
+// `if c then return v end` followed by more of a function's body (a guard clause): Zlang has
+// no `return`, and `if c then v else <the rest> end` means the same, so the rest of the body
+// is parsed as the `else` branch and the `return` diagnostic gets that rewrite as its fix.
+// Only at the top of a function body, where the end of the block is the end of the function.
+@(private)
+guard_return :: proc(p: ^Parser, s: Stmt, returns_before: int, terms: Terminators, arm_mode: bool) -> bool {
+	e, ise := s.(^Expr)
+	if !ise do return false
+	ife, isif := &e.v.(If_E)
+	if !isif || ife.else_b != nil || len(p.return_diags) != returns_before + 1 do return false
+	// more statements must follow
+	i := p.pos
+	for i < len(p.toks) && p.toks[i].kind == .Newline do i += 1
+	if i >= len(p.toks) || p.toks[i].kind == .EOF || p.toks[i].kind in terms do return false
+	end_lo := e.span.hi - 3
+	if e.span.hi < 3 || e.span.hi - p.base > u32(len(p.src)) || p.src[end_lo - p.base:e.span.hi - p.base] != "end" do return false
+	p.fn_body = true // the rest is still the function's body: more guards may follow
+	rest := parse_block_ex(p, terms, arm_mode)
+	// `if x == None then return v end` (or `x.isNone()`): the rest uses `x` as a value, as
+	// narrowing languages allow, so the guard is a `match` that rebinds `x` (refinement)
+	narrowed := none_test(p, ife.cond)
+	cond_span := ife.cond.span
+	if narrowed != "" {
+		m := Match_E{scrutinee = new_expr(cond_span, Ident_E{name = narrowed})}
+		append(&m.arms, Arm{pat = new_pat(cond_span, Ctor_P{name = "None"}), body = ife.then_b})
+		some := Ctor_P{name = "Some"}
+		append(&some.args, new_pat(cond_span, Bind_P{name = narrowed}))
+		append(&m.arms, Arm{pat = new_pat(cond_span, some), body = rest})
+		e.v = m
+	} else {
+		ife.else_b = rest
+	}
+	e.span = diag.span_join(e.span, rest.span)
+	di := p.return_diags[returns_before]
+	if di < 0 || di >= len(p.sink.diags) || p.sink.diags[di].code != "Z0111" || len(p.sink.diags[di].fixes) == 0 do return true
+	// the fix: drop `return`, the guard's `end` becomes `else`, and the body gets one more `end`
+	close := peek(p)
+	ls := close.span.lo - p.base
+	for ls > 0 && p.src[ls - 1] != '\n' do ls -= 1
+	indent := p.src[ls:close.span.lo - p.base]
+	f := &p.sink.diags[di].fixes[0]
+	f.applicability = .Machine
+	if narrowed != "" {
+		f.title = fmt.tprintf("write the guard as `match %s with None then v Some(%s) then <rest of the body> end`", narrowed, narrowed)
+		append(&f.edits, diag.Edit{Span{e.span.lo, cond_span.hi}, fmt.tprintf("match %s with\nNone", narrowed)})
+		append(&f.edits, diag.Edit{Span{end_lo, end_lo + 3}, fmt.tprintf("\nSome(%s) then", narrowed)})
+	} else {
+		f.title = "write the guard as `if … then v else <rest of the body> end`"
+		append(&f.edits, diag.Edit{Span{end_lo, end_lo + 3}, "else"})
+	}
+	append(&f.edits, diag.Edit{Span{close.span.lo, close.span.lo}, fmt.tprintf("end\n%s", indent)})
+	return true
+}
+
+// `x == None`, `None == x` or `x.isNone()` for a local `x`: its name, else "".
+@(private)
+none_test :: proc(p: ^Parser, cond: ^Expr) -> string {
+	is_none :: proc(x: ^Expr) -> bool {
+		id, ok := x.v.(Ident_E)
+		return ok && id.name == "None"
+	}
+	local :: proc(x: ^Expr) -> string {
+		if id, ok := x.v.(Ident_E); ok && len(id.name) > 0 && id.name[0] >= 'a' && id.name[0] <= 'z' do return id.name
+		return ""
+	}
+	#partial switch v in cond.v {
+	case Binary_E:
+		if v.op != .Eq do return ""
+		if is_none(v.rhs) do return local(v.lhs)
+		if is_none(v.lhs) do return local(v.rhs)
+	case Call_E:
+		if f, isf := v.callee.v.(Field_E); isf && f.name == "isNone" && len(v.args) == 0 do return local(f.object)
+	}
+	return ""
 }
