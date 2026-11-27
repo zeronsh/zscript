@@ -42,6 +42,10 @@ load :: proc(path: string, json: bool) -> (^Session, bool) {
 // Parses and checks `text` (named `path`, which also anchors relative imports).
 // `host_effects` are effects the embedding host provides natively, like `Console`.
 load_text :: proc(path, text: string, json: bool, host_effects: []string) -> ^Session {
+	return load_text_extra(path, text, json, host_effects, nil)
+}
+
+load_text_extra :: proc(path, text: string, json: bool, host_effects: []string, natives: []Native_Ext) -> ^Session {
 	s := new(Session)
 	s.json = json
 	pf := diag.add_source(&s.sink, "<prelude>", PRELUDE)
@@ -49,6 +53,14 @@ load_text :: proc(path, text: string, json: bool, host_effects: []string) -> ^Se
 	pm := new(syntax.Module)
 	pm^ = syntax.parse_module(PRELUDE, &s.sink, pf)
 	append(&s.modules, pm)
+	// native extensions' descriptors: their effects, declared for the program (spec §20.4)
+	for e in natives {
+		nf := diag.add_source(&s.sink, e.path, e.descriptor)
+		s.sink.current = nf
+		nm := new(syntax.Module)
+		nm^ = syntax.parse_module(e.descriptor, &s.sink, nf)
+		append(&s.modules, nm)
+	}
 	s.user = diag.add_source(&s.sink, path, text)
 	s.sink.current = s.user
 	um := new(syntax.Module)

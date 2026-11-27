@@ -73,6 +73,8 @@ replay_path := ""            // `--replay file.jsonl`: inputs come from a record
 max_memory := 0              // `--max-memory 64M`: live bytes allowed after a collection
 profile_path := ""           // `--profile out.folded`: sampled stacks (spec §20.5)
 build_exe := false           // `zl build --exe`: a self-contained executable (exe.odin)
+native_paths: [dynamic]string  // `--allow +Native:./lib.so`: native libraries to load
+native_exts: [dynamic]driver.Native_Ext
 profile_alloc := 0           // `--profile-alloc 512K`: a stack every N bytes allocated
 reload_with := ""
 reload_at: i64 = -1
@@ -151,6 +153,7 @@ execute :: proc(s: ^Session, body: ^syntax.Expr, fuel: i64) -> Run_Result {
 	if s.program == nil do s.program = zvm.compile_program(&s.checker, s.modules[:], s.checker.file_prefix)
 	vm := new(zvm.VM)
 	zvm.vm_init(vm, s.program)
+	for e in native_exts do zvm.register_host_effect(vm, e.effect, e.op, nil)
 	vm.fuel = fuel
 	vm.max_memory = max_memory
 	if profile_path != "" do vm.profiler = zvm.profiler_new(time.Millisecond, profile_alloc)
@@ -251,8 +254,14 @@ main :: proc() {
 			for x in strings.split(args[i + 1], ",") {
 				x := strings.trim_space(x)
 				if x == "" do continue
-				if additive do append(&extra_grants, x[1:])
-				else do append(&allow_list, strings.trim_prefix(x, "+"))
+				name := strings.trim_prefix(x, "+")
+				if strings.has_prefix(name, "Native:") {
+					// `Native:./libmathx.so`: load this native library (spec §20.4)
+					append(&native_paths, name[len("Native:"):])
+					name = "Native"
+				}
+				if additive do append(&extra_grants, name)
+				else do append(&allow_list, name)
 			}
 			i += 1
 			continue
@@ -367,7 +376,16 @@ main :: proc() {
 }
 
 // Loads the prelude and `path`, parses and type-checks them.
-load :: driver.load
+// Loads a program, with the native extensions `--allow +Native:path` named (their effects).
+load :: proc(path: string, json: bool) -> (^Session, bool) {
+	if len(native_exts) == 0 do return driver.load(path, json)
+	data, err := os.read_entire_file(path, context.allocator)
+	if err != nil {
+		fmt.eprintf("error: cannot read `%s`\n", path)
+		return new(Session), false
+	}
+	return driver.load_text_with_natives(path, string(data), json, native_exts[:]), true
+}
 
 print_diags :: driver.print_diags
 
@@ -457,6 +475,19 @@ cmd_run :: proc(args: []string, json: bool, fuel: i64) -> int {
 	// SIGINT/SIGTERM cancel the program with cleanups, then exit 128 + the signal (spec §20.1)
 	native.install_signal_handlers()
 	if strings.has_suffix(args[0], ".zbc") do return run_zbc(args[0], json, fuel)
+	for p in native_paths {
+		ext, err := driver.load_native_ext(p)
+		if err != "" {
+			fmt.eprintf("error[Z0241]: %s\n", err)
+			return 2
+		}
+		append(&native_exts, ext)
+		append(&allow_list, ext.effect) // granting the library grants the effect it provides
+	}
+	if len(native_exts) > 0 && engine == "t0" {
+		fmt.eprintln("error: native extensions run on the VM (the reference evaluator has no host effects)")
+		return 2
+	}
 	s, ok := load(args[0], json)
 	if !ok do return 2
 	if s.sink.error_count > 0 {

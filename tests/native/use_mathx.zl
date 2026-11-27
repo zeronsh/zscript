@@ -1,0 +1,6 @@
+-- A native extension (spec §20.4), loaded with `--allow +Native:./libmathx.so` (run.sh builds
+-- it from tests/native/mathx.c): its effect is typed by the descriptor the library carries.
+fn main()
+    print(MathX.cube(3))
+    print(MathX.shout("native"))
+end

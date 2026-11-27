@@ -251,6 +251,11 @@ To read a file while the program runs, use readBytes(path) (it needs Fs).`},
 	{"Z0239", "embedded file not found", `embed(path) could not read the file. The path is relative to the source file that
 calls embed, not to the working directory:
     icon = embed("../assets/icon.png")`},
+	{"Z0241", "native library not loaded", `--allow +Native:path names a library zl could not use. A native extension is a
+shared library that exports two C functions (include/zlang.h):
+    const char *zl_native_effect(void);  // its descriptor: one effect declaration
+    zl_value zl_native_op(void *ctx, const char *op, const zl_value *args, int32_t n);
+Check the path (relative to the working directory) and that both are exported.`},
 	{"Z0301", "type mismatch", `The value's type is not the type required here. Numbers never convert
 implicitly (to_float(n), to_int(x)); text is built with interpolation
 ("{n} items"); Option values are unwrapped with match or .unwrapOr(default).`},

@@ -170,6 +170,12 @@ for eng in vm t0; do
 done
 # the checker answers malformed programs with diagnostics, never a crash (a fixed-seed sample)
 if python3 tests/mutfuzz.py 60 7 >/dev/null 2>&1; then pass=$((pass+1)); echo "PASS mutation fuzz"; else fail=$((fail+1)); echo "FAIL mutation fuzz (python3 tests/mutfuzz.py 60 7)"; fi
+# native extensions (spec §20.4): a C library providing a typed effect, loaded by name and path
+if command -v "${CC:-cc}" >/dev/null 2>&1; then
+  nlib=$(mktemp -d)
+  if "${CC:-cc}" -shared -fPIC -Iinclude tests/native/mathx.c -o "$nlib/libmathx.so" 2>/dev/null && [[ "$($ZL run --allow +Native:$nlib/libmathx.so tests/native/use_mathx.zl)" == "$(printf '27\nNATIVE!')" ]]; then pass=$((pass+1)); echo "PASS native extension"; else fail=$((fail+1)); echo "FAIL native extension"; fi
+  rm -rf "$nlib"
+fi
 # Regex differential fuzz against Go's regexp (RE2), when a Go toolchain is available
 if command -v go >/dev/null 2>&1; then
   oracle_dir=$(mktemp -d)
