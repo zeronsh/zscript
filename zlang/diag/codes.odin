@@ -170,6 +170,13 @@ the effect inside the callback:
 
 Service handlers (plain fn clauses) and runtime effects such as Console may be
 captured freely.`},
+	{"Z0422", "captured variable reassigned", `A function value that escapes keeps the value a variable had when the function
+was created. Reassigning the variable afterwards would not be seen, so it is an
+error. Share changing state through a Ref:
+
+    count = Ref.new(0)
+    get = () => count.get()
+    count.set(5)          -- get() now returns 5`},
 	{"Z0501", "typed hole", `? (or ?name) is a hole: a placeholder the compiler type-checks around. It
 reports the type needed, the effects available, and values in scope that fit.
 Programs with holes still compile; reaching a hole at run time is a defect.`},

@@ -46,6 +46,7 @@ Esc :: struct {
 	global:   bool, // signature facts (needs_first) grew
 	report:   bool,
 	reported: map[u32]bool,
+	assigns:  [dynamic]Assign_Site,
 }
 
 Needs :: struct {
@@ -209,6 +210,7 @@ esc_closure :: proc(x: ^Esc, params: []syntax.Param, body: ^syntax.Expr, first: 
 		esc_names(body, &names)
 		append(&x.inner, names)
 		for l in captured do esc_resolve(x, l, span, fmt.tprintf("%s escapes (it is stored, returned or packed into data)", what), {})
+		if x.report do esc_check_reassigned(x, body, names, span, what)
 	}
 	esc_expr(x, body, .Escaping)
 	if first do pop(&x.inner)
@@ -354,6 +356,157 @@ esc_handle :: proc(x: ^Esc, e: ^syntax.Expr, v: ^syntax.Handle_E, pos: Pos) {
 	}
 }
 
+// An escaping closure captures variables by value (spec §2.3), so a captured variable must
+// not be reassigned after the capture — textually later, or anywhere in a loop body (a
+// block) that also creates the closure, since a later iteration would reassign it.
+Assign_Site :: struct {
+	name:      string,
+	span:      Span,
+	in_lambda: [dynamic]Span, // spans of lambdas enclosing the assignment
+}
+
+@(private)
+esc_check_reassigned :: proc(x: ^Esc, body: ^syntax.Expr, inside: map[string]bool, span: Span, what: string) {
+	free := make(map[string]Span, 8, context.temp_allocator)
+	collect_free(body, inside, &free)
+	for site in x.assigns {
+		use_span, captured := free[site.name]
+		if !captured do continue
+		later := site.span.lo > span.hi
+		in_loop := false
+		for l in site.in_lambda {
+			if l.lo <= span.lo && span.hi <= l.hi && !(span.lo <= site.span.lo && site.span.hi <= span.hi) do in_loop = true
+		}
+		if (later || in_loop) && !x.reported[site.span.lo] {
+			x.reported[site.span.lo] = true
+			d := err(x.c, "Z0422", site.span, "`%s` is reassigned after %s captured it", site.name, what)
+			diag.with_label(d, use_span, "captured here")
+			diag.with_help(d, "an escaping function keeps the value it saw when it was created; to share a changing value, use a `Ref`: `%s = Ref.new(...)`", site.name)
+		}
+	}
+}
+
+@(private)
+collect_free :: proc(e: ^syntax.Expr, inside: map[string]bool, out: ^map[string]Span) {
+	if e == nil do return
+	switch v in e.v {
+	case syntax.Ident_E:
+		if v.res == .Local && !(v.name in inside) && !(v.name in out) do out[v.name] = e.span
+	case syntax.Int_E, syntax.Float_E, syntax.Str_E, syntax.Bool_E, syntax.Unit_E, syntax.Hole_E:
+	case syntax.Interp_E:
+		for p in v.parts do collect_free(p, inside, out)
+	case syntax.List_E:
+		for x in v.elems do collect_free(x, inside, out)
+	case syntax.Record_E:
+		collect_free(v.spread, inside, out)
+		for f in v.fields do collect_free(f.value, inside, out)
+	case syntax.Field_E:
+		collect_free(v.object, inside, out)
+	case syntax.Index_E:
+		collect_free(v.object, inside, out)
+		collect_free(v.index, inside, out)
+	case syntax.Call_E:
+		collect_free(v.callee, inside, out)
+		for a in v.args do collect_free(a, inside, out)
+	case syntax.Lambda_E:
+		collect_free(v.body, inside, out)
+	case syntax.Binary_E:
+		collect_free(v.lhs, inside, out)
+		collect_free(v.rhs, inside, out)
+	case syntax.Unary_E:
+		collect_free(v.operand, inside, out)
+	case syntax.If_E:
+		collect_free(v.cond, inside, out)
+		collect_free(v.then_b, inside, out)
+		collect_free(v.else_b, inside, out)
+	case syntax.Match_E:
+		collect_free(v.scrutinee, inside, out)
+		for a in v.arms do collect_free(a.body, inside, out)
+	case syntax.Block_E:
+		for st in v.stmts {
+			switch s in st {
+			case ^syntax.Expr:    collect_free(s, inside, out)
+			case ^syntax.Let_S:   collect_free(s.value, inside, out)
+			case ^syntax.Fn_Decl: collect_free(s.body, inside, out)
+			}
+		}
+	case syntax.Handle_E:
+		collect_free(v.body, inside, out)
+		for item in v.items {
+			if cl, ok := item.(^syntax.Clause); ok do collect_free(cl.body, inside, out)
+			else if ref, isr := item.(syntax.Handler_Ref); isr do for a in ref.args do collect_free(a, inside, out)
+		}
+	}
+}
+
+@(private)
+collect_assigns :: proc(e: ^syntax.Expr, lambdas: ^[dynamic]Span, out: ^[dynamic]Assign_Site) {
+	if e == nil do return
+	switch v in e.v {
+	case syntax.Ident_E, syntax.Int_E, syntax.Float_E, syntax.Str_E, syntax.Bool_E, syntax.Unit_E, syntax.Hole_E:
+	case syntax.Interp_E:
+		for p in v.parts do collect_assigns(p, lambdas, out)
+	case syntax.List_E:
+		for x in v.elems do collect_assigns(x, lambdas, out)
+	case syntax.Record_E:
+		collect_assigns(v.spread, lambdas, out)
+		for f in v.fields do collect_assigns(f.value, lambdas, out)
+	case syntax.Field_E:
+		collect_assigns(v.object, lambdas, out)
+	case syntax.Index_E:
+		collect_assigns(v.object, lambdas, out)
+		collect_assigns(v.index, lambdas, out)
+	case syntax.Call_E:
+		collect_assigns(v.callee, lambdas, out)
+		for a in v.args do collect_assigns(a, lambdas, out)
+	case syntax.Lambda_E:
+		append(lambdas, e.span)
+		collect_assigns(v.body, lambdas, out)
+		pop(lambdas)
+	case syntax.Binary_E:
+		collect_assigns(v.lhs, lambdas, out)
+		collect_assigns(v.rhs, lambdas, out)
+	case syntax.Unary_E:
+		collect_assigns(v.operand, lambdas, out)
+	case syntax.If_E:
+		collect_assigns(v.cond, lambdas, out)
+		collect_assigns(v.then_b, lambdas, out)
+		collect_assigns(v.else_b, lambdas, out)
+	case syntax.Match_E:
+		collect_assigns(v.scrutinee, lambdas, out)
+		for a in v.arms do collect_assigns(a.body, lambdas, out)
+	case syntax.Block_E:
+		for st in v.stmts {
+			switch s in st {
+			case ^syntax.Expr:
+				collect_assigns(s, lambdas, out)
+			case ^syntax.Let_S:
+				collect_assigns(s.value, lambdas, out)
+				if s.kind == .Assign {
+					site := Assign_Site{name = s.name, span = s.name_span}
+					for l in lambdas do append(&site.in_lambda, l)
+					append(out, site)
+				}
+			case ^syntax.Fn_Decl:
+				append(lambdas, s.span)
+				collect_assigns(s.body, lambdas, out)
+				pop(lambdas)
+			}
+		}
+	case syntax.Handle_E:
+		append(lambdas, v.body.span) // a handle body runs as its own function
+		collect_assigns(v.body, lambdas, out)
+		pop(lambdas)
+		for item in v.items {
+			if cl, ok := item.(^syntax.Clause); ok {
+				append(lambdas, cl.span)
+				collect_assigns(cl.body, lambdas, out)
+				pop(lambdas)
+			}
+		}
+	}
+}
+
 // ---------------------------------------------------------------- driver
 
 run_escape :: proc(c: ^Checker, modules: []^syntax.Module) {
@@ -400,6 +553,10 @@ run_escape :: proc(c: ^Checker, modules: []^syntax.Module) {
 		}
 		if report {
 			x.report = true
+			lambdas: [dynamic]Span
+			if b.decl != nil do collect_assigns(b.decl.body, &lambdas, &x.assigns)
+			else if b.test != nil do collect_assigns(b.test.body, &lambdas, &x.assigns)
+			else if b.hd != nil do for cl in b.hd.clauses do collect_assigns(cl.body, &lambdas, &x.assigns)
 			run(&x, b)
 		}
 		changed := x.global

@@ -1,4 +1,4 @@
--- expect-codes: Z0420 Z0421
+-- expect-codes: Z0420 Z0421 Z0422
 type Err
     Bad
 end
@@ -27,4 +27,11 @@ fn main()
     print(r.len())
     ok = handle risky(1) with fn Fail.raise(_e) 0 end end  -- fine: nothing escapes
     print(ok)
+end
+
+fn snapshot()
+    n = 1
+    get = () => n
+    n = 2                                                 -- Z0422: reassigned after capture
+    get
 end
