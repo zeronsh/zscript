@@ -115,6 +115,7 @@ Run_Result :: struct {
 	steps:  i64,
 	defect: Maybe(t0.Defect),
 	ok:     bool,
+	status: int, // `main`'s `Int` result, the exit status (spec §20.1)
 }
 
 // Runs `main` (or, when `body` is set, a test body) on the selected engine.
@@ -123,9 +124,12 @@ execute :: proc(s: ^Session, body: ^syntax.Expr, fuel: i64) -> Run_Result {
 		m := make_machine(s)
 		m.fuel = fuel
 		ok: bool
-		if body == nil do _, ok = t0.call_main(m, "main")
-		else do _, ok = t0.eval_root(m, body)
-		return Run_Result{out = strings.to_string(m.out), steps = m.steps, defect = m.defect, ok = ok}
+		v: t0.Value
+		if body == nil do v, ok = t0.call_main(m, "main")
+		else do v, ok = t0.eval_root(m, body)
+		status := 0
+		if n, isi := v.(i64); isi && body == nil do status = int(n)
+		return Run_Result{out = strings.to_string(m.out), steps = m.steps, defect = m.defect, ok = ok, status = status}
 	}
 	if s.program == nil do s.program = zvm.compile_program(&s.checker, s.modules[:], s.checker.file_prefix)
 	vm := new(zvm.VM)
@@ -156,13 +160,16 @@ execute :: proc(s: ^Session, body: ^syntax.Expr, fuel: i64) -> Run_Result {
 		dev_checked = time.tick_now()
 	}
 	ok: bool
+	status := 0
 	if body == nil {
-		_, ok = zvm.run_fn(vm, "main")
+		v: zvm.Val
+		v, ok = zvm.run_fn(vm, "main")
+		if ok && v.tag == .Int do status = int(v.i)
 	} else {
 		pr := zvm.compile_entry(s.program, &s.checker, body, s.user, "test")
 		_, ok = zvm.run_main_fiber(vm, pr, vm.root_caps)
 	}
-	r := Run_Result{out = strings.to_string(vm.out), steps = vm.steps, ok = ok}
+	r := Run_Result{out = strings.to_string(vm.out), steps = vm.steps, ok = ok, status = status}
 	if d, has := vm.defect.?; has do r.defect = t0.Defect{code = d.code, message = d.message, span = d.span, file = d.file}
 	return r
 }
@@ -339,6 +346,12 @@ defect_json :: proc(b: ^strings.Builder, s: ^Session, d: t0.Defect) {
 defect_human :: proc(s: ^Session, d: t0.Defect) {
 	src := &s.sink.sources[d.file]
 	lc := diag.line_col(src, d.span.lo)
+	if d.code == "error" {
+		// raised out of `main` and handled by nothing (spec §20.1)
+		fmt.eprintf("error: %s\n  --> raised at %s:%d:%d\n", d.message, src.path, lc.line, lc.col)
+		fmt.eprintf("%5d | %s\n", lc.line, diag.line_text(src, lc.line))
+		return
+	}
 	fmt.eprintf("defect[%s]: %s\n  --> %s:%d:%d\n", d.code, d.message, src.path, lc.line, lc.col)
 	fmt.eprintf("%5d | %s\n", lc.line, diag.line_text(src, lc.line))
 	fmt.eprintf("  explain: zl explain %s\n", d.code)
@@ -433,7 +446,19 @@ cmd_run :: proc(args: []string, json: bool, fuel: i64) -> int {
 		fmt.print(out)
 		if d, has := r.defect.?; has do defect_human(s, d)
 	}
-	return ran ? 0 : 3
+	return exit_status(r)
+}
+
+// Exit statuses (spec §20.1): `main`'s `Int`, 1 for an error raised out of `main`, 70
+// (EX_SOFTWARE) for a defect.
+exit_status :: proc(r: Run_Result) -> int {
+	if d, has := r.defect.?; has do return d.code == "error" ? 1 : 70
+	if !r.ok do return 70
+	if r.status < 0 || r.status > 255 {
+		fmt.eprintf("defect[Z0923]: `main` returned %d; an exit status is 0 to 255\n", r.status)
+		return 70
+	}
+	return r.status
 }
 
 // ---------------------------------------------------------------- test
@@ -790,10 +815,10 @@ run_zbc :: proc(path: string, json: bool, fuel: i64) -> int {
 		} else {
 			fmt.eprintf("defect[%s]: %s\n", d.code, d.message)
 		}
-		return 3
+		return d.code == "error" ? 1 : 70
 	}
 	if json do fmt.printf(`{{"output":%q}}`+"\n", strings.to_string(vm.out))
-	return ok ? 0 : 3
+	return ok ? 0 : 70
 }
 
 // ---------------------------------------------------------------- fix

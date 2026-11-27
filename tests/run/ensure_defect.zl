@@ -1,4 +1,4 @@
--- expect-exit: 3
+-- expect-exit: 70
 -- expect-defect: Z0903
 -- A defect still runs cleanups (spec §5.4): the failing fiber's, then the suspended ones'.
 fn main()

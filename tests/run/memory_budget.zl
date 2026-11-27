@@ -1,6 +1,6 @@
 -- run-args: --max-memory 16M
 -- engines: vm
--- expect-exit: 3
+-- expect-exit: 70
 -- expect-defect: Z0920
 -- A memory budget (spec §12.4): live data beyond it after a collection is a defect.
 fn grow(xs, n)

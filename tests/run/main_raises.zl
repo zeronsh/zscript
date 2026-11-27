@@ -1,0 +1,19 @@
+-- expect-exit: 1
+-- expect-stderr: error: Missing("name")
+-- `main` may raise (spec §20.1): the error is printed to stderr after cleanups run, and the
+-- exit status is 1.
+type ConfigError
+    Missing(String)
+end
+
+fn load(name)
+    if name == "" then fail(Missing("name")) end
+    name
+end
+
+fn main()
+    ensure(=> print("cleanup ran")) do
+        print(load("ok"))
+        print(load(""))
+    end
+end

@@ -1,0 +1,4 @@
+-- expect-codes: Z0453
+fn main()
+    "done"
+end

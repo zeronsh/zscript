@@ -1,4 +1,4 @@
--- expect-exit: 3
+-- expect-exit: 70
 -- expect-defect: Z0901
 fn main()
     big = 9223372036854775807

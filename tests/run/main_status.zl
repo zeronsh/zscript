@@ -1,0 +1,6 @@
+-- expect-exit: 4
+-- `main` returns its exit status (spec §20.1).
+fn main()
+    print("partial success")
+    4
+end

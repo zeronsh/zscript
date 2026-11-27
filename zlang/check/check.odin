@@ -894,7 +894,13 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 			if len(fnode.args) != 0 {
 				err(c, "Z0402", g.fn_decl.name_span, "`main` takes no parameters")
 			}
-			check_root_row(c, fnode.b, g.fn_decl.name_span, "`main`", g.fn_decl.body)
+			check_root_row(c, fnode.b, g.fn_decl.name_span, "`main`", g.fn_decl.body, true)
+			// the result is the exit status: `Unit` (0) or an `Int` (spec §20.1)
+			ret := node(&c.s, fnode.a)
+			if ret.kind != .Var && ret.kind != .Error && !(ret.kind == .Con && (ret.name == "Unit" || ret.name == "Int")) {
+				d := err(c, "Z0453", last_expr_span(g.fn_decl.body), "`main` returns `%s`; it must return `Unit` or an `Int` exit status", type_string(&c.s, fnode.a))
+				diag.with_help(d, "print the value (`print(x)`) and end `main` with `()`, or return an exit status: `0` for success")
+			}
 		}
 	}
 	report_holes(c)
@@ -902,7 +908,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 
 // Reports every effect in `row` that the runtime root does not provide.
 @(private)
-check_root_row :: proc(c: ^Checker, row: Type_Id, span: Span, who: string, body: ^syntax.Expr = nil) {
+check_root_row :: proc(c: ^Checker, row: Type_Id, span: Span, who: string, body: ^syntax.Expr = nil, may_fail := false) {
 	r := resolve(&c.s, row)
 	// point at the call that brings the effect in, when it can be found
 	at :: proc(c: ^Checker, body: ^syntax.Expr, label: string, fallback: Span) -> Span {
@@ -911,6 +917,12 @@ check_root_row :: proc(c: ^Checker, row: Type_Id, span: Span, who: string, body:
 	}
 	for c.s.nodes[r].kind == .Row_Ext {
 		nd := c.s.nodes[r]
+		if nd.name == UNION_EFFECT && may_fail {
+			// `main` may raise: the runtime's root handler prints the error and exits with
+			// status 1 (spec §20.1)
+			r = resolve(&c.s, nd.b)
+			continue
+		}
 		if nd.name == UNION_EFFECT {
 			// `Fail` with an empty union raises nothing: close it
 			if pn := node(&c.s, nd.a); pn.kind == .Con && len(pn.args) == 1 && unify(&c.s, pn.args[0], c.s.t_empty_row) {

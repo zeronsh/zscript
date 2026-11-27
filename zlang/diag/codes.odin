@@ -174,6 +174,13 @@ must be followed by code in the same block:
         f.readLine()
     end
 With nothing after it, call the function directly: withFile(path) do |f| ... end.`},
+	{"Z0453", "main returns a value", `main returns Unit, or an Int that becomes the process's exit status (spec
+§20.1). It may also raise: an error that reaches the top is printed to stderr
+and the exit status is 1.
+    fn main()
+        report = summarize(readFile("data.csv"))
+        print(report)
+    end`},
 	{"Z0230", "no such module member", `The module has no top-level function or value with this name. ` + "`zl sig module.zl`" + ` lists them.`},
 	{"Z0231", "not exported", `When a module has export({ ... }), only the listed names are visible as alias.name.
 Add the name to the export list, or use what the module exports.`},
@@ -431,6 +438,11 @@ behaviour). Mask the amount if it may be large, or rotate:
 the value (spec §2.8). Specs written in an interpolation are checked at compile
 time (Z0127); prefer them:
     "{price:.2}"   "{n:>8}"   "{id:08x}"`},
+	{"Z0923", "exit status out of range (defect)", `main returned an Int outside 0 to 255, which no operating system can report
+(spec §20.1). Return 0 for success and a small positive number for failure:
+    fn main()
+        if ok then 0 else 1 end
+    end`},
 	{"Z0921", "file used after close (defect)", `The checker proves that a File is used only while its owner holds it and is
 closed exactly once (spec §6.5). This defect is the run-time backstop for what
 that proof does not cover yet: a file captured by a first-class closure or a

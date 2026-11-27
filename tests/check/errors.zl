@@ -1,4 +1,4 @@
--- expect-codes: Z0401 Z0412 Z0413
+-- expect-codes: Z0412 Z0413
 type AppError
     Missing
     Broken(String)

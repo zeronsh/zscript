@@ -73,7 +73,7 @@ What a standalone or embedded script can use today, against §20. Every row not 
 | String escapes `\u{…}`, `\{`, errors for unknown escapes (§2.1) | Implemented: the fixed escape set, `\u{…}` validated as a Unicode scalar, Z0126 with fixes for `\x41`, `\u41`, `{{` and stray backslashes. |
 | Format specifications in interpolation (§2.8) | Implemented: `{x:spec}` with fill, align, sign, zero, width, precision and `x X b o e ?`, validated against the value's type at compile time (Z0127); `n.format(spec)` for run-time specs (defect Z0924 when invalid). Shared parser and formatter in `zlang/native/format.odin`. |
 | Operators as abilities (§3.8) | Not yet: arithmetic is defined for `Int` and `Float` only. |
-| `main` exit status, raising `main`, exit codes, `Process.exit`, signals (§20.1) | Not yet: `main` must handle every `Fail` (Z0401), a defect exits with status 3, and an `Int` result is ignored. |
+| `main` exit status, raising `main`, exit codes, `Process.exit`, signals (§20.1) | Partial: `main` returns `Unit` or an `Int` status (Z0453 otherwise, Z0923 outside 0–255); an error raised out of `main` runs the cleanups, prints `error: …` with its raise site, and exits 1; defects exit 70. Not yet: `Process.exit`, signals, and the full stack trace (§20.5). |
 | `Console`, `Stderr`, `Stdin` (§20.2) | Partial: `Console.print` only. |
 | `Process` (§20.2) | Not yet. |
 | `Fs` and `Path` (§20.2) | Partial: `readFile`, `writeFile`, `listDir`, `Fs.exists`, and `File` handles (`open`, `create`, `append`, `readLine`, `write`, `close`) as resources. Not yet: `stat`, `mkdir`, `remove`, `rename`, `copy`, `glob`, `cwd`, temporary files, `Bytes` I/O, symlinks, `watch`, `Path`. |

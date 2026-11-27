@@ -1,6 +1,6 @@
 #!/usr/bin/env zl
 -- expect-defect: Z0922
--- expect-exit: 3
+-- expect-exit: 70
 -- Shebang, number literals, escapes and bitwise operators (spec §2.1).
 fn popCount(n)
     if n == 0 then 0 else (n & 1) + popCount(n >>> 1) end

@@ -1178,6 +1178,12 @@ match_value :: proc(p: ^syntax.Pattern, v: Val) -> bool {
 perform :: proc(vm: ^VM, caps: ^Caps, effect, op: string, args: []Val, dest: int) -> bool {
 	inst := lookup_cap(caps, effect)
 	if inst == nil {
+		if effect == "Fail" && len(args) == 1 {
+			// an error that reached the top of `main` (spec §20.1): the root handler reports
+			// it; cleanups run as the program unwinds
+			fail(vm, UNCAUGHT, "%s", show(args[0]))
+			return false
+		}
 		fail(vm, "Z0907", "`%s.%s` performed with no handler in scope", effect, op)
 		return false
 	}
@@ -1614,3 +1620,7 @@ native_op :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 	fail(vm, "Z0911", "internal: no native implementation of `%s.%s`", effect, op)
 	return UNIT, false
 }
+
+// The defect code of an error that `main` raised and nothing handled (spec §20.1): the CLI
+// prints it as `error: …` and exits with status 1.
+UNCAUGHT :: "error"

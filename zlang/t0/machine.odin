@@ -1078,6 +1078,10 @@ is_variant_type :: proc(m: ^Machine, name: string) -> bool {
 perform_caps :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, effect, op: string, args: []Value, caps: ^Caps, k: ^Frame) {
 	inst := lookup_cap(caps, effect)
 	if inst == nil {
+		if effect == "Fail" && len(args) == 1 {
+			fail(m, "error", e.span, "%s", show(args[0])) // raised out of `main` (spec §20.1)
+			return
+		}
 		fail(m, "Z0907", e.span, "`%s.%s` performed with no handler in scope", effect, op)
 		return
 	}

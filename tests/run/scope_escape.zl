@@ -1,4 +1,4 @@
--- expect-exit: 3
+-- expect-exit: 70
 -- expect-defect: Z0916
 -- A `Spawn` capability captured in a closure outlives its scope: starting a fiber through
 -- it after the scope finished is a defect, never a fiber without a supervisor.

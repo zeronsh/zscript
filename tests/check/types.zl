@@ -1,4 +1,4 @@
--- expect-codes: Z0201 Z0301 Z0307 Z0401 Z0405
+-- expect-codes: Z0201 Z0301 Z0307 Z0405
 type Color
     Red
     Green

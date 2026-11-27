@@ -19,7 +19,7 @@ for i in range(count):
     path = os.path.join(tmp, 'c.zbc')
     open(path, 'wb').write(x)
     p = subprocess.run([ZL, 'run', path, '--fuel', '2000000'], capture_output=True, timeout=30)
-    if p.returncode not in (0, 2, 3):
+    if p.returncode not in (0, 1, 2, 70):  # 1: an error raised out of main; 70: a defect (spec §20.1)
         crashed += 1
         print(f'crash: seed {i}, exit {p.returncode}')
 print(f'{count} corrupted images, {crashed} crashes')
