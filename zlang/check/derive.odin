@@ -270,3 +270,21 @@ kebab :: proc(name: string) -> string {
 	return strings.to_string(b)
 }
 
+
+// The decoding schema of type `t` (as `Json.decode` uses), for checking values that cross a
+// boundary at run time (`Eval`, spec §20.4); "" when the type isn't data (a function, …).
+schema_for :: proc(c: ^Checker, t: Type_Id) -> string {
+	b := Schema_Builder{c = c, what = "Eval", defs = make(map[string]int, 4, context.temp_allocator)}
+	strings.builder_init(&b.out, context.temp_allocator)
+	saved := c.sink.error_count
+	saved_len := len(c.sink.diags)
+	ok := schema_write(&b, t, 0)
+	// a type that isn't data is reported by the caller, not as a diagnostic here
+	resize(&c.sink.diags, saved_len)
+	c.sink.error_count = saved
+	if !ok || b.failed do return ""
+	parts := make([dynamic]string, context.temp_allocator)
+	append(&parts, strings.to_string(b.out))
+	for d in b.def_list do append(&parts, d)
+	return strings.concatenate(parts[:])
+}

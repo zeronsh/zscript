@@ -35,6 +35,7 @@ ZL :: struct {
 @(export, link_name = "zl_create")
 zl_create :: proc "c" () -> ^ZL {
 	context = runtime.default_context()
+	driver.install_eval_hooks()
 	z := new(ZL)
 	z.fuel = -1 // unlimited until zl_set_limits
 	return z

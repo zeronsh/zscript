@@ -1,0 +1,48 @@
+-- `Eval.compile` (spec §20.4): source compiled while the program runs, into a module with no
+-- capabilities; calls cross a typed boundary as `Json` (arguments decoded against the
+-- function's inferred parameter types, the result encoded back).
+rules = '''
+type Order = { qty: Int, price: Float }
+
+fn total(o: Order) -> Float
+    to_float(o.qty) * o.price
+end
+
+fn greet(name: String) -> String
+    "hello, " ++ name
+end
+'''
+
+shout = '''
+fn shout()
+    print("hi")
+end
+'''
+
+fn main()
+    m = Eval.compile(rules, "rules")
+    print(m.call("greet", [Str("eval")]))
+    order = Obj(Map.new().set("qty", Num(3.0)).set("price", Num(2.5)))
+    print(m.call("total", [order]))
+    handle print(m.call("total", [Str("not an order")])) with
+        fn Fail.raise(BadArguments(why)) print("refused: {why}") end
+        fn Fail.raise(e) print("other {e}") end
+    end
+    handle print(m.call("missing", [])) with
+        fn Fail.raise(NoSuchFunction(f)) print("no function {f}") end
+        fn Fail.raise(e) print("other {e}") end
+    end
+    -- the module gets no capabilities: code that would print is refused when it compiles
+    handle
+        _bad = Eval.compile(shout, "shout")
+        print("compiled?")
+    with
+        fn Fail.raise(CompileFailed(why)) print("refused: {why.contains("gets no capabilities")}") end
+    end
+    handle
+        _broken = Eval.compile("fn f( = 1", "broken")
+        print("compiled?")
+    with
+        fn Fail.raise(CompileFailed(why)) print("syntax error reported: {why.contains("error[")}") end
+    end
+end

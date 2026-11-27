@@ -554,6 +554,15 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 		append(&s.io_waits, Io_Wait{fiber = s.current, fd = fd, op = op, args = kept, writing = waits_writable(op, args)})
 		s.current.wait_io = true
 		return suspend(vm, .Waiting)
+	case "evalCall":
+		if native.eval_call == nil do return set(vm, dest, ctor_val(vm, "Result.Err", ctor_val(vm, "EvalError.EvalFailed", vstr("this host does not provide Eval"))))
+		out, failure, msg := native.eval_call(int(args[0].i), as_str(args[1]), as_str(args[2]))
+		switch failure {
+		case 0: return set(vm, dest, ctor_val(vm, "Result.Ok", vstr(out)))
+		case 1: return set(vm, dest, ctor_val(vm, "Result.Err", ctor_val(vm, "EvalError.NoSuchFunction", vstr(msg))))
+		case 2: return set(vm, dest, ctor_val(vm, "Result.Err", ctor_val(vm, "EvalError.BadArguments", vstr(msg))))
+		}
+		return set(vm, dest, ctor_val(vm, "Result.Err", ctor_val(vm, "EvalError.EvalFailed", vstr(msg))))
 	case "fileRead", "fileReadLine", "fileWrite", "stdinRead", "stdinReadLine":
 		// using a held handle (spec §20.2): authority comes from the handle, but the I/O is
 		// recorded and replayed like the effect that opened it

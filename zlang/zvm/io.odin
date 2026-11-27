@@ -175,6 +175,13 @@ native_io :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 			vm.ui_cursor += 1
 			return v, true
 		}
+	case "Eval":
+		if op == "tryCompile" {
+			if native.eval_compile == nil do return ctor_val(vm, "Result.Err", ctor_val(vm, "CompileError.CompileFailed", vstr("this host does not provide Eval"))), true
+			id, diags := native.eval_compile(as_str(args[0]), as_str(args[1]))
+			if id < 0 do return ctor_val(vm, "Result.Err", ctor_val(vm, "CompileError.CompileFailed", vstr(diags))), true
+			return ctor_val(vm, "Result.Ok", ctor_val(vm, "Module.ModuleHandle", vint(i64(id)))), true
+		}
 	case "Net":
 		switch op {
 		case "tryConnect":
@@ -290,6 +297,7 @@ close_resources :: proc(v: Val) {
 		case "TempDir.TempDirHandle":   native.fs_remove(as_str(c.args[0]), true); return
 		case "TempFile.TempFileHandle": native.fs_remove(as_str(c.args[0]), false); return
 		case "Watcher.WatcherHandle":   native.watch_close(int(c.args[0].i)); return
+		case "Module.ModuleHandle":     if native.eval_close != nil do native.eval_close(int(c.args[0].i)); return
 		}
 		if c.ctor.name == "Child.ChildHandle" {
 			native.child_close(int(c.args[0].i))

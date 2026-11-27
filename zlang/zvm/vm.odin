@@ -362,7 +362,7 @@ vm_init :: proc(vm: ^VM, p: ^Program, slots_of: ^VM = nil) {
 	async := gc_new(Inst, .Inst)
 	async^ = Inst{effect = "Async", native = true}
 	vm.root_caps = push_cap(push_cap(nil, "Console", console), "Async", async)
-	for name in ([]string{"Spawn", "Fs", "Env", "UiCells", "Stderr", "Stdin", "Clock", "Process", "Signal", "Net", "Random", "Debug"}) {
+	for name in ([]string{"Spawn", "Fs", "Env", "UiCells", "Stderr", "Stdin", "Clock", "Process", "Signal", "Net", "Eval", "Random", "Debug"}) {
 		inst := gc_new(Inst, .Inst)
 		inst^ = Inst{effect = name, native = true}
 		vm.root_caps = push_cap(vm.root_caps, name, inst)
@@ -1958,7 +1958,7 @@ native_op :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 		if ok do trace_effect(vm, effect, op, args, &v)
 		return v, ok
 	}
-	if effect == "UiCells" do return native_io(vm, effect, op, args)
+	if effect == "UiCells" || effect == "Eval" do return native_io(vm, effect, op, args)
 	if effect == "Console" && (op == "print" || op == "write") {
 		nl := op == "print"
 		if vm.stream_out {

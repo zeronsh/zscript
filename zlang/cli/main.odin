@@ -208,6 +208,7 @@ main :: proc() {
 	if virtual.arena_init_growing(&arena) == nil {
 		context.allocator = virtual.arena_allocator(&arena)
 	}
+	driver.install_eval_hooks() // `Eval.compile` needs the compiler (spec §20.4)
 	// an executable built with `zl build --exe` carries its program
 	if image, ok := embedded_image(); ok do os.exit(run_embedded(image))
 	args := os.args[1:]

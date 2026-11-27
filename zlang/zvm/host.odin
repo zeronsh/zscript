@@ -1,5 +1,6 @@
 package zvm
 
+import "../native"
 import "core:slice"
 import "core:strings"
 
@@ -171,4 +172,18 @@ host_list :: proc(vals: []Val) -> Val {
 	items := gc_vals(len(vals))
 	copy(items, vals)
 	return new_list(items)
+}
+
+// Decodes a JSON node against a schema (as `Json.decode` does), for values crossing a boundary.
+decode_value :: proc(vm: ^VM, n: native.Json_Node, schema: string) -> (Val, string) {
+	set := native.schema_get(schema)
+	path: native.Path
+	return decode_as(vm, n, set.root, set, &path)
+}
+
+// A value as JSON text (as `Json.encode` does); false when it isn't data.
+encode_value :: proc(vm: ^VM, v: Val) -> (string, bool) {
+	b := strings.builder_make()
+	ok := write_json(vm, &b, v)
+	return strings.to_string(b), ok
 }

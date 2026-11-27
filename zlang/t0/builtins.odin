@@ -459,7 +459,7 @@ native_op :: proc(m: ^Machine, effect, op: string, args: []Value, span: diag.Spa
 		fail(m, "exit", span, "%d", args[0].(i64)) // unwinds with cleanups (spec §20.1)
 		return nil, false
 	}
-	if effect == "Fs" || effect == "Env" || effect == "UiCells" || effect == "Stdin" || effect == "Clock" || effect == "Process" || effect == "Net" || effect == "Random" {
+	if effect == "Fs" || effect == "Env" || effect == "UiCells" || effect == "Stdin" || effect == "Clock" || effect == "Process" || effect == "Net" || effect == "Eval" || effect == "Random" {
 		if v, ok := native_io(effect, op, args); ok {
 			if str, iss := v.(string); iss && str == CLOSED_FILE {
 				fail(m, "Z0921", span, "this file is already closed")

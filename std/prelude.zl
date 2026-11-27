@@ -58,6 +58,7 @@ effect Async
     channel() -> Channel<a>
     channelBounded(capacity: Int) -> Channel<a>
     signalNext(mask: Int) -> Int
+    evalCall(module: Int, fnName: String, argsJson: String) -> Result<String, EvalError>
     watchNext(watcher: Int) -> Option<WatchData>
     netFinishConnect(sock: Int) -> Result<Unit, NetError>
     netAccept(listener: Int) -> Int
@@ -208,6 +209,30 @@ end
 --- A listening TCP socket, from `Net.listen`. A resource.
 type Listener
     ListenerHandle(Int)
+end
+
+--- Code compiled while the program runs (spec §20.4): `m = Eval.compile(source, "rules")`,
+--- then `m.call("score", [Json.Num(3.0)])`. The module gets no capabilities, so its
+--- functions are pure, and every call crosses a typed boundary as `Json`.
+effect Eval
+    tryCompile(source: String, name: String) -> Result<Module, CompileError>
+end
+
+--- A module compiled by `Eval.compile`; a resource (its VM is freed when its scope ends).
+type Module
+    ModuleHandle(Int)
+end
+
+--- Why source didn't compile: the diagnostics, as `zl check` prints them.
+type CompileError
+    CompileFailed(String)
+end
+
+--- Why a call into an evaluated module failed.
+type EvalError
+    NoSuchFunction(String)
+    BadArguments(String)
+    EvalFailed(String)
 end
 
 --- Signals a script can handle itself (spec §20.1), granted by name (`--allow +Signal`).
@@ -2449,6 +2474,28 @@ fn _reason(status: Int) -> String
         502 then "Bad Gateway"
         503 then "Service Unavailable"
         _ then "Status"
+    end
+end
+
+--- Compiles `source` (named `name` in diagnostics) into a module with no capabilities.
+fn Eval.compile(source: String, name: String) -> Module ! {Eval, Fail<CompileError>}
+    match Eval.tryCompile(source, name) with
+        Ok(m) then m
+        Err(e) then fail(e)
+    end
+end
+
+--- Calls `fnName` with `args`, decoded against its parameter types, and gives its result.
+fn Module.call(m, fnName: String, args: List<Json>) -> Json ! {Async, Fail<EvalError>}
+    id = match m with
+        ModuleHandle(i) then i
+    end
+    match Async.evalCall(id, fnName, Arr(args).stringify()) with
+        Ok(text) then
+            handle Json.parse(text) with
+                fn Fail.raise(_e) fail(EvalFailed("the result is not JSON")) end
+            end
+        Err(e) then fail(e)
     end
 end
 

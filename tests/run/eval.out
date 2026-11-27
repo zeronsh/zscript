@@ -1,0 +1,6 @@
+Str("hello, eval")
+Num(7.5)
+refused: argument 1 of `total`: at $: expected an object, found a string
+no function missing
+refused: true
+syntax error reported: true

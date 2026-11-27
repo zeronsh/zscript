@@ -458,6 +458,18 @@ native_async :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, op: string, args:
 		append(&s.io_waits, Io_Wait{fiber = s.current, fd = fd, op = op, args = args, writing = waits_writable(op, args)})
 		s.current.wait_io = true
 		suspend(m, st, k, .Waiting, e.span)
+	case "evalCall":
+		if native.eval_call == nil {
+			done(st, k, ctor("Result.Err", ctor("EvalError.EvalFailed", "this host does not provide Eval")))
+			return
+		}
+		out, failure, msg := native.eval_call(int(args[0].(i64)), args[1].(string), args[2].(string))
+		switch failure {
+		case 0:  done(st, k, ctor("Result.Ok", out))
+		case 1:  done(st, k, ctor("Result.Err", ctor("EvalError.NoSuchFunction", msg)))
+		case 2:  done(st, k, ctor("Result.Err", ctor("EvalError.BadArguments", msg)))
+		case:    done(st, k, ctor("Result.Err", ctor("EvalError.EvalFailed", msg)))
+		}
 	case "fileRead", "fileReadLine", "fileWrite", "stdinRead", "stdinReadLine":
 		eff := "Fs"
 		nop := op
