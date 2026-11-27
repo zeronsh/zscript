@@ -40,6 +40,7 @@ Ref_V :: struct {
 
 List_V :: struct {
 	items: []Value,
+	buf:   ^[dynamic]Value, // shared append buffer (same frontier trick as the VM)
 }
 
 Record_V :: struct {

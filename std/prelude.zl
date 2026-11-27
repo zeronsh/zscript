@@ -293,7 +293,11 @@ end
 
 --- The list in reverse order.
 fn List.reverse(xs)
-    xs.fold([], (acc, x) => [x] ++ acc)
+    reverseFrom(xs, list_len(xs) - 1, [])
+end
+
+fn reverseFrom(xs, i, acc)
+    if i < 0 then acc else reverseFrom(xs, i - 1, list_push(acc, list_get(xs, i))) end
 end
 
 --- Sum of a list of numbers.
@@ -323,7 +327,13 @@ end
 
 --- `f` applied to every element, results concatenated.
 fn List.flatMap(xs, f)
-    xs.fold([], (acc, x) => acc ++ f(x))
+    out = []
+    xs.each do |x|
+        f(x).each do |y|
+            out = list_push(out, y)
+        end
+    end
+    out
 end
 
 --- How many elements satisfy `pred`.

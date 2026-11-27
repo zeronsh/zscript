@@ -1,0 +1,9 @@
+fn count(n, acc)
+    if n == 0 then acc else count(n - 1, acc + 1) end
+end
+fn main()
+    print(count(3000000, 0))
+    total = 0
+    for(0..2000000) do |i| total = total + i end
+    print(total)
+end

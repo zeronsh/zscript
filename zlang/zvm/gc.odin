@@ -1,6 +1,7 @@
 package zvm
 
 import "base:runtime"
+import "core:fmt"
 import "core:mem"
 
 // Precise mark-sweep collection at instruction safepoints.
@@ -37,7 +38,9 @@ Header :: struct {
 	kind:   Obj_Kind,
 	marked: bool,
 	perm:   bool, // compile-time constants: never collected
-	_:      [13]u8, // pad to 32 bytes so objects stay 16-byte aligned
+	_:      [1]u8,
+	used:   u32,    // Vals blocks backing lists: the shared append frontier
+	_:      [8]u8,  // pad to 32 bytes so objects stay 16-byte aligned
 }
 
 #assert(size_of(Header) % 16 == 0)
@@ -53,6 +56,7 @@ Heap :: struct {
 }
 
 heap: Heap
+gc_debug: bool
 
 @(private)
 header_of :: #force_inline proc(p: rawptr) -> ^Header {
@@ -84,7 +88,15 @@ gc_new :: proc($T: typeid, kind: Obj_Kind) -> ^T {
 gc_vals :: proc(n: int) -> []Val {
 	if n == 0 do return nil
 	p := gc_block(.Vals, n * size_of(Val), n)
+	header_of(p).used = u32(n)
 	return ([^]Val)(p)[:n]
+}
+
+// A Vals block with room to grow: `used` elements are in use, `cap` allocated.
+gc_vals_cap :: proc(used, cap: int) -> rawptr {
+	p := gc_block(.Vals, cap * size_of(Val), cap)
+	header_of(p).used = u32(used)
+	return p
 }
 
 gc_ptrs :: proc($T: typeid, n: int) -> []T {
@@ -214,7 +226,12 @@ gc_collect :: proc(current: ^VM) {
 		top := top_of(vm)
 		// registers above the live window are dead: clear them so they can never be traced later
 		for i in top ..< vm.high_water do vm.regs[i] = UNIT
-		vm.high_water = top
+		// Any frame still on the stack may resume and write anywhere in its own window (a caller's
+		// window extends past the call window of its callee), so the next collection must clear
+		// up to the widest window, not just the current top. Returns stay free of bookkeeping.
+		hw := top
+		for &f in vm.frames do hw = max(hw, f.base + f.proto.nregs)
+		vm.high_water = hw
 		for v in vm.regs[:top] do mark_val(v)
 		for &f in vm.frames do mark_frame(&f)
 		for prog in vm.programs do for v in prog.val_cache do mark_val(v)
@@ -237,6 +254,18 @@ gc_collect :: proc(current: ^VM) {
 		} else {
 			prev^ = next
 			obj := rawptr(uintptr(h) + size_of(Header))
+			when ODIN_DEBUG {
+				if gc_debug {
+					for vm in live_vms {
+						for r, i in vm.regs[:max(vm.high_water, top_of(vm)) + 64] {
+							if r.tag != .Unit && r.tag != .Int && r.tag != .Float && r.tag != .Bool && r.p == obj {
+								fmt.eprintf("gc-debug: freeing %v still referenced by register %d (top %d, high_water %d, frames %d)\n", h.kind, i, top_of(vm), vm.high_water, len(vm.frames))
+								for f, fi in vm.frames do fmt.eprintf("   frame %d %s base %d nregs %d pc %d\n", fi, f.proto.name, f.base, f.proto.nregs, f.pc)
+							}
+						}
+					}
+				}
+			}
 			#partial switch h.kind {
 			case .Inst:
 				delete((^Inst)(obj).clauses)

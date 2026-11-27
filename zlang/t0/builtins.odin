@@ -81,9 +81,20 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 	case "list_push":
 		l := args[0].(^List_V)
 		n := new(List_V)
-		n.items = make([]Value, len(l.items) + 1)
-		copy(n.items, l.items)
-		n.items[len(l.items)] = args[1]
+		if l.buf != nil && len(l.items) == len(l.buf) && len(l.items) > 0 && raw_data(l.items) == raw_data(l.buf[:]) {
+			// the view ends at the frontier: append in place (older views keep their length;
+			// if the buffer moves they keep pointing at the old, never-freed array)
+			append(l.buf, args[1])
+			n.items = l.buf[:]
+			n.buf = l.buf
+			return n, true
+		}
+		buf := new([dynamic]Value)
+		reserve(buf, max(2 * len(l.items) + 2, 4))
+		append(buf, ..l.items)
+		append(buf, args[1])
+		n.items = buf[:]
+		n.buf = buf
 		return n, true
 	case "list_slice":
 		l := args[0].(^List_V)

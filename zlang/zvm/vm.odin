@@ -250,6 +250,7 @@ note_top :: #force_inline proc(vm: ^VM, t: int) {
 
 // ZVM_GC_STRESS=1 collects at every safepoint (for testing the collector's roots).
 gc_initial_threshold :: proc() -> int {
+	if v, ok := os.lookup_env("ZVM_GC_DEBUG", context.temp_allocator); ok && v == "1" do gc_debug = true
 	if v, ok := os.lookup_env("ZVM_GC_STRESS", context.temp_allocator); ok && v == "1" do return 1
 	return 8 << 20
 }
@@ -623,7 +624,15 @@ run :: proc(vm: ^VM) -> Val {
 				f.pc = pc
 				note_top(vm, nb + callee.nregs)
 				append(&vm.frames, Frame{proto = callee, base = nb, dest = int(ins.a), caps = f.caps})
-				break inner // frame changed
+				// fast path: keep dispatching in this loop (the outer loop only for safepoints)
+				vm.safepoints += 1
+				if heap.allocated >= heap.threshold || vm.safepoints & 4095 == 0 do break inner
+				fi = len(vm.frames) - 1
+				f = &vm.frames[fi]
+				p = callee.prog
+				code = callee.code[:]
+				base = nb
+				pc = 0
 			case .TailCall:
 				callee := resolve_fn(vm, p.fns[ins.b])
 				n := callee.nparams
@@ -653,6 +662,19 @@ run :: proc(vm: ^VM) -> Val {
 				regs[a] = v
 			case .Ret:
 				v := regs[a]
+				if fi > 0 && f.prompt == nil && !f.fiber_root && !f.stop && f.dest >= 0 {
+					// fast path: an ordinary frame returning to its caller
+					dest := f.dest
+					pop(&vm.frames)
+					fi -= 1
+					f = &vm.frames[fi]
+					base = f.base
+					regs[base + dest] = v
+					p = f.proto.prog
+					code = f.proto.code[:]
+					pc = f.pc
+					continue
+				}
 				f.pc = pc
 				done, result := return_from(vm, v)
 				if done do return result
@@ -1090,6 +1112,36 @@ clamp_range :: proc(lo, hi: i64, n: int) -> (int, int) {
 	return int(l), int(h)
 }
 
+// Appends with value semantics. A list is an immutable view over a shared backing block;
+// when the view ends exactly at the block's append frontier, the element is written in
+// place and a longer view is returned (amortized O(1)). Older views never look past their
+// own length, so nobody can observe the write. Any other push copies.
+list_push :: proc(l: ^List_O, x: Val) -> Val {
+	n := len(l.items)
+	if n > 0 && l.block != nil {
+		h := header_of(l.block)
+		start := (uintptr(raw_data(l.items)) - uintptr(l.block)) / size_of(Val)
+		if !h.perm && int(start) + n == int(h.used) && int(h.used) < h.count {
+			data := ([^]Val)(l.block)
+			data[h.used] = x
+			h.used += 1
+			nl := gc_new(List_O, .List)
+			nl.items = data[start:int(start) + n + 1]
+			nl.block = l.block
+			return vptr(.List, nl)
+		}
+	}
+	cap := max(2 * n + 2, 4)
+	block := gc_vals_cap(n + 1, cap)
+	data := ([^]Val)(block)
+	copy(data[:n], l.items)
+	data[n] = x
+	nl := gc_new(List_O, .List)
+	nl.items = data[:n + 1]
+	nl.block = block
+	return vptr(.List, nl)
+}
+
 // `items` must be a full collected Vals block (or nil).
 @(private)
 new_list :: proc(items: []Val) -> Val {
@@ -1136,11 +1188,7 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		items[i] = args[2]
 		return new_list(items), true
 	case "list_push":
-		l := as_list(args[0])
-		items := gc_vals(len(l.items) + 1)
-		copy(items, l.items)
-		items[len(l.items)] = args[1]
-		return new_list(items), true
+		return list_push(as_list(args[0]), args[1]), true
 	case "list_slice":
 		l := as_list(args[0])
 		lo, hi := clamp_range(args[1].i, args[2].i, len(l.items))

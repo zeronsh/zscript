@@ -1,0 +1,8 @@
+fn main()
+    total = 0
+    for(0..10) do |_r|
+        xs = (0..20000).toList()
+        total = total + xs.map(x => x * 2).filter(x => x % 3 == 0).sum()
+    end
+    print(total)
+end

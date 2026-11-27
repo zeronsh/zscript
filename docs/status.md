@@ -33,7 +33,7 @@ The spec (`spec/zlang-design.md`) describes the design. This file describes the 
 | Constructor namespaces | Constructor names are global across all modules *and the prelude*, so the prelude uses distinctive names (`FileNotFound`, `AccessDenied`, `IoFailed`) to avoid taking common ones from programs | Type-directed constructor disambiguation (OCaml-style), with user declarations taking priority over the prelude. |
 | Host I/O | Root effects `Fs` (`tryRead`, `tryWrite`, `exists`, `tryList`, with the wrappers `readFile`, `writeFile` and `listDir` raising `Fail<IoError>`) and `Env` (`args`, `get`), gated by `--allow`; identical in both engines | Network, processes and real-time clock effects; affine handles (§5.5). |
 | T0 reclaims memory | Popped frames are recycled; environments and values are never freed (one process arena) | T0 is the oracle, not a production tier. Perceus belongs to the real tiers. In practice about 0.5 KB per function call. |
-| ZVM memory (§10) | Precise mark-sweep collection at instruction safepoints: objects carry headers, roots are the live register window, frames, capability chains, continuations and cached values, and stale registers are cleared at every collection. Verified with `ZVM_GC_STRESS=1` (collect at every safepoint) under AddressSanitizer across the suite. **Deviation:** the spec calls for Perceus RC with reuse and no tracing collector. | Perceus needs ownership analysis on a Core IR; the collector is the interim. |
+| ZVM memory (§10) | Precise mark-sweep collection at instruction safepoints: objects carry headers, roots are the live register window, frames, capability chains, continuations and cached values, and stale registers are cleared at every collection, up to the widest window of any frame still on the stack, because a caller resumes into registers above its callee's top. Verified with `ZVM_GC_STRESS=1` (collect at every safepoint) under AddressSanitizer across the suite, the examples and the differential fuzzer. Debug builds also accept `ZVM_GC_DEBUG=1`, which reports any freed object that a register still references. **Deviation:** the spec calls for Perceus RC with reuse and no tracing collector. | Perceus needs ownership analysis on a Core IR; the collector is the interim. |
 | Guaranteed loop specialization (§8.5) | `for`, `each`, `while` and `loop` called with a block compile to jump loops, and `break()`/`continue()` become jumps, whenever every break/continue aimed at the loop is lexical. A break inside a nested function keeps the library (effect) semantics. Inlined blocks are part of the enclosing function, so their accumulators are plain registers. T0 runs the library versions, so the differential suite checks the equivalence. | Handler specialization for user handlers (§9.5) and inlining in general need the optimizing tier. |
 | ZBC (§8.7) | `zl build app.zl -o app.zbc` serializes the program (embedding sources for defect locations), and `zl run app.zbc` loads it through a single-pass verifier with no parser or checker. Every load is bounds-checked; the verifier range-checks every operand (registers, constants, jumps, ids, argument windows) and rejects code that can run off its end. All run tests behave identically from images, and corrupted images are rejected or run without ever crashing (`tests/zbc_fuzz.py`). **Not yet:** typed-register verification, which would make untrusted ZBC memory-safe (load only images you built); images with pre-evaluated top-level values (§12.1); mmap execution in place. | Typed registers per function, verified as in §8.7. |
 | T1 generated interpreter; T2 copy-and-patch; T3 optimizing | Not started (the VM is the portable T1p tier) | Spec §18 M6 and M7. |
@@ -45,8 +45,14 @@ The spec (`spec/zlang-design.md`) describes the design. This file describes the 
 
 | Program | ZVM | T0 | CPython 3 |
 |---|---|---|---|
-| `fib(30)` (1.6M calls) | 0.10 s, 3.5 MB | 0.72 s, 718 MB | 0.10 s, 10 MB |
-| 3M-iteration tail-recursive count plus a 2M `for` loop | 0.15 s, 3.8 MB | — | — |
-| The same before loop specialization (handler per iteration) | 2.16 s, 20 MB | — | — |
+| `bench/fib.zl`: `fib(30)` (1.6M calls) | 0.06–0.07 s, 5.2 MB | 0.86 s, 720 MB | 0.09 s, 10 MB |
+| `bench/loops.zl`: a 3M-iteration tail-recursive count plus a 2M `for` loop | 0.08 s, 5.2 MB | — | — |
+| The same before loop specialization (one handler per iteration) | 2.16 s, 20 MB | — | — |
+| `bench/higher_order.zl`: 10 × (build 20k list, `map`, `filter`, `sum`) | 0.08–0.09 s, 18 MB | — | — |
+
+`bench/run.sh` reproduces the table. Since the previous measurement, two changes landed:
+
+- **Inline call/return fast paths.** Calls and returns stay in the dispatch loop, which took `fib` from 0.10 s to about 0.065 s.
+- **Frontier-append lists.** `push` onto a list whose view ends at the block's used frontier appends in place, with amortised doubling; otherwise it copies. Building a list is now linear, and the higher-order benchmark went from about 0.2 s to 0.09 s.
 
 These are bootstrap numbers for the portable switch-dispatch interpreter, not the targets in §14.
