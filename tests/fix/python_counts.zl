@@ -1,0 +1,15 @@
+from collections import defaultdict, Counter
+
+def main():
+    text = 'the cat and the hat and the bat'
+    counts = Counter()
+    for word in text.split():
+        counts[word] += 1
+    for word, n in sorted(counts.items(), key=lambda kv: kv[1], reverse=True):
+        print(f"{word}: {n}")
+    sales = [{"region": "north", "amount": 3.5}, {"region": "south", "amount": 2.0}, {"region": "north", "amount": 1.0}]
+    totals = defaultdict(float)
+    for sale in sales:
+        totals[sale["region"]] += sale["amount"]
+    for region in sorted(totals):
+        print(f"{region}: {totals[region]}")

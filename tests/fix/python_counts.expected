@@ -1,0 +1,18 @@
+fn main()
+    text = "the cat and the hat and the bat"
+    counts = [:]
+    text.words().each do |word|
+        counts = counts.update(word, n => n + 1, 1)
+    end
+    counts.entries().sortByDescending(kv => kv.1).each do |(word, n)|
+        print("{word}: {n}")
+    end
+    sales = [{ region: "north", amount: 3.5 }, { region: "south", amount: 2.0 }, { region: "north", amount: 1.0 }]
+    totals = [:]
+    sales.each do |sale|
+        totals = totals.update(sale.region, old => old + sale.amount, sale.amount)
+    end
+    totals.keys().each do |region|
+        print("{region}: {totals[region]}")
+    end
+end

@@ -1,0 +1,7 @@
+-- expect-codes: Z0129 Z0208
+-- A Python dict whose values differ in kind is a record: Z0129 unquotes its field names;
+-- reading one with ["name"] is Z0208 with the fix `.name`.
+fn main()
+    user = {"name": "Ada", "age": 36}
+    print(user["name"])
+end

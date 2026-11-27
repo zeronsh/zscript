@@ -1305,8 +1305,10 @@ parse_stmt :: proc(p: ^Parser) -> Stmt {
 		case .SlashAssign: opch = "/"; op = .Slash
 		}
 		target := p.src[e.span.lo - p.base:e.span.hi - p.base]
-		d := diag.error(p.sink, "Z0103", opt.span, "Zlang has no `%s=`; write the assignment out", opch)
-		diag.with_fix(d, fmt.tprintf("write `%s = %s %s ...`", target, target, opch), opt.span, fmt.tprintf("= %s %s", target, opch))
+		if !is_index {
+			d := diag.error(p.sink, "Z0103", opt.span, "Zlang has no `%s=`; write the assignment out", opch)
+			diag.with_fix(d, fmt.tprintf("write `%s = %s %s ...`", target, target, opch), opt.span, fmt.tprintf("= %s %s", target, opch))
+		}
 		rhs := parse_expr(p)
 		// the target again, as the value read (its own nodes: the checker annotates them)
 		after := p.pos
@@ -1316,6 +1318,14 @@ parse_stmt :: proc(p: ^Parser) -> Stmt {
 		resize(&p.sink.diags, marks)
 		p.pos = after
 		v := new_expr(diag.span_join(e.span, rhs.span), Binary_E{op = op, lhs = read, rhs = rhs})
+		if is_index {
+			// `xs[i] += v` or `counts[k] += 1`: the checker writes it out by the target's type (a
+			// map's missing key starts from zero, as in Python's counting idioms) and reports it
+			ix := e.v.(Index_E)
+			c := Call_E{callee = new_expr(e.span, Ident_E{name = "$index_compound"})}
+			append(&c.args, ix.object, ix.index, v, new_expr(opt.span, Str_E{value = opch}))
+			return desugar_assign(p, ix.object, new_expr(v.span, c), opt.span)
+		}
 		return desugar_assign(p, e, v, opt.span)
 	}
 	return e
@@ -2077,8 +2087,10 @@ parse_record :: proc(p: ^Parser) -> ^Expr {
 	r := Record_E{}
 	skip_nl(p)
 	if k := peek(p).kind; (k == .String || k == .Int || k == .Float) && peek(p, 1).kind == .Colon {
-		// `{"a": 1}` (Python's dict, a JSON object): a map is `["a": 1]`; a record's field
-		// names are not quoted
+		// `{"a": 1}` (Python's dict, a JSON object): a map is `["a": 1]`, unless it is a
+		// record in disguise, `{"name": "Ada", "age": 36}`: field names as keys and values of
+		// different kinds, which no map can hold
+		if r, ok := quoted_record(p, start); ok do return r
 		key := parse_expr(p)
 		return map_entries(p, start.span, key, .RBrace)
 	}
@@ -2109,6 +2121,65 @@ parse_record :: proc(p: ^Parser) -> ^Expr {
 	}
 	e := expect(p, .RBrace, "to close the record")
 	return new_expr(diag.span_join(start.span, e.span), r)
+}
+
+// `{"name": "Ada", "age": 36}` read as the record `{ name: "Ada", age: 36 }`, with Z0129 and
+// the fix that unquotes the names; false (nothing consumed) when it isn't one: some key is
+// not a plain name, or every value is the same kind of literal (or not a literal at all).
+@(private)
+quoted_record :: proc(p: ^Parser, open: Token) -> (^Expr, bool) {
+	save := p.pos
+	marks := len(p.sink.diags)
+	r := Record_E{}
+	kinds: bit_set[Tok]
+	unquote := make([dynamic]diag.Edit, context.temp_allocator)
+	ok := true
+	for !at(p, .RBrace) && !at(p, .EOF) {
+		kt := peek(p)
+		if kt.kind != .String || peek(p, 1).kind != .Colon {
+			ok = false
+			break
+		}
+		raw := text(p, kt)
+		name := len(raw) >= 2 ? raw[1:len(raw) - 1] : ""
+		plain := len(name) > 0 && (name[0] == '_' || (name[0] >= 'a' && name[0] <= 'z'))
+		for ch in name do if !(ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) do plain = false
+		if !plain {
+			ok = false
+			break
+		}
+		advance(p)
+		advance(p)
+		skip_nl(p)
+		vt := peek(p).kind
+		v := parse_expr(p)
+		#partial switch vt {
+		case .String, .Int, .Float, .LBracket, .LBrace: kinds += {vt}
+		case .True, .False:                           kinds += {.True}
+		case .Minus:                                  kinds += {.Int}
+		}
+		append(&r.fields, Field_Init{name = name, span = kt.span, value = v})
+		append(&unquote, diag.Edit{kt.span, name})
+		skip_nl(p)
+		if !accept(p, .Comma) do break
+		skip_nl(p)
+	}
+	if !ok || card(kinds) < 2 || !at(p, .RBrace) {
+		p.pos = save
+		resize(&p.sink.diags, marks)
+		return nil, false
+	}
+	e := advance(p)
+	span := diag.span_join(open.span, e.span)
+	d := diag.error(p.sink, "Z0129", span, "a record's field names are not quoted: `{{ %s: … }}`", r.fields[0].name)
+	diag.with_help(d, "its values are of different kinds, so this is a record; a map (all values of one type) is written `[\"key\": value]`")
+	f := diag.Fix{title = "unquote the field names", applicability = .Machine}
+	// with the spaces inside the braces a record literal is written with
+	if p.src[open.span.hi - p.base] != ' ' do append(&f.edits, diag.Edit{Span{open.span.hi, open.span.hi}, " "})
+	for u in unquote do append(&f.edits, u)
+	if p.src[e.span.lo - p.base - 1] != ' ' do append(&f.edits, diag.Edit{Span{e.span.lo, e.span.lo}, " "})
+	append(&d.fixes, f)
+	return new_expr(span, r), true
 }
 
 // A map literal's entries after its first key, up to `close` (`]`, or the `}` of a dict

@@ -1432,6 +1432,12 @@ fn List.sort(xs)
     xs.sortBy(x => x)
 end
 
+--- Sorted descending by `key(x)`, equal keys keeping their order (stable, unlike
+--- `sortBy(key).reverse()`): `players.sortByDescending(.score)`.
+fn List.sortByDescending(xs: List<a>, key: (a) -> k) -> List<a>
+    xs.sortWith((x, y) => compare(key(y), key(x)))
+end
+
 --- Sorted ascending by `key(x)` (stable).
 fn List.sortBy(xs, key)
     n = list_len(xs)

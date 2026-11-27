@@ -404,6 +404,13 @@ lex_punct :: proc(l: ^Lexer) {
 		diag.with_help(d, "write \"text\" instead of 'text'")
 		e := l.pos + 1
 		for e < len(l.src) && l.src[e] != '\'' && l.src[e] != '\n' do e += 1
+		if e < len(l.src) && l.src[e] == '\'' {
+			// the same text in double quotes, its own `"` escaped; a `{` would start a hole there,
+			// so that one is for review
+			content := l.src[l.pos + 1:e]
+			quoted, _ := strings.replace_all(content, "\"", "\\\"", context.temp_allocator)
+			diag.with_fix(d, "use double quotes", sp(l, s, e + 1), fmt.tprintf("\"%s\"", quoted), strings.contains_rune(content, '{') ? .Review : .Machine)
+		}
 		l.pos = min(e + 1, len(l.src))
 		push(l, .String, s, l.pos)
 	case:

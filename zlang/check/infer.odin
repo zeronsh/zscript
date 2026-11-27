@@ -88,6 +88,24 @@ infer_inner :: proc(c: ^Checker, e: ^syntax.Expr, expected: Type_Id) -> Type_Id 
 			e.v = call
 			return infer_call(c, e, &e.v.(syntax.Call_E), expected)
 		}
+		if lit, isstr := v.index.v.(syntax.Str_E); isstr {
+			// `user["name"]` (a Python dict, a JS object): a record's field is `user.name`
+			on := node(s, ot)
+			fields := make([dynamic]string, context.temp_allocator)
+			if on.kind == .Record {
+				for l in row_labels(s, on.a) do append(&fields, l)
+			} else if on.kind == .Con {
+				if ti, ok := c.types[on.name]; ok && ti.decl != nil {
+					for f in ti.decl.fields do append(&fields, f.name)
+				}
+			}
+			if slice.contains(fields[:], lit.value) {
+				d := rerr(c, "Z0208", v.index.span, "a record's field is read with `.%s`, not `[\"%s\"]`", lit.value, lit.value)
+				diag.with_fix(d, fmt.tprintf("write `.%s`", lit.value), Span{v.object.span.hi, e.span.hi}, fmt.tprintf(".%s", lit.value), .Machine)
+				e.v = syntax.Field_E{object = v.object, name = lit.value, name_span = v.index.span}
+				return infer(c, e, expected)
+			}
+		}
 		if on := node(s, ot); on.kind == .Record {
 			// `pair[1]` on a tuple: its fields are written by number, `pair.1`
 			if lit, isint := v.index.v.(syntax.Int_E); isint {
@@ -804,6 +822,55 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 				}
 			}
 		}
+		if name == "$index_compound" && len(v.args) == 4 {
+			// `t[k] op= x` (desugar_assign): on a map, `t.update(k, n => n op x, 0 op x)` (a missing
+			// key starts from zero: Python's `defaultdict(int)`, `Counter`); otherwise
+			// `t[k] = t[k] op x`
+			obj, key, value := v.args[0], v.args[1], v.args[2]
+			opch := v.args[3].v.(syntax.Str_E).value
+			op_span := v.args[3].span
+			bin := value.v.(syntax.Binary_E)
+			on := node(s, infer(c, obj))
+			target := expr_text(c, obj)
+			if on.kind == .Con && on.name == "Map" && (opch == "+" || opch == "-") {
+				rhs := expr_text(c, bin.rhs)
+				used := fmt.tprintf("%s %s", expr_text(c, key), rhs)
+				param := "n"
+				for cand in ([]string{"n", "old", "prev", "acc"}) {
+					if !strings.contains(used, cand) {
+						param = cand
+						break
+					}
+				}
+				init := rhs
+				if opch == "-" {
+					#partial switch _ in bin.rhs.v {
+					case syntax.Ident_E, syntax.Int_E, syntax.Float_E, syntax.Call_E, syntax.Field_E: init = fmt.tprintf("-%s", rhs)
+					case: init = fmt.tprintf("-(%s)", rhs)
+					}
+				}
+				repl := fmt.tprintf("%s = %s.update(%s, %s => %s %s %s, %s)", target, target, expr_text(c, key), param, param, opch, rhs, init)
+				d := rerr(c, "Z0103", op_span, "Zlang has no `%s=`; a map entry is updated with `update`", opch)
+				diag.with_help(d, "`update(k, f, initial)` applies `f` to the value, or stores `initial` when the key is missing, so a missing key counts from zero (Python's `defaultdict(int)`, `Counter`)")
+				diag.with_fix(d, fmt.tprintf("write `%s`", repl), Span{obj.span.lo, e.span.hi}, repl, .Machine)
+				lam := syntax.Lambda_E{}
+				append(&lam.params, syntax.Param{name = "$old", span = op_span})
+				lam.body = syntax.new_expr(bin.rhs.span, syntax.Binary_E{op = bin.op, lhs = syntax.new_expr(op_span, syntax.Ident_E{name = "$old"}), rhs = bin.rhs})
+				first: ^syntax.Expr = bin.rhs
+				if opch == "-" do first = syntax.new_expr(bin.rhs.span, syntax.Unary_E{op = .Minus, operand = bin.rhs})
+				up := syntax.Call_E{callee = syntax.new_expr(e.span, syntax.Field_E{object = obj, name = "update", name_span = op_span})}
+				append(&up.args, key, syntax.new_expr(e.span, lam), first)
+				e.v = up
+				return infer(c, e, expected)
+			}
+			d := rerr(c, "Z0103", op_span, "Zlang has no `%s=`; write the assignment out", opch)
+			lhs := fmt.tprintf("%s[%s]", target, expr_text(c, key))
+			diag.with_fix(d, fmt.tprintf("write `%s = %s %s ...`", lhs, lhs, opch), op_span, fmt.tprintf("= %s %s", lhs, opch))
+			set := syntax.Call_E{callee = syntax.new_expr(e.span, syntax.Ident_E{name = "$index_set"})}
+			append(&set.args, obj, key, value)
+			e.v = set
+			return infer(c, e, expected)
+		}
 		if name == "$index_set" && len(v.args) == 3 {
 			// `m[k] = v` on a map, `xs[i] = v` on a list (desugar_assign)
 			ot := infer(c, v.args[0])
@@ -834,6 +901,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 		}
 		if foreign_free_call(c, e, v, name) do return c.s.t_error
 		if foreign_open(c, e, v, name) do return infer(c, e, expected)
+		if foreign_collection(c, e, v, name) do return infer(c, e, expected)
 		if l := lookup_local(c, name); l != nil {
 			if l.is_resume {
 				l.used = true
@@ -917,6 +985,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 	case syntax.Field_E:
 		if jest_matcher(c, e, v) do return infer(c, e, expected)
 		if foreign_format_call(c, e, v) do return infer(c, e, expected)
+		if foreign_csv(c, e, v) do return infer(c, e, expected)
 		if foreign_receiver_call(c, e, v) do return infer_call(c, e, v, expected)
 		if zl, path, ok := foreign_module_call(c, v.callee); ok {
 			// `os.path.join(a, b)`, `fs.readFileSync(p)`: another language's standard library
@@ -1266,22 +1335,21 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 				}
 			}
 			if key != nil {
-				repl := fmt.tprintf("sortBy(%s)%s", expr_text(c, key), reverse ? ".reverse()" : "")
+				// Python's `reverse=True` keeps equal keys in order: `sortByDescending` (stable)
+				method := reverse ? "sortByDescending" : "sortBy"
+				repl := fmt.tprintf("%s(%s)", method, expr_text(c, key))
 				d := rerr(c, "Z0303", f.name_span, "`sort` takes no key: sorting by one is `%s`", repl)
-				if reverse do diag.with_help(d, "`.reverse()` after a stable sort puts equal keys in reverse order too (Python's `reverse=True` keeps their order); for descending numbers `sortBy(x => 0 - key(x))` keeps it")
-				diag.with_fix(d, fmt.tprintf("write `%s`", repl), Span{f.name_span.lo, e.span.hi}, repl, reverse ? .Review : .Machine)
+				diag.with_fix(d, fmt.tprintf("write `%s`", repl), Span{f.name_span.lo, e.span.hi}, repl, .Machine)
+				if reverse {
+					f.name = method
+					clear(&v.args)
+					append(&v.args, key)
+					return infer(c, e), true
+				}
 				target = "List.sortBy"
 				f.name = "sortBy"
 				clear(&v.args)
 				append(&v.args, key)
-				if reverse {
-					// check it as `sortBy(key).reverse()`
-					inner := syntax.Call_E{callee = syntax.new_expr(f.name_span, syntax.Field_E{object = f.object, name = "sortBy", name_span = f.name_span})}
-					append(&inner.args, key)
-					outer := syntax.Call_E{callee = syntax.new_expr(e.span, syntax.Field_E{object = syntax.new_expr(e.span, inner), name = "reverse", name_span = f.name_span})}
-					e.v = outer
-					return infer(c, e), true
-				}
 			}
 		}
 	}
@@ -1500,6 +1568,8 @@ foreign_free_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, name:
 	if lookup_local(c, name) != nil do return false
 	if _, _, ok := resolve_global(c, name); ok do return false
 	at := node(&c.s, infer(c, v.args[0]))
+	// `sorted(m)` on a map (Python): its keys, which a Zlang map already keeps in order
+	if method == "sort" && at.kind == .Con && at.name == "Map" do method = "keys"
 	if at.kind == .Con && (method == "toInt().unwrap" || method == "toFloat().unwrap") {
 		// a number converts without failing: `int(2.7)` truncates (Python's too), `float(3)`
 		switch {
@@ -1522,6 +1592,76 @@ foreign_free_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, name:
 		diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Review)
 	} else {
 		diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Machine)
+	}
+	return true
+}
+
+// `csv.DictReader(f)`, `csv.reader(f)` (Python): `Csv.records(readAll(f))` (a map per row, by
+// the header) and `Csv.parse(readAll(f))` (lists of fields).
+@(private)
+foreign_csv :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> bool {
+	path := foreign_path(c, v.callee)
+	fname := ""
+	switch path {
+	case "csv.DictReader": fname = "records"
+	case "csv.reader":     fname = "parse"
+	case: return false
+	}
+	if len(v.args) != 1 do return false
+	src := v.args[0]
+	// a file or other `Reader` is read whole; text is parsed as it is
+	text := src
+	src_text := expr_text(c, src)
+	arg := src_text
+	if an := node(&c.s, infer(c, src)); !(an.kind == .Con && an.name == "String") {
+		arg = fmt.tprintf("readAll(%s)", src_text)
+		rc := syntax.Call_E{callee = syntax.new_expr(src.span, syntax.Ident_E{name = "readAll"})}
+		append(&rc.args, src)
+		text = syntax.new_expr(src.span, rc)
+	}
+	repl := fmt.tprintf("Csv.%s(%s)", fname, arg)
+	d := rerr(c, "Z0201", v.callee.span, "unknown name `csv`: Zlang writes `%s`", repl)
+	diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Machine)
+	call := syntax.Call_E{callee = syntax.new_expr(v.callee.span, syntax.Field_E{object = syntax.new_expr(v.callee.span, syntax.Ident_E{name = "Csv"}), name = fname, name_span = v.callee.span})}
+	append(&call.args, text)
+	e.v = call
+	return true
+}
+
+// `defaultdict(int)`, `Counter()`, `dict()`, `list()`, `set()` (Python): `[:]`, `[]`,
+// `Set.new()`. A counting map's `m[k] += 1` is an `update` that starts a missing key from zero.
+@(private)
+foreign_collection :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, name: string) -> bool {
+	repl := ""
+	switch name {
+	case "defaultdict":
+		if len(v.args) != 1 do return false
+		repl = "[:]"
+	case "Counter", "dict", "OrderedDict":
+		if len(v.args) != 0 do return false
+		repl = "[:]"
+	case "list":
+		if len(v.args) != 0 do return false
+		repl = "[]"
+	case "set":
+		if len(v.args) != 0 do return false
+		repl = "Set.new()"
+	case: return false
+	}
+	if lookup_local(c, name) != nil do return false
+	if _, _, ok := resolve_global(c, name); ok do return false
+	d := rerr(c, "Z0201", v.callee.span, "unknown name `%s`: Zlang writes `%s`", name, repl)
+	if name == "defaultdict" || name == "Counter" {
+		diag.with_help(d, "a map has no default value; `m[k] += x` on a map is written `m = m.update(k, n => n + x, x)`, which starts a missing key from zero")
+	}
+	diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Machine)
+	switch repl {
+	case "[:]":
+		e.v = syntax.Call_E{callee = syntax.new_expr(e.span, syntax.Field_E{object = syntax.new_expr(e.span, syntax.Ident_E{name = "Map"}), name = "new", name_span = e.span})}
+	case "[]":
+		e.v = syntax.List_E{}
+	case:
+		e.v = syntax.Call_E{callee = syntax.new_expr(e.span, syntax.Field_E{object = syntax.new_expr(e.span, syntax.Ident_E{name = "Set"}), name = "new", name_span = e.span})}
 	}
 	return true
 }
