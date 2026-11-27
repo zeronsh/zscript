@@ -126,6 +126,7 @@ child_close_stdin :: proc(id: int) {
 	defer sync.mutex_unlock(&child_lock)
 	s := child_slot(id)
 	if s == nil || s.closed || s.stdin.fd < 0 do return
+	poller_forget(int(s.stdin.fd))
 	posix.close(s.stdin.fd)
 	s.stdin.fd = -1
 }
@@ -167,10 +168,11 @@ child_close :: proc(id: int) {
 		posix.waitpid(posix.pid_t(s.process.pid), &status, {})
 		s.exited = true
 	}
-	if s.stdin.fd >= 0 do posix.close(s.stdin.fd)
-	posix.close(s.out.fd)
-	posix.close(s.err.fd)
-	if s.exit_fd >= 0 do posix.close(posix.FD(s.exit_fd))
+	for fd in ([]int{int(s.stdin.fd), int(s.out.fd), int(s.err.fd), s.exit_fd}) {
+		if fd < 0 do continue
+		poller_forget(fd)
+		posix.close(posix.FD(fd))
+	}
 	delete(s.stdin.buf)
 	delete(s.out.buf)
 	delete(s.err.buf)

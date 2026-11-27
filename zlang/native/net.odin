@@ -108,7 +108,10 @@ start_connect :: proc(s: ^Sock_Slot) -> (in_progress: bool, ok: bool) {
 	for len(s.pending) > 0 {
 		a := s.pending[0]
 		ordered_remove(&s.pending, 0)
-		if s.fd >= 0 do posix.close(s.fd)
+		if s.fd >= 0 {
+			poller_forget(int(s.fd))
+			posix.close(s.fd)
+		}
 		s.fd = posix.socket(a.family, .STREAM)
 		s.r.fd, s.w.fd = s.fd, s.fd
 		if s.fd < 0 {
@@ -138,6 +141,7 @@ Resolve_Job :: struct {
 
 @(private)
 free_job :: proc(job: ^Resolve_Job) {
+	poller_forget(int(job.wake_r))
 	posix.close(job.wake_r)
 	posix.close(job.wake_w)
 	delete(job.addrs)
@@ -431,7 +435,10 @@ close_slot :: proc(s: ^Sock_Slot) {
 		if _, ok := intrinsics.atomic_compare_exchange_strong(&job.state, 0, 2); !ok do free_job(job)
 	}
 	if s.tls != nil do tls_free(s.tls)
-	if s.fd >= 0 do posix.close(s.fd)
+	if s.fd >= 0 {
+		poller_forget(int(s.fd))
+		posix.close(s.fd)
+	}
 	delete(s.r.buf)
 	delete(s.w.buf)
 	delete(s.pending)

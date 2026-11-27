@@ -107,6 +107,7 @@ watch_close :: proc(id: int) {
 	sync.mutex_lock(&watch_lock)
 	defer sync.mutex_unlock(&watch_lock)
 	if w := watch_slot(id); w != nil {
+		poller_forget(int(w.fd))
 		linux.close(w.fd)
 		delete(w.queue)
 		w.queue = nil

@@ -463,3 +463,13 @@ zl_host_ref :: proc "c" (z: ^ZL, ptr: rawptr, kind: cstring) -> zvm.Host_Value {
 	context = runtime.default_context()
 	return zvm.Host_Value{tag = .HostRef, i = i64(uintptr(ptr)), s = kind}
 }
+
+// The descriptor to wait on (with poll/epoll/select, alongside the host's own) before calling
+// zl_step again: readable when a fiber waiting on I/O can go on. -1 where there is none (then
+// use zl_next_deadline alone). Spec §12.3.
+@(export, link_name = "zl_wait_handle")
+zl_wait_handle :: proc "c" (z: ^ZL) -> i32 {
+	context = runtime.default_context()
+	if z.vm == nil do return -1
+	return i32(zvm.host_wait_handle(z.vm))
+}

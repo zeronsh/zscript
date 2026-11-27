@@ -56,6 +56,10 @@ int32_t     zl_spawn(zl_vm *vm, const char *fn, const zl_value *args, int32_t na
 void        zl_set_limits(zl_vm *vm, int64_t fuel, int64_t max_bytes);
 int32_t     zl_step(zl_vm *vm);
 int64_t     zl_next_deadline(zl_vm *vm);
+/* A descriptor that becomes readable when a fiber waiting on I/O (a socket, a child process)
+   can go on: wait on it next to the host's own, with zl_next_deadline as the timeout, then
+   call zl_step. -1 where the platform has none (Linux has one: an epoll instance). */
+int32_t     zl_wait_handle(zl_vm *vm);
 /* Hot reload: compiles and publishes new source; running state is kept. 0 = published. */
 int32_t     zl_reload(zl_vm *vm, const char *source);
 

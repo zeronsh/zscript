@@ -87,6 +87,7 @@ Sched :: struct {
 	real_time:   bool,
 	io_waits:    [dynamic]Io_Wait, // fibers waiting on descriptors (child pipes, exits)
 	poll_round:  int,              // completions of one poll resume together (record/replay)
+	poller:      ^native.Poller,   // epoll on Linux (native/poller_linux.odin), made on first wait
 	host_driven: bool, // embedding: never sleep; report idle and let the host call back
 	idle:        bool, // set when dispatch stopped because only future timers remain
 	next_id:     int,
@@ -836,12 +837,19 @@ host_step :: proc(vm: ^VM) -> Step_Status {
 host_next_deadline :: proc(vm: ^VM) -> i64 {
 	s := &vm.sched
 	if len(s.queue) > 0 do return 0
-	if len(s.timers) == 0 do return len(s.io_waits) > 0 ? 10 : -1 // a child's output: look again soon
+	// waits on descriptors wake the host through zl_wait_handle; only a wait without one (a
+	// child's exit where there is no pidfd), or a platform without a handle, needs a timed look
+	needs_look := false
+	if len(s.io_waits) > 0 {
+		if native.poller_fd(s.poller) < 0 do needs_look = true
+		for w in s.io_waits do if w.fd < 0 do needs_look = true
+	}
+	if len(s.timers) == 0 do return needs_look ? 10 : -1
 	now := i64(time.duration_milliseconds(time.tick_since(s.start)))
 	best := s.timers[0].wake_at
 	for t in s.timers do best = min(best, t.wake_at)
 	wait := max(best - now, 0)
-	return len(s.io_waits) > 0 ? min(wait, 10) : wait
+	return needs_look ? min(wait, 10) : wait
 }
 
 // ---------------------------------------------------------------- child processes and the poller
@@ -966,7 +974,8 @@ poll_io :: proc(vm: ^VM, timeout_ms: int) -> bool {
 	}
 	timeout := timeout_ms
 	if timed do timeout = timeout < 0 ? 20 : min(timeout, 20) // an exit without a pidfd: look again soon
-	ready := native.poll_fds(fds[:], writing[:], timeout)
+	if s.poller == nil do s.poller = native.poller_new()
+	ready := native.poller_wait(s.poller, fds[:], writing[:], timeout)
 	if native.signal_received() != 0 do return true // the dispatcher handles it
 	s.poll_round += 1
 	if s.real_time do s.clock = max(s.clock, elapsed_ms(s)) // what resumes sees the time it resumed
@@ -1089,4 +1098,21 @@ op_effect :: proc(op: string) -> string {
 waits_writable :: proc(op: string, args: []Val) -> bool {
 	if op[0] == 'n' || op[0] == 's' do return op != "signalNext" && native.sock_waits_writable(int(args[0].i))
 	return op == "childWrite"
+}
+
+// The descriptor an embedding host waits on (spec §12.3): readable when a fiber waiting on I/O
+// can go on. -1 where the platform has none. Registrations are brought up to date first.
+host_wait_handle :: proc(vm: ^VM) -> int {
+	s := &vm.sched
+	if s.poller == nil do s.poller = native.poller_new()
+	fds := make([dynamic]int, context.temp_allocator)
+	writing := make([dynamic]bool, context.temp_allocator)
+	for w in s.io_waits {
+		if w.fd >= 0 {
+			append(&fds, w.fd)
+			append(&writing, w.writing)
+		}
+	}
+	native.poller_wait(s.poller, fds[:], writing[:], 0) // level-triggered: looking consumes nothing
+	return native.poller_fd(s.poller)
 }
