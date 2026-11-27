@@ -82,10 +82,12 @@ int main(void) {
 
     /* the boundary is typed: a String where score expects an Int is refused */
     zl_value bad = zl_str("x");
-    printf("typed boundary: %d %s\n", zl_call(vm, "score", &bad, 1, &r), zl_last_defect(vm));
+    int32_t rc = zl_call(vm, "score", &bad, 1, &r); /* separate statement: C leaves argument order unspecified */
+    printf("typed boundary: %d %s\n", rc, zl_last_defect(vm));
     /* a defect inside the script comes back as JSON, and the VM stays usable */
     zl_value two[2] = {zl_int(1), zl_int(0)};
-    printf("defect: %d %s\n", zl_call(vm, "ratio", two, 2, &r), zl_last_defect(vm));
+    rc = zl_call(vm, "ratio", two, 2, &r);
+    printf("defect: %d %s\n", rc, zl_last_defect(vm));
     arg = zl_int(2);
     zl_call(vm, "score", &arg, 1, &r);
     printf("after defect, score(2) = %lld\n", (long long)r.i);
