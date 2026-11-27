@@ -1,0 +1,47 @@
+-- Error polymorphism: `Async.retry` catches whatever its body raises and re-raises the last
+-- failure with its precise type; `race` and `timeout` are ordinary library functions.
+type NetError
+    Timeout(Int)
+    Refused
+end
+
+type ParseError
+    BadJson
+end
+
+fn flaky(attempt: Ref<Int>, failUntil: Int)
+    attempt.set(attempt.get() + 1)
+    n = attempt.get()
+    if n < failUntil then fail(Timeout(n)) end
+    if n == 99 then fail(BadJson) end
+    "ok on attempt {n}"
+end
+
+fn fetch(failUntil)
+    attempt = Ref.new(0)
+    Async.retry(attempts: 3) do
+        flaky(attempt, failUntil)
+    end
+end
+
+fn report(failUntil)
+    handle fetch(failUntil) with
+        fn Fail.raise(Timeout(n)) "gave up after timeout #{n}"
+        end
+        fn Fail.raise(e) "other: {e}" end
+    end
+end
+
+fn slow(ms, label)
+    Async.sleep(ms)
+    label
+end
+
+fn main()
+    print(report(2))
+    print(report(3))
+    print(report(10))
+    print(Async.race([=> slow(30, "tortoise"), => slow(10, "hare")]))
+    print(Async.timeout(50, => slow(20, "made it")))
+    print(Async.timeout(5, => slow(20, "too slow")))
+end

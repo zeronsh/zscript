@@ -254,7 +254,7 @@ type_from_ann :: proc(c: ^Checker, te: ^syntax.Type_Expr, tvars: ^map[string]Typ
 		case "Never":
 			return new_var(s, c.level)
 		case "Error":
-			return con(s, "Error") // any error value (only `show` applies)
+			return con(s, "Error", new_var(s, c.level, true)) // a caught error of some union (only `show` and `fail` apply)
 		case "Fiber", "Channel":
 			if len(args) != 1 {
 				err(c, "Z0207", te.span, "`%s` takes one type argument: `%s<T>`", t.name, t.name)
@@ -320,9 +320,21 @@ row_from_ann :: proc(c: ^Checker, r: ^syntax.Row_T, tvars: ^map[string]Type_Id) 
 			continue
 		}
 		if n.name == UNION_EFFECT {
-			// `Fail<A, B>`: a union of error types
+			// `Fail<A, B>`: a union of error types; `Fail<e>` names an open union
 			u := s.t_empty_row
 			if len(n.args) == 0 do u = new_var(s, c.level, true)
+			if len(n.args) == 1 {
+				if tv, isv := n.args[0].v.(syntax.Var_T); isv {
+					if existing, ok := tvars[tv.name]; ok {
+						u = existing
+					} else {
+						u = new_var(s, c.level, true)
+						tvars[tv.name] = u
+					}
+					row = row_ext(s, n.name, con(s, "$args", u), row)
+					continue
+				}
+			}
 			for j := len(n.args) - 1; j >= 0; j -= 1 {
 				t := type_from_ann(c, n.args[j], tvars)
 				h, ok := type_head(c, t)

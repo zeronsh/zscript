@@ -369,6 +369,41 @@ fn Async.scope(body: () -> a) -> a
     result
 end
 
+--- Runs `body`, retrying while it fails, at most `opts.attempts` times in total; the last
+--- failure propagates with its precise type: `Async.retry(attempts: 3) do fetch(url) end`.
+fn Async.retry(opts: { attempts: Int }, body: () -> a ! {Fail<e>}) -> a ! {Fail<e>}
+    retryGo(opts.attempts, body)
+end
+
+fn retryGo(n, body: () -> a ! {Fail<e>}) -> a ! {Fail<e>}
+    handle body() with
+        fn Fail.raise(err)
+            if n <= 1 then fail(err) else retryGo(n - 1, body) end
+        end
+    end
+end
+
+--- Runs the thunks concurrently; returns the first result and cancels the rest.
+fn Async.race(bodies: List<() -> a>) -> a
+    results = Channel.new()
+    fibers = bodies.map(b => Async.spawn(=> results.send(b())))
+    winner = results.receive()
+    fibers.each do |f|
+        f.cancel()
+    end
+    winner
+end
+
+--- `Some(result)` if `body` finishes within `ms` milliseconds, else `None`.
+fn Async.timeout(ms: Int, body: () -> a) -> Option<a>
+    Async.race([=> Some(body()), => sleepThenNone(ms)])
+end
+
+fn sleepThenNone(ms)
+    Async.sleep(ms)
+    None
+end
+
 --- Runs every thunk concurrently and returns their results in order.
 fn Async.all(bodies: List<() -> a>) -> List<a>
     bodies.map(b => Async.spawn(b)).map(f => f.join())

@@ -90,7 +90,27 @@ require_fail :: proc(c: ^Checker, eff, t: Type_Id, span: Span) {
 		return
 	}
 	pn := node(s, payload)
+	tn := node(s, t)
+	if tn.kind == .Con && tn.name == "Error" && len(tn.args) == 1 && node(s, tn.args[0]).is_row {
+		// re-raising a caught union: every member flows outward (error polymorphism)
+		merge_union(c, pn.args[0], tn.args[0], span)
+		return
+	}
 	union_add(c, pn.args[0], t, span)
+}
+
+// Makes union row `into` contain every member of union row `from` (and its open tail).
+merge_union :: proc(c: ^Checker, into, from: Type_Id, span: Span) {
+	s := &c.s
+	r := resolve(s, from)
+	for s.nodes[r].kind == .Row_Ext {
+		nd := s.nodes[r]
+		if !unify(s, into, row_ext(s, nd.name, nd.a, new_var(s, c.level, true))) {
+			err(c, "Z0301", span, "re-raising errors whose types conflict with this context's `Fail` (`%s`)", nd.name)
+		}
+		r = resolve(s, nd.b)
+	}
+	if s.nodes[r].kind == .Var && resolve(s, into) != r do unify(s, r, into)
 }
 
 // The union row inside a `$args[U]` payload.
@@ -179,8 +199,7 @@ check_fail_clauses :: proc(c: ^Checker, clauses: []^syntax.Clause, eargs: Type_I
 			cov.all = true
 			append(&cl.heads, "")
 			if len(members) == 1 do param_ty = members[0].ty
-			else if len(members) == 0 && !named do param_ty = new_var(s, c.level)
-			else do param_ty = con(s, "Error")
+			else do param_ty = con(s, "Error", union_of(c, eargs)) // the whole union: `fail(e)` re-raises it precisely
 		}
 		check_clause(c, cl, UNION_EFFECT, eargs, answer, clause_eff, param_ty)
 	}

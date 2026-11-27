@@ -216,6 +216,9 @@ Plain calls never need `await`: a function that sleeps or waits simply suspends.
 f = Async.spawn do fetch(url) end       -- start a fiber
 r = f.join()                            -- wait for its result
 results = Async.all([=> load(1), => load(2)])
+page = Async.retry(attempts: 3) do fetch(url) end    -- keeps fetch's exact error types
+fastest = Async.race([=> primary(), => backup()])
+maybe = Async.timeout(500, => slowCall())             -- Some(result) or None
 total = Async.scope do                  -- returns only after its fibers finish
     ch = Channel.new()
     _ = Async.spawn do ch.send(42) end

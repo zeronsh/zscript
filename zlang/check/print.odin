@@ -110,6 +110,22 @@ write_type :: proc(b: ^strings.Builder, s: ^Store, t: Type_Id, n: ^Namer) {
 		strings.write_string(b, var_name(n, s, t))
 	case .Con:
 		strings.write_string(b, nd.name)
+		if nd.name == "Error" {
+			// Error<A | B>: the union of error types a catch-all clause received
+			if len(nd.args) == 1 && len(row_labels(s, nd.args[0])) > 0 {
+				strings.write_byte(b, '<')
+				r := resolve(s, nd.args[0])
+				first := true
+				for s.nodes[r].kind == .Row_Ext {
+					if !first do strings.write_string(b, " | ")
+					first = false
+					write_type(b, s, s.nodes[r].a, n)
+					r = resolve(s, s.nodes[r].b)
+				}
+				strings.write_byte(b, '>')
+			}
+			return
+		}
 		if len(nd.args) > 0 {
 			strings.write_byte(b, '<')
 			for a, i in nd.args {
