@@ -1,0 +1,13 @@
+-- A lambda's body may start on the line after `=>`, and `filterMap` keeps the `Some` results
+-- (found by writing a real script: both are what people reach for first).
+fn main()
+    lines = ["1", "x", "22", ""]
+    numbers = lines.filterMap(l =>
+        l.toInt()
+    )
+    print(numbers)
+    pairs = [1, 2, 3].map((a) =>
+        (a, a * a)
+    )
+    print(pairs)
+end

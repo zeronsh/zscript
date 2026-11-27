@@ -664,6 +664,13 @@ apply_frame :: proc(m: ^Machine, st: ^State, f: ^Frame) {
 		go(st, be.rhs, f.env, push(k, Frame{kind = .Bin_R, env = f.env, expr = e, val = v}))
 	case .Bin_R:
 		be := e.v.(syntax.Binary_E)
+		if method := arith_method(be.op); method != "" {
+			if _, is_ctor := f.val.(^Ctor_V); is_ctor {
+				// generic arithmetic on a type with the operator method (spec §3.8)
+				arith_dispatch(m, st, e, method, {f.val, v}, f.env, k)
+				return
+			}
+		}
 		r, ok := binary_op(m, be.op, f.val, v, e.span)
 		if ok do ret(st, r)
 	case .Unary:
@@ -674,6 +681,10 @@ apply_frame :: proc(m: ^Machine, st: ^State, f: ^Frame) {
 		}
 		if ue.op == .Tilde {
 			ret(st, ~v.(i64))
+			return
+		}
+		if _, is_ctor := v.(^Ctor_V); is_ctor && ue.op == .Minus {
+			arith_dispatch(m, st, e, "neg", {v}, f.env, k)
 			return
 		}
 		switch x in v {
@@ -1438,4 +1449,31 @@ binary_op :: proc(m: ^Machine, op: syntax.Tok, a, b: Value, span: diag.Span) -> 
 	}
 	fail(m, "Z0911", span, "internal: unknown operator")
 	return nil, false
+}
+
+// The ability method an arithmetic operator calls on a type other than `Int` and `Float`.
+@(private)
+arith_method :: proc(op: syntax.Tok) -> string {
+	#partial switch op {
+	case .Plus:    return "add"
+	case .Minus:   return "sub"
+	case .Star:    return "mul"
+	case .Slash:   return "div"
+	case .Percent: return "rem"
+	}
+	return ""
+}
+
+// Generic arithmetic reaching a value of a type with the operator method: call `T.method`.
+@(private)
+arith_dispatch :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, method: string, args: []Value, env: ^Env, k: ^Frame) {
+	key := fmt.tprintf("%s.%s", runtime_head(m, args[0]), method)
+	decl, ok := m.fns[key]
+	if !ok {
+		fail(m, "Z0917", e.span, "no `%s` for `%s`", method, show(args[0]))
+		return
+	}
+	owned := make([]Value, len(args))
+	copy(owned, args)
+	call_decl(m, st, decl, owned, env.caps, k, e, env)
 }

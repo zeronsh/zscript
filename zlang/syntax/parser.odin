@@ -1282,6 +1282,7 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 			advance(p)
 			lam := Lambda_E{}
 			append(&lam.params, Param{name = w, span = t.span})
+			skip_nl(p) // the body may start on the next line: `x =>⏎    long expression`
 			lam.body = parse_expr(p)
 			return new_expr(diag.span_join(t.span, lam.body.span), lam)
 		}
@@ -1306,6 +1307,7 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 			lam.params = parse_params(p, .RParen)
 			expect(p, .RParen, "")
 			expect(p, .FatArrow, "")
+			skip_nl(p)
 			lam.body = parse_expr(p)
 			return new_expr(diag.span_join(t.span, lam.body.span), lam)
 		}
@@ -1336,6 +1338,7 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 	case .FatArrow:
 		advance(p)
 		lam := Lambda_E{}
+		skip_nl(p)
 		lam.body = parse_expr(p)
 		return new_expr(diag.span_join(t.span, lam.body.span), lam)
 	case .Dot:

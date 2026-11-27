@@ -2161,8 +2161,8 @@ collect_type_refs :: proc(t: ^syntax.Type_Expr, refs: ^map[string]bool) {
 
 // `fn double(x) x + x end`: when the operand type is a variable of the declaration's own type,
 // the declaration stays generic, constrained to types with the operator (`Int`, `Float`, or a
-// type with `T.add`), checked at every use. The expression becomes a call of the operator's
-// ability method, dispatched on the value at run time (`Int.add`, `Vec2.add`). Returns false
+// type with `T.add`), checked at every use. The operator dispatches on the value at run time to
+// the type's method (`Int.add`, `Vec2.add`; zvm compile_binary, t0 eval). Returns false
 // when the variable is local to the body (then it is `Int`, compiled to plain arithmetic).
 @(private)
 generic_arith :: proc(c: ^Checker, nc: Num_C, t: Type_Id) -> bool {
@@ -2180,10 +2180,9 @@ generic_arith :: proc(c: ^Checker, nc: Num_C, t: Type_Id) -> bool {
 		append(&args, v.operand)
 	}
 	if method == "" do return false
+	// the expression stays as written (a component may be inferred again); the compiler sees
+	// an operand type that is a variable and dispatches on the value (zvm compile, t0 eval)
 	append(&c.constraints, Constraint{ty = t, ability = strings.concatenate({"+", method}), span = nc.span, file = nc.file, decl = nc.decl})
-	call := syntax.Call_E{callee = syntax.new_expr(nc.expr.span, syntax.Ident_E{name = method}), kind = .Ability, target = method}
-	for a in args do append(&call.args, a)
-	nc.expr.v = call
 	return true
 }
 

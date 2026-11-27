@@ -786,8 +786,14 @@ compile_expr :: proc(f: ^FnC, e: ^syntax.Expr, dest: int, tail: bool) {
 			emit(f, .Not, dest, t, 0, e.span)
 		} else if v.op == .Tilde {
 			emit(f, .BNot, dest, t, 0, e.span)
+		} else if tn := type_name_of(f, v.operand.ty); tn == "" {
+			// generic negation (spec §3.8): the type's `neg`, dispatched on the value
+			f.next = mark
+			base := alloc_n(f, 1)
+			compile_expr(f, v.operand, base, false)
+			emit(f, .CallA, dest, arith_ability_id(f, "neg", 1), base, e.span)
 		} else {
-			emit(f, type_name_of(f, v.operand.ty) == "Float" ? .NegF : .NegI, dest, t, 0, e.span)
+			emit(f, tn == "Float" ? .NegF : .NegI, dest, t, 0, e.span)
 		}
 		f.next = mark
 	case syntax.If_E:
@@ -883,6 +889,16 @@ compile_binary :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Binary_E, dest: int)
 	mark := f.next
 	tn := type_name_of(f, v.lhs.ty)
 	fl := tn == "Float"
+	if method := arith_ability(v.op); method != "" && tn == "" {
+		// generic arithmetic (spec §3.8): the operand type is the function's own variable, so
+		// the operator is the type's method, dispatched on the value (`Int.add`, `Vec2.add`)
+		base := alloc_n(f, 2)
+		compile_expr(f, v.lhs, base, false)
+		compile_expr(f, v.rhs, base + 1, false)
+		emit(f, .CallA, dest, arith_ability_id(f, method, 2), base, e.span)
+		f.next = mark
+		return
+	}
 	// an Int operation with a small constant operand: one instruction, no constant register
 	if tn == "Int" {
 		if k, ok := small_int(v.rhs); ok {
@@ -1459,4 +1475,27 @@ compile_handle :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Handle_E, dest: int)
 	append(&f.p.handles, desc)
 	emit(f, .Handle, dest, len(f.p.handles) - 1, base, e.span)
 	f.next = mark
+}
+
+@(private)
+arith_ability :: proc(op: syntax.Tok) -> string {
+	#partial switch op {
+	case .Plus:    return "add"
+	case .Minus:   return "sub"
+	case .Star:    return "mul"
+	case .Slash:   return "div"
+	case .Percent: return "rem"
+	}
+	return ""
+}
+
+@(private)
+arith_ability_id :: proc(f: ^FnC, method: string, nargs: int) -> int {
+	id, ok := f.p.ability_ids[method]
+	if !ok {
+		id = len(f.p.ability_methods)
+		f.p.ability_ids[strings.clone(method)] = id
+		append(&f.p.ability_methods, Ability_Method{name = strings.clone(method), nargs = nargs})
+	}
+	return id
 }

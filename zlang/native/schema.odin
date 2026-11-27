@@ -297,7 +297,16 @@ args_to_json :: proc(args: []string, set: ^Schema_Set, allocator := context.allo
 				fi, found = field_of(rec, flag[3:])
 				negated = found
 			}
-			if !found do return {}, .Bad, strings.concatenate({"unknown option --", flag})
+			if !found {
+				// the closest option, by edit distance, when it is close enough to be a typo
+				best, best_d := "", 3
+				for name in rec.names {
+					k := kebab_case(name)
+					if d := edit_distance(flag, k); d < best_d do best, best_d = k, d
+				}
+				if best != "" do return {}, .Bad, strings.concatenate({"unknown option --", flag, " (did you mean --", best, "?)"})
+				return {}, .Bad, strings.concatenate({"unknown option --", flag})
+			}
 			name := rec.names[fi]
 			ft := rec.items[fi]
 			elem := ft.kind == .List ? ft.elem : ft
@@ -348,4 +357,33 @@ args_to_json :: proc(args: []string, set: ^Schema_Set, allocator := context.allo
 		append(&list, v)
 		values[name] = list
 	}
+}
+
+// Levenshtein distance (for suggesting an option a user mistyped).
+@(private)
+edit_distance :: proc(a, b: string) -> int {
+	prev := make([]int, len(b) + 1, context.temp_allocator)
+	cur := make([]int, len(b) + 1, context.temp_allocator)
+	for j in 0 ..= len(b) do prev[j] = j
+	for i in 1 ..= len(a) {
+		cur[0] = i
+		for j in 1 ..= len(b) {
+			cost := a[i - 1] == b[j - 1] ? 0 : 1
+			cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+		}
+		prev, cur = cur, prev
+	}
+	return prev[len(b)]
+}
+
+// The program's name for usage lines (`Usage: logscan [options]`): the script or executable,
+// set by whoever runs it.
+program_name: string
+
+// The usage text with the program's name in it.
+usage_with_name :: proc(usage: string, allocator := context.temp_allocator) -> string {
+	i := strings.index(usage, "Usage: ")
+	if program_name == "" || i < 0 do return usage
+	at := i + len("Usage: ")
+	return strings.concatenate({usage[:at], program_name, " ", usage[at:]}, allocator)
 }

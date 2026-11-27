@@ -185,7 +185,7 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 		argv := make([]string, len(l.items))
 		for x, i in l.items do argv[i] = x.(string)
 		set := native.schema_get(args[1].(string))
-		usage := args[2].(string)
+		usage := native.usage_with_name(args[2].(string))
 		node, outcome, msg := native.args_to_json(argv, set)
 		switch outcome {
 		case .Help: return ctor("Result.Err", ctor("ArgsError.HelpRequested", usage)), true

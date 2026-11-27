@@ -1809,7 +1809,7 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		argv := make([]string, len(l.items), context.temp_allocator)
 		for x, i in l.items do argv[i] = as_str(x)
 		set := native.schema_get(as_str(args[1]))
-		usage := as_str(args[2])
+		usage := native.usage_with_name(as_str(args[2]))
 		node, outcome, msg := native.args_to_json(argv, set, context.temp_allocator)
 		switch outcome {
 		case .Help: return ctor_val(vm, "Result.Err", ctor_val(vm, "ArgsError.HelpRequested", vstr(usage))), true

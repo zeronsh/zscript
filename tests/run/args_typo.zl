@@ -1,0 +1,13 @@
+-- run-args: -- --levle WARN
+-- expect-exit: 2
+-- expect-stderr: unknown option --levle (did you mean --level?)
+-- A mistyped option is answered with the closest one (Args.parse, spec §20.3).
+type Options
+    --- The least severe level to report.
+    level: String = "WARN"
+end
+
+fn main()
+    opts: Options = Args.parse()
+    print(opts.level)
+end

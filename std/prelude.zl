@@ -1303,6 +1303,19 @@ fn List.drop(xs, n)
 end
 
 --- `f` applied to every element, results concatenated.
+--- `f` over every element, keeping the `Some` results: Rust's `filter_map`, Kotlin's
+--- `mapNotNull`. `lines.filterMap(l => l.toInt())` parses the numbers and drops the rest.
+fn List.filterMap(xs, f: (a) -> Option<b>) -> List<b>
+    out = []
+    xs.each do |x|
+        match f(x) with
+            Some(y) then out = list_push(out, y)
+            None then ()
+        end
+    end
+    out
+end
+
 fn List.flatMap(xs, f: (a) -> List<b>) -> List<b>
     out = []
     xs.each do |x|

@@ -1,8 +1,10 @@
 package main
 
+import "../native"
 import "../zvm"
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 
 // Self-contained executables (spec §20.6). `zl build --exe -o app file.zl` writes a copy of
@@ -64,5 +66,6 @@ write_exe :: proc(image: []u8, out: string) -> bool {
 // Runs the image embedded in this executable; every argument is the program's.
 run_embedded :: proc(image: []u8) -> int {
 	zvm.program_args = os.args[1:]
+	native.program_name = filepath.base(os.args[0])
 	return run_image(image, "<embedded>", false, -1)
 }

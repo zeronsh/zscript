@@ -1,6 +1,6 @@
 Copies files, skipping ones that are newer at the destination.
 
-Usage: [options] [paths...]
+Usage: args_help [options] [paths...]
 
 Options:
   --verbose                  Show each file as it is copied.

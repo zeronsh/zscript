@@ -225,7 +225,12 @@ main :: proc() {
 		zvm.program_args = args[1:]
 		os.exit(run_zbc(args[0], false, -1))
 	}
-	json := slice.contains(args, "--json")
+	// zl's own flags end at `--`: what follows belongs to the program (its own `--json`, …)
+	own := args
+	if dd, found := slice.linear_search(args, "--"); found {
+		own = args[:dd]
+	}
+	json := slice.contains(own, "--json")
 	fuel: i64 = -1
 	engine = "vm"
 	positional: [dynamic]string
@@ -477,6 +482,7 @@ make_machine :: proc(s: ^Session) -> ^t0.Machine {
 
 cmd_run :: proc(args: []string, json: bool, fuel: i64) -> int {
 	if len(args) < 1 {fmt.eprint(USAGE); return 2}
+	native.program_name = strings.trim_suffix(strings.trim_suffix(filepath.base(args[0]), ".zl"), ".zbc")
 	// SIGINT/SIGTERM cancel the program with cleanups, then exit 128 + the signal (spec §20.1)
 	native.install_signal_handlers()
 	if strings.has_suffix(args[0], ".zbc") do return run_zbc(args[0], json, fuel)

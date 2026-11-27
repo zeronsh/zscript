@@ -138,7 +138,8 @@ if [[ "$($ZL repl < tests/io/repl.in 2>&1)" == "$(cat tests/io/repl.out)" ]]; th
 if [[ "$($ZL repl --json < tests/io/repl_json.in)" == "$(cat tests/io/repl_json.out)" ]]; then pass=$((pass+1)); echo "PASS zl repl --json"; else fail=$((fail+1)); echo "FAIL zl repl --json"; fi
 # self-contained executables (spec §20.6): the runtime plus the image, arguments to the program
 exe=$(mktemp)
-if $ZL build --exe -o "$exe" tests/run/args_help.zl >/dev/null && [[ "$("$exe" --help)" == "$(cat tests/run/args_help.out)" ]]; then pass=$((pass+1)); echo "PASS zl build --exe"; else fail=$((fail+1)); echo "FAIL zl build --exe"; fi
+exedir=$(mktemp -d)
+if $ZL build --exe -o "$exedir/args_help" tests/run/args_help.zl >/dev/null && [[ "$("$exedir/args_help" --help)" == "$(cat tests/run/args_help.out)" ]]; then pass=$((pass+1)); echo "PASS zl build --exe"; else fail=$((fail+1)); echo "FAIL zl build --exe"; fi
 if ! $ZL build --exe -o "$exe" tests/run/net_tcp.zl >/dev/null 2>&1 && $ZL build --exe --allow +Net -o "$exe" tests/run/net_tcp.zl >/dev/null && [[ "$("$exe")" == "$(cat tests/run/net_tcp.out)" ]]; then pass=$((pass+1)); echo "PASS zl build --exe grants"; else fail=$((fail+1)); echo "FAIL zl build --exe grants"; fi
 # zlrt, the runtime without the compiler, runs images (and is the base of executables)
 $ZL build tests/run/frontier.zl -o "$exe.zbc" >/dev/null
@@ -147,6 +148,7 @@ if [[ -x bin/zlrt ]] && [[ "$(bin/zlrt "$exe.zbc")" == "$(cat tests/run/frontier
 $ZL build tests/run/frontier.zl -o "$exe.zbc" >/dev/null && { printf '#!/usr/bin/env zl\n'; cat "$exe.zbc"; } > "$exe.sh.zbc"
 if [[ "$($ZL "$exe.sh.zbc")" == "$(cat tests/run/frontier.out)" ]]; then pass=$((pass+1)); echo "PASS shebang image"; else fail=$((fail+1)); echo "FAIL shebang image"; fi
 rm -f "$exe" "$exe.zbc" "$exe.sh.zbc"
+rm -rf "$exedir"
 # packages (spec §20.6): a path dependency, and a url dependency added, locked, fetched, verified
 pk=$(mktemp -d)
 mkdir -p "$pk/src/mathx-1.2" "$pk/app" "$pk/www" "$pk/shared"
@@ -196,8 +198,9 @@ if diff -q "$fixtmp" tests/fix/draft.expected >/dev/null; then pass=$((pass+1));
 rm -f "$fixtmp"
 
 # ZBC: every plain run test behaves the same from a verified bytecode image
-zbctmp=$(mktemp --suffix=.zbc)
+zbcdir=$(mktemp -d)
 for f in tests/run/*.zl; do
+  zbctmp="$zbcdir/$(basename "${f%.zl}").zbc" # the image's name is the program's (usage lines)
   grep -q "reload-with" "$f" && continue # a reload needs source
   run_args=$(grep -oP '^-- run-args: \K.*' "$f" || true)
   want_exit=$(grep -oP '^-- expect-exit: \K\d+' "$f" || echo 0)
@@ -205,7 +208,7 @@ for f in tests/run/*.zl; do
   if $ZL build "$f" -o "$zbctmp" >/dev/null 2>&1; then zout=$($ZL run "$zbctmp" $run_args 2>/dev/null); zcode=$?; fi
   if [[ $zcode == "$want_exit" && "$zout" == "$(cat "${f%.zl}.out")" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $f (zbc)"; fi
 done
-rm -f "$zbctmp"
+rm -rf "$zbcdir"
 if python3 tests/zbc_fuzz.py 40 >/dev/null; then pass=$((pass+1)); echo "PASS zbc corruption fuzz"; else fail=$((fail+1)); echo "FAIL zbc corruption fuzz"; fi
 
 # MCP server: a scripted JSON-RPC session must list the tools and run code

@@ -8,7 +8,9 @@ import "../native"
 import "../zvm"
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strconv"
+import "core:strings"
 
 EXE_MAGIC :: "ZLEXE001"
 
@@ -17,6 +19,7 @@ main :: proc() {
 	args := os.args[1:]
 	if ok {
 		zvm.program_args = args
+		native.program_name = filepath.base(os.args[0])
 	} else {
 		if len(args) < 1 {
 			fmt.eprintln("usage: zlrt <app.zbc> [args…]  (runs a compiled Zlang image)")
@@ -29,6 +32,7 @@ main :: proc() {
 		}
 		image = data
 		zvm.program_args = args[1:]
+		native.program_name = strings.trim_suffix(filepath.base(args[0]), ".zbc")
 	}
 	os.exit(run(image))
 }
