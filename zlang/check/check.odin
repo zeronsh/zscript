@@ -315,7 +315,12 @@ add_mismatch_help :: proc(c: ^Checker, d: ^diag.Diagnostic, got, want: Type_Id) 
 		missing := make([dynamic]string, context.temp_allocator)
 		for f in need do if !slice.contains(have[:], f) do append(&missing, f)
 		extra := make([dynamic]string, context.temp_allocator)
-		for f in have do if !slice.contains(need[:], f) do append(&extra, f)
+		// a wanted row that is open (`{ price: Int | e }`) takes any other fields
+		tail := resolve(&c.s, w.a)
+		for c.s.nodes[tail].kind == .Row_Ext do tail = resolve(&c.s, c.s.nodes[tail].b)
+		if c.s.nodes[tail].kind != .Var {
+			for f in have do if !slice.contains(need[:], f) do append(&extra, f)
+		}
 		if len(missing) == 0 && len(extra) == 0 {
 			// same fields: name the first whose type differs
 			for f in need {

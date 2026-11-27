@@ -1509,6 +1509,43 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 			return infer(c, e), true
 		}
 	}
+	// `xs.forEach((x, i) => …)`, `xs.map((x, i) => …)` (JavaScript): the index comes from
+	// `indexed()`, whose pairs are `(i, x)`: `xs.indexed().each do |(i, x)| … end`
+	if on.kind == .Con && on.name == "List" && len(v.args) == 1 && (f.name == "each" || f.name == "map" || f.name == "filter" || f.name == "any" || f.name == "all" || f.name == "find") {
+		// (two parameters over a list of pairs take the pair apart, as `|(a, b)|` does)
+		elem := len(on.args) == 1 ? node(s, on.args[0]) : Node{}
+		pair_elems := elem.kind == .Record && len(row_labels(s, elem.a)) == 2 && is_tuple_labels(row_labels(s, elem.a)[:])
+		if lam, isl := &v.args[0].v.(syntax.Lambda_E); isl && len(lam.params) == 2 && elem.kind != .Var && !pair_elems {
+			x, i := lam.params[0], lam.params[1]
+			src := c.sink.sources[c.cur_file].text
+			d := rerr(c, "Z0301", Span{x.span.lo, i.span.hi}, "a `%s` block takes one element; the index comes from `.indexed()`: `|(%s, %s)|`", f.name, i.name, x.name)
+			fx := diag.Fix{title = fmt.tprintf("write `.indexed().%s do |(%s, %s)| … end`", f.name, i.name, x.name), applicability = .Machine}
+			append(&fx.edits, diag.Edit{Span{f.name_span.lo - 1, f.name_span.lo - 1}, ".indexed()"})
+			if lam.is_block && int(x.span.lo) > 0 && src[x.span.lo - 1] == '|' {
+				append(&fx.edits, diag.Edit{Span{x.span.lo, i.span.hi}, fmt.tprintf("(%s, %s)", i.name, x.name)})
+			} else {
+				// an arrow function: the block form, with the body as it is
+				body_src := expr_text(c, lam.body)
+				append(&fx.edits, diag.Edit{Span{f.name_span.hi, e.span.hi}, fmt.tprintf(" do |(%s, %s)| %s end", i.name, x.name, body_src)})
+			}
+			append(&d.fixes, fx)
+			// check it as written that way
+			hidden := fmt.aprintf("$pair%d", x.span.lo)
+			blk := syntax.Block_E{}
+			for prm, k in ([]syntax.Param{i, x}) {
+				l := new(syntax.Let_S)
+				l^ = syntax.Let_S{name = prm.name, name_span = prm.span, value = syntax.new_expr(prm.span, syntax.Field_E{object = syntax.new_expr(prm.span, syntax.Ident_E{name = hidden}), name = fmt.aprintf("_%d", k), name_span = prm.span}), span = prm.span}
+				append(&blk.stmts, l)
+			}
+			append(&blk.stmts, lam.body)
+			clear(&lam.params)
+			append(&lam.params, syntax.Param{name = hidden, span = x.span})
+			lam.body = syntax.new_expr(lam.body.span, blk)
+			idx := syntax.Call_E{callee = syntax.new_expr(f.object.span, syntax.Field_E{object = f.object, name = "indexed", name_span = f.name_span})}
+			f.object = syntax.new_expr(f.object.span, idx)
+			return infer(c, e), true
+		}
+	}
 	// `s.split()` (Python): splitting on whitespace is `words()`
 	if target == "String.split" && len(v.args) == 0 {
 		d := rerr(c, "Z0303", f.name_span, "`split` takes the separator; splitting on whitespace is `.words()`")
@@ -1569,12 +1606,25 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 		}
 	}
 	if target == "" {
+		// another language's method name, on a value whose type is known or not yet
+		// (`list.reduce(f, 0)` on an unannotated parameter): Zlang's, checked as written
+		if on.kind == .Con || (on.kind == .Var && !(f.name in c.methods)) {
+			owner := on.kind == .Con ? on.name : ""
+			zl, ok := foreign_method(c, owner, f.name)
+			if !ok && owner == "" {
+				for probe in ([]string{"List", "String", "Map"}) {
+					if zl, ok = foreign_method(c, probe, f.name); ok do break
+				}
+			}
+			if ok {
+				foreign_rename(c, e, v, f, zl, ot)
+				return try_method(c, e, v, f, ot)
+			}
+		}
 		if on.kind == .Var || on.kind == .Record do return 0, false // treat as a field holding a function
 		n: Namer
 		d := err(c, "Z0208", f.name_span, "no method `%s` on type `%s`", f.name, type_string(s, ot, &n))
-		if zl, ok := foreign_method(c, on.kind == .Con ? on.name : "", f.name); ok && on.kind == .Con {
-			diag.with_fix(d, fmt.tprintf("did you mean `.%s`?", zl), f.name_span, zl, .Machine)
-		} else if on.kind == .Con {
+		if on.kind == .Con {
 			add_method_list(c, d, on.name)
 		}
 		for a in v.args do infer(c, a)
@@ -3062,6 +3112,9 @@ foreign_method :: proc(c: ^Checker, owner, name: string) -> (string, bool) {
 	case "as_nanos", "Nanoseconds", "inNanoseconds", "toNanos": cands = {"toNs"}
 	case "padRight", "PadRight", "ljust":               cands = {"padEnd"}
 	case "reduce", "foldLeft", "inject":                cands = {"fold"}
+	case "some":                                        cands = {"any"}
+	case "every":                                       cands = {"all"}
+	case "toFixed":                                     cands = {"format"}
 	case "head":                                        cands = {"first"}
 	case "filter_map", "mapNotNull", "compactMap":      cands = {"filterMap"}
 	case "flat_map", "flatten":                         cands = {"flatMap"}
@@ -3085,6 +3138,39 @@ foreign_method :: proc(c: ^Checker, owner, name: string) -> (string, bool) {
 	}
 	for x in cands do if x != name && fmt.tprintf("%s.%s", owner, x) in c.globals do return x, true
 	return "", false
+}
+
+// Reports another language's method name with Zlang's and renames the call, with the
+// arguments in Zlang's order: JavaScript's `xs.reduce(f, init)` is `xs.fold(init, f)`.
+@(private)
+foreign_rename :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.Field_E, zl: string, ot: Type_Id) {
+	n: Namer
+	d := rerr(c, "Z0208", f.name_span, "no method `%s` on type `%s`: Zlang's is `.%s`", f.name, type_string(&c.s, ot, &n), zl)
+	swapped := false
+	if zl == "fold" && len(v.args) == 2 {
+		if _, isl := v.args[0].v.(syntax.Lambda_E); isl {
+			if _, isl2 := v.args[1].v.(syntax.Lambda_E); !isl2 do swapped = true
+		}
+	}
+	if zl == "format" && f.name == "toFixed" && len(v.args) == 1 {
+		// `x.toFixed(2)` (JavaScript): two decimals is the spec `.2`
+		if lit, isl := v.args[0].v.(syntax.Int_E); isl {
+			repl := fmt.tprintf("format(\".%d\")", lit.value)
+			diag.with_fix(d, fmt.tprintf("write `.%s`", repl), Span{f.name_span.lo, e.span.hi}, repl, .Machine)
+			v.args[0] = syntax.new_expr(v.args[0].span, syntax.Str_E{value = fmt.aprintf(".%d", lit.value)})
+			f.name = zl
+			return
+		}
+	}
+	if swapped {
+		// the step function comes second in Zlang: `fold(init, step)`
+		repl := fmt.tprintf("%s(%s, %s)", zl, expr_text(c, v.args[1]), expr_text(c, v.args[0]))
+		diag.with_fix(d, fmt.tprintf("write `.%s`", repl), Span{f.name_span.lo, e.span.hi}, repl, .Machine)
+		v.args[0], v.args[1] = v.args[1], v.args[0]
+	} else {
+		diag.with_fix(d, fmt.tprintf("did you mean `.%s`?", zl), f.name_span, zl, .Machine)
+	}
+	f.name = zl
 }
 
 // `_0`, `_1`, …: a tuple's field names (written `t.0`).
@@ -3548,6 +3634,10 @@ rewrite_targets :: proc(name: string, refs: ^map[string]bool) {
 	case "Fields":                                      for t in ([]string{".words"}) do refs[t] = true
 	case "TrimSpace", "strip":                          for t in ([]string{".trim"}) do refs[t] = true
 	case "padLeft", "PadLeft", "rjust":                 for t in ([]string{".padStart"}) do refs[t] = true
+	case "some":                                        for t in ([]string{".any"}) do refs[t] = true
+	case "every":                                       for t in ([]string{".all"}) do refs[t] = true
+	case "toFixed":                                     for t in ([]string{".format"}) do refs[t] = true
+	case "reduce", "foldLeft", "inject":                for t in ([]string{".fold"}) do refs[t] = true
 	case "splitlines":                                  for t in ([]string{".lines"}) do refs[t] = true
 	case "padRight", "PadRight", "ljust":               for t in ([]string{".padEnd"}) do refs[t] = true
 	case "HasPrefix", "startswith":                     for t in ([]string{".startsWith"}) do refs[t] = true

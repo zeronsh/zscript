@@ -1,0 +1,34 @@
+const items = [
+  { name: "apple", price: 1.25, qty: 4.0, tags: ["fruit"] },
+  { name: "bread", price: 3.5, qty: 1.0, tags: [] },
+  { name: "cheese", price: 7.0, qty: 2.0, tags: ["dairy", "aged"] },
+];
+
+function total(list) {
+  return list.reduce((acc, it) => acc + it.price * it.qty, 0.0);
+}
+
+function main() {
+  console.log(`total: ${total(items).toFixed(2)}`);
+  const expensive = items.filter(it => it.price > 3).map(it => it.name);
+  console.log(expensive.join(", "));
+  const anyDairy = items.some(it => it.tags.includes("dairy"));
+  const allStocked = items.every(it => it.qty > 0);
+  console.log(anyDairy, allStocked);
+  const [first, second] = items;
+  console.log(first.name, second.name);
+  const { name, price } = items[2];
+  console.log(`${name} costs ${price}`);
+  const more = [...items, { name: "eggs", price: 2.0, qty: 12.0, tags: [] }];
+  console.log(more.length);
+  items.forEach((it, i) => {
+    console.log(`${i + 1}. ${it.name}`);
+  });
+  const counts = {};
+  for (const it of items) {
+    counts[it.tags.length] = (counts[it.tags.length] ?? 0) + 1;
+  }
+  console.log(JSON.stringify(counts));
+}
+
+main();

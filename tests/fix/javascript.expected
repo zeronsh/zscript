@@ -1,0 +1,34 @@
+items = [
+    { name: "apple", price: 1.25, qty: 4.0, tags: ["fruit"] },
+    { name: "bread", price: 3.5, qty: 1.0, tags: [] },
+    { name: "cheese", price: 7.0, qty: 2.0, tags: ["dairy", "aged"] },
+]
+
+fn total(list)
+    list.fold(0.0, (acc, it) => acc + it.price * it.qty)
+end
+
+fn main()
+    print("total: {total(items).format(".2")}")
+    expensive = items.filter(it => it.price > 3).map(it => it.name)
+    print(expensive.join(", "))
+    anyDairy = items.any(it => it.tags.contains("dairy"))
+    allStocked = items.all(it => it.qty > 0)
+    print("{anyDairy} {allStocked}")
+    first = items[0]
+    second = items[1]
+    print("{first.name} {second.name}")
+    name = items[2].name
+    price = items[2].price
+    print("{name} costs {price}")
+    more = items ++ [{ name: "eggs", price: 2.0, qty: 12.0, tags: [] }]
+    print(more.len())
+    items.indexed().each do |(i, it)|
+        print("{i + 1}. {it.name}")
+    end
+    counts = [:]
+    items.each do |it|
+        counts[it.tags.len()] = (counts.get(it.tags.len()).unwrapOr(0)) + 1
+    end
+    print(Json.encode(counts))
+end

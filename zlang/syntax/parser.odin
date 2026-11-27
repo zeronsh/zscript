@@ -24,7 +24,19 @@ With_Close :: struct {
 	depth: int, // the block the `with` is a statement of
 }
 
+// An arrow function with a brace body, `x => { … }` (JavaScript): its diagnostic's fix is
+// rewritten as a trailing block when it turns out to be a call's last argument.
+Arrow_Block :: struct {
+	diag:   int,    // index of its diagnostic
+	lo:     u32,    // where the arrow function starts (its parameters)
+	brace:  Span,   // the `{`
+	close:  Span,   // the `}`
+	params: string, // the parameters' text, without parentheses
+}
+
 Parser :: struct {
+	extra_stmts:  [dynamic]Stmt, // more statements from one foreign statement (`[a, b] = xs`)
+	arrow_blocks: map[^Expr]Arrow_Block,
 	waitgroups:  map[string]bool, // Go `sync.WaitGroup` names: their calls go, a scope waits instead
 	wg_opens:    [dynamic]Wg_Open, // `var wg sync.WaitGroup` scopes awaiting their `wg.Wait()`
 	go_stmt:     ^Expr, // a statement `foreign_statement` read whole (`go f(x)`), for the block
@@ -183,6 +195,14 @@ parse_item :: proc(p: ^Parser) -> (Item, bool) {
 			diag.with_fix(d, "remove `export`", Span{t.span.lo, peek(p, 1).span.lo}, "")
 			advance(p)
 			return parse_item(p)
+		}
+		if text(p, t) == "main" && peek(p, 1).kind == .LParen && peek(p, 2).kind == .RParen && (peek(p, 3).kind == .Newline || peek(p, 3).kind == .EOF) {
+			// `main()` at the end of a script (JavaScript, Python): Zlang calls it itself
+			d := diag.error(p.sink, "Z0115", diag.span_join(t.span, peek(p, 2).span), "`main` runs by itself: the call goes")
+			hi := peek(p, 3).kind == .Newline ? peek(p, 3).span.hi : peek(p, 2).span.hi
+			diag.with_fix(d, "remove the call", Span{t.span.lo, hi}, "", .Machine)
+			for _ in 0 ..< 3 do advance(p)
+			return nil, false
 		}
 		if text(p, t) == "class" && peek(p, 1).kind == .Upper && (peek(p, 2).kind == .Colon || peek(p, 2).kind == .LParen) {
 			// `class Point:` (Python)
@@ -871,6 +891,7 @@ same_line :: proc(p: ^Parser, a, b: u32) -> bool {
 @(private)
 foreign_statement :: proc(p: ^Parser) -> bool {
 	t := peek(p)
+	if (t.kind == .LBracket || t.kind == .LBrace) && destructuring(p) do return true
 	if t.kind == .LBrace && (peek(p, 1).kind == .Newline || peek(p, 1).kind == .EOF) {
 		// `{` ending a line opens a foreign block; any other `{` starts a record literal.
 		// Its body already continues until `end`, so deleting the `{` is exact (the matching
@@ -1465,6 +1486,146 @@ params_src_append :: proc(p: ^Parser, out: ^[dynamic]string, pr: Param) {
 	append(out, fmt.tprintf("%s: %s", pr.name, p.src[pr.ann.span.lo - p.base:pr.ann.span.hi - p.base]))
 }
 
+// `[...xs, y, ...zs]` (JavaScript, Python's `[*xs, y]`): lists joined with `++`, `xs ++ [y] ++ zs`.
+// Restarts at the `[` (the elements before a spread are re-read).
+@(private)
+list_spread :: proc(p: ^Parser, open: Token) -> ^Expr {
+	// back to just after `[`
+	for p.pos > 0 && p.toks[p.pos].span.lo > open.span.lo do p.pos -= 1
+	advance(p)
+	parts := make([dynamic]string, context.temp_allocator)
+	pending := make([dynamic]string, context.temp_allocator)
+	out: ^Expr
+	run := List_E{}
+	join :: proc(acc, x: ^Expr) -> ^Expr {
+		if acc == nil do return x
+		return new_expr(diag.span_join(acc.span, x.span), Binary_E{op = .PlusPlus, lhs = acc, rhs = x})
+	}
+	flush :: proc(p: ^Parser, out: ^^Expr, run: ^List_E, pending: ^[dynamic]string, parts: ^[dynamic]string, span: Span) {
+		if len(run.elems) == 0 do return
+		out^ = join(out^, new_expr(span, run^))
+		append(parts, fmt.tprintf("[%s]", strings.join(pending[:], ", ", context.temp_allocator)))
+		run^ = List_E{}
+		clear(pending)
+	}
+	skip_nl(p)
+	for !at(p, .RBracket) && !at(p, .EOF) {
+		if accept(p, .Ellipsis) {
+			flush(p, &out, &run, &pending, &parts, open.span)
+			x := parse_expr(p)
+			out = join(out, x)
+			xs := p.src[x.span.lo - p.base:x.span.hi - p.base]
+			#partial switch _ in x.v {
+			case Ident_E, Call_E, Field_E, List_E, Index_E:
+			case: xs = fmt.tprintf("(%s)", xs)
+			}
+			append(&parts, xs)
+		} else {
+			x := parse_expr(p)
+			append(&run.elems, x)
+			append(&pending, p.src[x.span.lo - p.base:x.span.hi - p.base])
+		}
+		skip_nl(p)
+		if !accept(p, .Comma) do break
+		skip_nl(p)
+	}
+	flush(p, &out, &run, &pending, &parts, open.span)
+	close := expect(p, .RBracket, "to close the list")
+	span := diag.span_join(open.span, close.span)
+	repl := strings.join(parts[:], " ++ ", context.temp_allocator)
+	d := diag.error(p.sink, "Z0110", span, "Zlang joins lists with `++`: `%s`", repl)
+	diag.with_fix(d, fmt.tprintf("write `%s`", repl), span, repl, .Machine)
+	if out == nil do return new_expr(span, List_E{})
+	out.span = span
+	return out
+}
+
+// `[a, b] = xs` and `{ name, price } = item` (JavaScript's destructuring, Python's unpacking):
+// one assignment per name, `a = xs[0]`, `name = item.name`. A machine fix when the source is a
+// name or a field path (reading it again is free); else for review. False when the statement
+// isn't one.
+@(private)
+destructuring :: proc(p: ^Parser) -> bool {
+	open := peek(p)
+	close_kind: Tok = open.kind == .LBracket ? .RBracket : .RBrace
+	k := p.pos + 1
+	names := make([dynamic]Token, context.temp_allocator)
+	for k < len(p.toks) && p.toks[k].kind == .Ident {
+		append(&names, p.toks[k])
+		k += 1
+		if p.toks[k].kind != .Comma do break
+		k += 1
+	}
+	if len(names) == 0 || p.toks[k].kind != close_kind || p.toks[k + 1].kind != .Assign do return false
+	for k2 := p.pos; k2 <= k + 1; k2 += 1 do advance(p)
+	src := parse_expr(p)
+	src_text := p.src[src.span.lo - p.base:src.span.hi - p.base]
+	simple := true
+	#partial switch v in src.v {
+	case Ident_E, Field_E:
+	case Index_E:
+		// `items[2]`: a variable indexed by a literal reads the same each time
+		_, obj_id := v.object.v.(Ident_E)
+		_, idx_lit := v.index.v.(Int_E)
+		simple = obj_id && idx_lit
+	case: simple = false
+	}
+	indent := indent_text(p, open)
+	lines := make([dynamic]string, context.temp_allocator)
+	for n, i in names {
+		name := text(p, n)
+		value: ^Expr
+		line := ""
+		if open.kind == .LBracket {
+			line = fmt.tprintf("%s = %s[%d]", name, src_text, i)
+			value = new_expr(n.span, Index_E{object = src, index = new_expr(n.span, Int_E{value = i64(i)})})
+		} else {
+			line = fmt.tprintf("%s = %s.%s", name, src_text, name)
+			value = new_expr(n.span, Field_E{object = src, name = name, name_span = n.span})
+		}
+		append(&lines, line)
+		l := new(Let_S)
+		l^ = Let_S{name = name, name_span = n.span, value = value, span = diag.span_join(n.span, src.span)}
+		append(&p.extra_stmts, l)
+	}
+	span := diag.span_join(open.span, src.span)
+	d := diag.error(p.sink, "Z0118", span, "Zlang assigns one name at a time: %s", open.kind == .LBracket ? "`a = xs[0]`" : "`name = item.name`")
+	diag.with_fix(d, "one assignment per name", span, strings.join(lines[:], fmt.tprintf("\n%s", indent), context.temp_allocator), simple ? .Machine : .Review)
+	return true
+}
+
+// After `=>`: the arrow function's body. A `{` ending the line opens a block (JavaScript's
+// `x => { …; return y; }`), parsed as a function body and reported with the fix to
+// `fn(x) … end`; anything else is the expression.
+@(private)
+arrow_body :: proc(p: ^Parser, lam: ^Lambda_E, lo: u32, params_text: string) -> ^Expr {
+	if !(at(p, .LBrace) && (peek(p, 1).kind == .Newline || peek(p, 1).kind == .EOF)) {
+		skip_nl(p) // the body may start on the next line: `x =>⏎    long expression`
+		lam.body = parse_expr(p)
+		return nil
+	}
+	brace := advance(p)
+	d := diag.error(p.sink, "Z0112", brace.span, "an arrow function's block is written `do |x| … end` (as a call's last argument) or `fn(x) … end`")
+	_ = d
+	di := len(p.sink.diags) - 1
+	saved := p.fn_body
+	p.fn_body = true
+	sites_before := len(p.return_sites)
+	lam.body = parse_block(p, {.RBrace})
+	fd := Fn_Decl{body = lam.body}
+	early_returns(p, &fd, sites_before)
+	lam.body = fd.body
+	p.fn_body = saved
+	close := expect(p, .RBrace, "to close the arrow function's block")
+	lam.is_block = true
+	f := diag.Fix{title = "write `fn(…) … end`", applicability = .Machine}
+	append(&f.edits, diag.Edit{Span{lo, brace.span.hi}, fmt.tprintf("fn(%s)", params_text)}, diag.Edit{close.span, "end"})
+	append(&p.sink.diags[di].fixes, f)
+	e := new_expr(Span{lo, close.span.hi}, lam^)
+	p.arrow_blocks[e] = Arrow_Block{diag = di, lo = lo, brace = brace.span, close = close.span, params = params_text}
+	return e
+}
+
 // The first token after the newlines following token `k`.
 @(private)
 first_body_tok :: proc(p: ^Parser, k: int) -> int {
@@ -1549,6 +1710,8 @@ parse_block_ex :: proc(p: ^Parser, terms: Terminators, arm_mode: bool) -> ^Expr 
 				append(&b.stmts, p.go_stmt)
 				p.go_stmt = nil
 			}
+			for st in p.extra_stmts do append(&b.stmts, st)
+			clear(&p.extra_stmts)
 			continue
 		}
 		if peek(p).kind != kind_before do continue // token rewritten during recovery: re-dispatch
@@ -1651,6 +1814,12 @@ parse_stmt :: proc(p: ^Parser) -> Stmt {
 			advance(p)
 			advance(p)
 			v := parse_expr(p)
+			if r, isr := v.v.(Record_E); isr && r.spread == nil && len(r.fields) == 0 && strings.contains(p.src[v.span.hi - p.base:], fmt.tprintf("%s[", text(p, t))) {
+				// `counts = {}` then `counts[k] = …` (JavaScript's object as a dictionary): a map
+				d := diag.error(p.sink, "Z0129", v.span, "`{{}}` is an empty record; `%s` is used as a map, which starts as `[:]`", text(p, t))
+				diag.with_fix(d, "write `[:]`", v.span, "[:]", .Machine)
+				v = new_expr(v.span, Call_E{callee = new_expr(v.span, Field_E{object = new_expr(v.span, Ident_E{name = "Map"}), name = "new", name_span = v.span})})
+			}
 			l := new(Let_S)
 			l^ = Let_S{name = text(p, t), name_span = t.span, value = v, span = diag.span_join(t.span, v.span)}
 			return l
@@ -2043,7 +2212,7 @@ parse_postfix :: proc(p: ^Parser) -> ^Expr {
 			name := expect_field_name(p, "after `.`")
 			e = new_expr(diag.span_join(e.span, name.span), Field_E{object = e, name = text(p, name), name_span = name.span})
 		case .LParen:
-			advance(p)
+			open := advance(p)
 			c := Call_E{callee = e}
 			prev_arg_hi: u32
 			skip_nl(p)
@@ -2090,6 +2259,23 @@ parse_postfix :: proc(p: ^Parser) -> ^Expr {
 			}
 			if len(named.fields) > 0 {
 				append(&c.args, new_expr(diag.span_join(named_start, prev_span(p)), named))
+			}
+			if len(c.args) > 0 && len(named.fields) == 0 && at(p, .RParen) {
+				// `xs.forEach(x => { … })`: the last argument's block is the call's `do` block
+				last := c.args[len(c.args) - 1]
+				if ab, isab := p.arrow_blocks[last]; isab && ab.diag < len(p.sink.diags) {
+					rp := peek(p)
+					// from the end of the argument before it (or the `(`), through the `{`
+					start := len(c.args) > 1 ? c.args[len(c.args) - 2].span.hi : open.span.lo
+					head := len(c.args) > 1 ? ")" : ""
+					f := diag.Fix{title = "write the block as `do |…| … end`", applicability = .Machine}
+					params := strings.trim_space(ab.params)
+					header := params == "" ? " do" : fmt.tprintf(" do |%s|", params)
+					append(&f.edits, diag.Edit{Span{start, ab.brace.hi}, fmt.tprintf("%s%s", head, header)}, diag.Edit{Span{ab.close.lo, rp.span.hi}, "end"})
+					d := &p.sink.diags[ab.diag]
+					clear(&d.fixes)
+					append(&d.fixes, f)
+				}
 			}
 			close := expect(p, .RParen, "to close the argument list")
 			e = new_expr(diag.span_join(e.span, close.span), c)
@@ -2329,8 +2515,7 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 			advance(p)
 			lam := Lambda_E{}
 			append(&lam.params, Param{name = w, span = t.span})
-			skip_nl(p) // the body may start on the next line: `x =>⏎    long expression`
-			lam.body = parse_expr(p)
+			if blk := arrow_body(p, &lam, t.span.lo, w); blk != nil do return blk
 			return new_expr(diag.span_join(t.span, lam.body.span), lam)
 		}
 		if w == "async" && (is_lambda_parens_at(p, p.pos + 1) || peek(p, 1).kind == .FatArrow) {
@@ -2535,10 +2720,9 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 			advance(p)
 			lam := Lambda_E{}
 			lam.params = parse_params(p, .RParen)
-			expect(p, .RParen, "")
+			rp := expect(p, .RParen, "")
 			expect(p, .FatArrow, "")
-			skip_nl(p)
-			lam.body = parse_expr(p)
+			if blk := arrow_body(p, &lam, t.span.lo, p.src[t.span.hi - p.base:rp.span.lo - p.base]); blk != nil do return blk
 			return new_expr(diag.span_join(t.span, lam.body.span), lam)
 		}
 		advance(p)
@@ -2597,7 +2781,9 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 			e := advance(p)
 			return map_literal(p, diag.span_join(t.span, e.span), nil, nil)
 		}
+		if at(p, .Ellipsis) do return list_spread(p, t)
 		for !at(p, .RBracket) && !at(p, .EOF) {
+			if at(p, .Ellipsis) do return list_spread(p, t)
 			append(&l.elems, parse_expr(p))
 			skip_nl(p)
 			if len(l.elems) == 1 && at(p, .Colon) do return map_entries(p, t.span, l.elems[0], .RBracket)
