@@ -292,6 +292,8 @@ total = Async.scope do                  -- the supervisor
     a.join() + b.join()                 -- join never fails: the scope re-raises
 end                                     -- total : Int, and the caller sees Fail<HttpError>
 results = Async.all([=> load(1), => load(2)])        -- first failure cancels the rest
+page = Async.all({ users: => Users.list(), projects: => Projects.list() })
+                                                     -- a record of results: page.users, page.projects
 page = Async.retry(attempts: 3) do fetch(url) end    -- keeps fetch's exact error types
 fastest = Async.race([=> primary(), => backup()])    -- first to finish wins
 maybe = Async.timeout(500, => slowCall())            -- Some(result) or None

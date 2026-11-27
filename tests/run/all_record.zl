@@ -1,0 +1,28 @@
+-- Async.all over a record of thunks gives a record of their results (spec §5.6), concurrently,
+-- with fail-fast supervision.
+
+type LoadError
+    Timeout(String)
+end
+
+fn users()
+    Async.sleep(20)
+    ["ada", "alan"]
+end
+
+fn projects(fail_it)
+    Async.sleep(10)
+    if fail_it then fail(Timeout("projects")) end
+    [1, 2, 3]
+end
+
+fn dashboard(fail_it)
+    page = Async.all({ users: => users(), projects: => projects(fail_it), title: => "Home" })
+    "{page.title}: {page.users.len()} users, {page.projects.len()} projects"
+end
+
+fn main()
+    print(handle dashboard(false) with fn Fail.raise(Timeout(w)) "timed out: {w}" end end)
+    print(handle dashboard(true) with fn Fail.raise(Timeout(w)) "timed out: {w}" end end)
+    print(Async.now())
+end

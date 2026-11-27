@@ -532,6 +532,11 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> Type_Id {
 				// otherwise a static library function on the effect, e.g. `Async.scope`
 			}
 			key := fmt.tprintf("%s.%s", id.name, cv.name)
+			if key == "Async.all" && len(v.args) == 1 {
+				if rec, isrec := v.args[0].v.(syntax.Record_E); isrec && rec.spread == nil && len(rec.fields) > 0 {
+					return infer_all_record(c, e, rec)
+				}
+			}
 			if g, ok2 := c.globals[key]; ok2 && g.kind == .Fn {
 				// static call `Type.fn(args)`
 				t := instantiate_global(c, key, g.ty, e.span)
@@ -830,6 +835,37 @@ instantiate_record_type :: proc(c: ^Checker, ti: Type_Info) -> Type_Id {
 	m := make(map[Type_Id]Type_Id, 4, context.temp_allocator)
 	for p in ti.params do m[p] = new_var(&c.s, c.level)
 	return inst_rec(&c.s, ti.record, c.level, &m)
+}
+
+// `Async.all({ users: => Users.list(), projects: => Projects.list() })` gives
+// `{ users: List<User>, projects: List<Project> }`: the record form maps the row of thunks
+// to the row of their results (spec §5.6). It is elaborated into a supervised scope that
+// starts one fiber per field and joins them into a record of the same shape.
+@(private)
+infer_all_record :: proc(c: ^Checker, e: ^syntax.Expr, rec: syntax.Record_E) -> Type_Id {
+	sp := e.span
+	ident :: proc(sp: Span, name: string) -> ^syntax.Expr {return syntax.new_expr(sp, syntax.Ident_E{name = name})}
+	field :: proc(sp: Span, obj: ^syntax.Expr, name: string) -> ^syntax.Expr {
+		return syntax.new_expr(sp, syntax.Field_E{object = obj, name = name, name_span = sp})
+	}
+	blk := syntax.Block_E{}
+	out := syntax.Record_E{}
+	for f, i in rec.fields {
+		tmp := fmt.aprintf("$all%d", i)
+		spawn := syntax.Call_E{callee = field(sp, ident(sp, "Async"), "spawn")}
+		append(&spawn.args, f.value)
+		l := new(syntax.Let_S)
+		l^ = syntax.Let_S{name = tmp, name_span = f.span, value = syntax.new_expr(f.value.span, spawn), span = f.span}
+		append(&blk.stmts, l)
+		join := syntax.Call_E{callee = field(sp, ident(sp, tmp), "join")}
+		append(&out.fields, syntax.Field_Init{name = f.name, span = f.span, value = syntax.new_expr(f.span, join)})
+	}
+	append(&blk.stmts, syntax.new_expr(sp, out))
+	lam := syntax.Lambda_E{body = syntax.new_expr(sp, blk), is_block = true}
+	call := syntax.Call_E{callee = field(sp, ident(sp, "Async"), "scope")}
+	append(&call.args, syntax.new_expr(sp, lam))
+	e.v = call
+	return infer_call(c, e, &e.v.(syntax.Call_E))
 }
 
 // ---------------------------------------------------------------- handler values (§4.4)
