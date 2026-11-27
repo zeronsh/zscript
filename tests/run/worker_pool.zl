@@ -1,0 +1,54 @@
+-- run-args: --allow +Process
+-- A worker pool (written as a real program would be): jobs over a bounded channel to two
+-- workers, each job a child process with a time limit; `each` blocks may end in any value
+-- (here `Async.spawn`, a `Fiber`).
+--- Runs shell jobs on a pool of workers, each with a time limit, and reports the results.
+type Job = { id: Int, cmd: String }
+
+type Outcome
+    Finished(Int, Int, String)
+    TimedOut(Int)
+end
+
+fn runJob(job: Job) -> Outcome ! {Process, Async, Fail<ProcessError | IoError>}
+    c = Process.spawn("sh", ["-c", job.cmd])
+    match c.waitFor(300.ms()) with
+        Some(status) then Finished(job.id, status, c.readLine().unwrapOr(""))
+        None then
+            c.kill()
+            TimedOut(job.id)
+    end
+end
+
+fn idOf(o: Outcome) -> Int
+    match o with
+        Finished(id, _, _) then id
+        TimedOut(id) then id
+    end
+end
+
+fn main()
+    jobs = [{ id: 1, cmd: "echo one" }, { id: 2, cmd: "sleep 5" }, { id: 3, cmd: "echo three; exit 3" }, { id: 4, cmd: "echo four" }]
+    queue = Channel.bounded(2)
+    results = Channel.new()
+    Async.scope do
+        Async.spawn do
+            jobs.each do |j| queue.send(j) end
+            queue.close()
+        end
+        [1, 2].each do |_w|
+            Async.spawn do
+                queue.each do |job| results.send(runJob(job)) end
+            end
+        end
+    end
+    results.close()
+    outcomes = []
+    results.each do |o| outcomes = outcomes.push(o) end
+    outcomes.sortBy(idOf).each do |o|
+        match o with
+            Finished(id, status, out) then print("job {id}: exit {status}, {out}")
+            TimedOut(id) then print("job {id}: timed out")
+        end
+    end
+end

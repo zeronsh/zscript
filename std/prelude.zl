@@ -1117,29 +1117,35 @@ fn escape(body)
 end
 
 --- Runs `body` until it calls `break()`.
-fn loop(body: () -> Unit ! {Break, Continue})
+fn loop(body: () -> r ! {Break, Continue})
     handle loopGo(body) with
         fn Break.break() () end
     end
 end
 
-fn loopGo(body: () -> Unit ! {Break, Continue}) -> Unit ! {Break}
-    handle body() with
+fn loopGo(body: () -> r ! {Break, Continue}) -> Unit ! {Break}
+    handle
+        _value = body() -- the body's value is not the loop's
+        ()
+    with
         fn Continue.continue() () end
     end
     loopGo(body)
 end
 
 --- Runs `body` while `cond()` is true: `while(=> i < n) do ... end`.
-fn while(cond: () -> Bool, body: () -> Unit ! {Break, Continue})
+fn while(cond: () -> Bool, body: () -> r ! {Break, Continue})
     handle whileGo(cond, body) with
         fn Break.break() () end
     end
 end
 
-fn whileGo(cond: () -> Bool, body: () -> Unit ! {Break, Continue}) -> Unit ! {Break}
+fn whileGo(cond: () -> Bool, body: () -> r ! {Break, Continue}) -> Unit ! {Break}
     if cond() then
-        handle body() with
+        handle
+            _value = body() -- the body's value is not the loop's
+            ()
+        with
             fn Continue.continue() () end
         end
         whileGo(cond, body)
@@ -1147,7 +1153,7 @@ fn whileGo(cond: () -> Bool, body: () -> Unit ! {Break, Continue}) -> Unit ! {Br
 end
 
 --- Numeric loop: `for(0..n) do |i| ... end`.
-fn for(range, body: (Int) -> Unit ! {Break, Continue})
+fn for(range, body: (Int) -> r ! {Break, Continue})
     match range with
         Range(lo, hi) then
             handle forFrom(lo, hi, body) with
@@ -1156,9 +1162,12 @@ fn for(range, body: (Int) -> Unit ! {Break, Continue})
     end
 end
 
-fn forFrom(i, hi, body: (Int) -> Unit ! {Break, Continue}) -> Unit ! {Break}
+fn forFrom(i, hi, body: (Int) -> r ! {Break, Continue}) -> Unit ! {Break}
     if i < hi then
-        handle body(i) with
+        handle
+            _value = body(i) -- the body's value is not the loop's
+            ()
+        with
             fn Continue.continue() () end
         end
         forFrom(i + 1, hi, body)
@@ -1193,15 +1202,18 @@ fn List.slice(xs, lo, hi)
 end
 
 --- Calls `body` on each element; supports `break()` and `continue()`.
-fn List.each(xs, body: (a) -> Unit ! {Break, Continue})
+fn List.each(xs, body: (a) -> r ! {Break, Continue})
     handle eachFrom(xs, 0, body) with
         fn Break.break() () end
     end
 end
 
-fn eachFrom(xs, i, body: (a) -> Unit ! {Break, Continue}) -> Unit ! {Break}
+fn eachFrom(xs, i, body: (a) -> r ! {Break, Continue}) -> Unit ! {Break}
     if i < list_len(xs) then
-        handle body(list_get(xs, i)) with
+        handle
+            _value = body(list_get(xs, i)) -- the body's value is not the loop's
+            ()
+        with
             fn Continue.continue() () end
         end
         eachFrom(xs, i + 1, body)
@@ -1500,7 +1512,7 @@ fn Channel.close(ch) -> Unit ! {Async}
 end
 
 --- Runs `body` for each item until the channel is closed and drained; `break()` stops early.
-fn Channel.each(ch, body: (a) -> Unit ! {Break, Continue})
+fn Channel.each(ch, body: (a) -> r ! {Break, Continue})
     loop do
         match ch.next() with
             Some(item) then body(item)
@@ -2641,7 +2653,7 @@ fn writeText(w, text: String) -> Unit ! {Async, Fail<IoError>}
 end
 
 --- Runs `body` for each line of any `Reader` until the end; `break()` stops early.
-fn eachLine(r, body: (String) -> Unit ! {Break, Continue}) -> Unit ! {Async, Fail<IoError>}
+fn eachLine(r, body: (String) -> r ! {Break, Continue}) -> Unit ! {Async, Fail<IoError>}
     loop do
         match r.readLine() with
             Some(line) then body(line)

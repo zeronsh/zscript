@@ -1,0 +1,4 @@
+job 1: exit 0, one
+job 2: timed out
+job 3: exit 3, three
+job 4: exit 0, four

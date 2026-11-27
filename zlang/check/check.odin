@@ -243,7 +243,7 @@ add_mismatch_help :: proc(c: ^Checker, d: ^diag.Diagnostic, got, want: Type_Id) 
 		}
 	}
 	if w.kind == .Con && w.name == "Unit" && g.kind != .Var {
-		diag.with_help(d, "an `if` without `else` must produce `()`; add an `else` branch to return a value")
+		diag.with_help(d, "this place expects `()`: end the block with `()` to discard the value, or, if it is an `if` without `else`, add the `else` branch")
 	}
 	if g.kind == .Fun && w.kind != .Fun && w.kind != .Var {
 		diag.with_help(d, "did you forget to call the function? add `()`")
