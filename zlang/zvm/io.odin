@@ -1,5 +1,6 @@
 package zvm
 
+import "base:runtime"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -60,6 +61,31 @@ native_io :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 			items := gc_vals(len(names))
 			for n, i in names do items[i] = vstr(n)
 			return ctor_val(vm, "Ok", new_list(items)), true
+		}
+	case "UiCells":
+		switch op {
+		case "newKey":
+			vm.ui_next_key += 1
+			return vint(vm.ui_next_key), true
+		case "begin":
+			vm.ui_key = args[0].i
+			vm.ui_cursor = 0
+			return UNIT, true
+		case "cell":
+			list := vm.ui_cells[vm.ui_key]
+			if vm.ui_cursor < len(list) {
+				v := list[vm.ui_cursor]
+				vm.ui_cursor += 1
+				return v, true
+			}
+			r := gc_new(Ref_O, .Ref)
+			r.v = args[0]
+			v := vptr(.Ref, r)
+			if list == nil do list = make([dynamic]Val, runtime.heap_allocator())
+			append(&list, v)
+			vm.ui_cells[vm.ui_key] = list
+			vm.ui_cursor += 1
+			return v, true
 		}
 	case "Env":
 		switch op {

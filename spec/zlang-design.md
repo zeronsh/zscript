@@ -156,7 +156,7 @@ Every feature has a defined cost when it is unused, when it is statically resolv
 
 **Not keywords:** `import`, `export`, `for`, `while`, `loop`, `break`, `continue`, `escape`, `panic`, `test`. All of these are library functions or effect operations.
 
-**Identifiers:** a leading capital marks the *type namespace* (types, effects, constructors, handlers, abilities). A leading lowercase letter marks the *value namespace* (functions, locals, modules, fields). The parser relies on this: in a pattern, `Some(x)` is a constructor pattern and `x` is a binder, with no symbol table involved.
+**Identifiers:** a leading capital marks the *type namespace* (types, effects, constructors, handlers, abilities). A leading lowercase letter marks the *value namespace* (functions, locals, modules, fields). The parser relies on this: in a pattern, `Some(x)` is a constructor pattern and `x` is a binder, with no symbol table involved. There is one exception: top-level functions may be capitalized, following the UI convention for components (`fn AgentPanel()`, §7). Functions never appear in patterns, so this introduces no ambiguity.
 
 **Comments:** `--` to end of line. `---` is a doc comment that attaches to the next declaration.
 
@@ -1410,40 +1410,86 @@ Each milestone ends with a measurable exit criterion. Benchmarking starts at M2,
 
 # §19 A complete application
 
+This listing is `examples/agent_panel.zl`. The bootstrap toolchain runs it on both engines, and its test passes (`zl test examples/agent_panel.zl`). It uses the headless `zeron/ui` library shipped with `zl`.
+
 ```
+-- Spec §19, running: an agent panel with a live and a test implementation of `Agent`.
+-- The button's `send` callback is stored by the UI and runs later, after `AgentPanel` has
+-- returned; it still reaches `Agent`, because the callback captured the capability where it
+-- was created (spec §4.2). No special UI-library support is needed.
 ui = import("zeron/ui")
+
+type Response
+    text: String
+    tokens: Int
+end
+
+type Message
+    content: String
+end
 
 effect Agent
     run(prompt: String) -> Response
     history() -> List<Message>
 end
 
+effect Workspace
+    context() -> String
+end
+
+effect Model
+    generate(prompt: String, context: String) -> Response
+end
+
+effect Session
+    messages() -> List<Message>
+end
+
 handler LiveAgent: Agent
     fn run(prompt)
         context = Workspace.context()
-        Async.retry(attempts: 3) do
-            Model.generate(prompt, context)
-        end
+        Model.generate(prompt, context)
     end
 
     fn history()
         Session.messages()
     end
 end
--- LiveAgent : Handler<Agent, needs { Workspace, Model, Session, Suspend }>
 
 handler TestAgent: Agent
-    fn run(prompt) { text: "Test response", tokens: 0 } end
-    fn history() [] end
+    fn run(_prompt)
+        { text: "Test response", tokens: 0 }
+    end
+
+    fn history()
+        []
+    end
 end
--- TestAgent : Handler<Agent, needs {}>
+
+handler ClaudeModel: Model
+    fn generate(prompt, context)
+        { text: "(model) {prompt} [{context}]", tokens: prompt.len() }
+    end
+end
+
+handler LocalWorkspace: Workspace
+    fn context()
+        "zscript"
+    end
+end
+
+handler NativeSession: Session
+    fn messages()
+        [{ content: "earlier: hello" }]
+    end
+end
 
 fn AgentPanel()
     prompt = ui.signal("")
     response = ui.signal(None)
     history = ui.query("history", Agent.history)
 
-    fn send()                         -- a first-class closure (ui.button stores it); captures the Agent service
+    fn send()
         result = Agent.run(prompt.get())
         response.set(Some(result))
         prompt.set("")
@@ -1472,15 +1518,19 @@ fn AgentPanel()
         ui.button("Send", send)
     end
 end
--- AgentPanel : () -> Unit ! { Agent, Ui }
 
 fn main()
-    handle AgentPanel() with        -- wired by dependency; order doesn't matter
-        LiveAgent
-        ClaudeModel
-        LocalWorkspace
-        NativeSession
-    end                              -- Suspend is root control and comes from the host's scheduler
+    app = ui.mount do
+        handle AgentPanel() with
+            LiveAgent
+            ClaudeModel
+            LocalWorkspace
+            NativeSession
+        end
+    end
+    app.input("Hello")
+    app.press("Send")
+    print(app.text())
 end
 
 test("agent interface") do
@@ -1495,10 +1545,10 @@ end
 
 What the compiler knows and uses:
 
-- **`send`.** It is stored by `ui.button`, so it is first-class. It captures the `Agent` capability, which is a service and may escape. Its suspension goes through root control, which is also allowed. Had it raised an unhandled `Fail`, compilation would stop with an error that points to the callback.
-- **Under `TestAgent`.** The test build specializes `Agent.run` into a constant record. The test runs on the deterministic simulation scheduler, so it is reproducible from a seed.
-- **Editing the layout of `AgentPanel`.** This is a body-only change. Hot swap preserves `prompt`, `response` and `history` through their site IDs and re-renders only the column.
-- **Editing `LiveAgent.run` while a generation is in flight.** The suspended fiber drains on the old code. The next `send` runs the new code.
+- **`send`.** `ui.button` stores it, so it is first-class (§2.4). It runs later, after `AgentPanel` has returned, and still reaches `Agent`, because it captured the `Agent` capability where it was created (§4.2). `Agent` is a service handler, so capturing it is allowed (§4.4). If `send` had raised an unhandled `Fail`, compilation would stop with Z0421, pointing at the callback. The UI library needs no special support for deferred callbacks.
+- **Dependency wiring.** `LiveAgent` needs `{Workspace, Model, Session}`, and the `handle` in `main` wires them from the handlers listed beside it (§4.6).
+- **Under `TestAgent`**, `AgentPanel` needs nothing else. The test mounts it, types, presses Send, and finds the test response.
+- **Hot reload.** Editing the layout of `AgentPanel` is a single body change. `zl dev` publishes it immediately, and the `signal` cells keep `prompt` and `response` across re-renders.
 
 ---
 

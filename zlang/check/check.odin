@@ -133,7 +133,7 @@ Checker :: struct {
 	needs_first:  map[string]map[string]Needs, // fn/handler key → capabilities its stored callbacks capture
 }
 
-ROOT_EFFECTS := []string{"Console", "Async", "Fs", "Env"}
+ROOT_EFFECTS := []string{"Console", "Async", "Fs", "Env", "UiCells"}
 
 // ---------------------------------------------------------------- errors
 

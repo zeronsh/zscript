@@ -1,0 +1,10 @@
+column
+  row
+    icon: terminal
+    heading: Agent
+    spacer: 
+  scroll
+    markdown: earlier: hello
+    markdown: (model) Hello [zscript]
+  input: "" (Ask anything)
+  [Send]

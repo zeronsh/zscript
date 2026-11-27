@@ -39,6 +39,9 @@ rm -f "$readme"
 for eng in vm t0; do
   if $ZL test examples/idioms.zl --engine $eng >/dev/null 2>&1; then pass=$((pass+1)); echo "PASS examples/idioms.zl (tests) [$eng]"; else fail=$((fail+1)); echo "FAIL examples/idioms.zl (tests) [$eng]"; fi
 done
+for eng in vm t0; do
+  if [[ "$($ZL run examples/agent_panel.zl --engine $eng)" == "$(cat examples/agent_panel.out)" ]] && $ZL test examples/agent_panel.zl --engine $eng >/dev/null; then pass=$((pass+1)); echo "PASS spec §19 AgentPanel [$eng]"; else fail=$((fail+1)); echo "FAIL spec §19 AgentPanel [$eng]"; fi
+done
 for f in examples/*.zl; do
   if [[ "$($ZL run "$f" 2>&1)" == "$($ZL run "$f" --engine t0 2>&1)" ]]; then pass=$((pass+1)); echo "PASS $f (vm == t0)"; else fail=$((fail+1)); echo "FAIL $f (vm != t0)"; fi
 done
@@ -62,7 +65,7 @@ mcp_out=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":
 if grep -q '"zl_check"' <<<"$mcp_out" && grep -q '42' <<<"$mcp_out"; then pass=$((pass+1)); echo "PASS zl mcp session"; else fail=$((fail+1)); echo "FAIL zl mcp session"; echo "$mcp_out" | head -5; fi
 
 # the repo's own Zlang is canonical, and formatting is idempotent
-for f in std/prelude.zl examples/*.zl tests/run/*.zl tests/run/*/*.zl; do
+for f in std/prelude.zl std/zeron/*.zl examples/*.zl tests/run/*.zl tests/run/*/*.zl; do
   if $ZL fmt "$f" --check >/dev/null; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $f (not canonical: zl fmt $f)"; fi
 done
 echo "$pass passed, $fail failed"

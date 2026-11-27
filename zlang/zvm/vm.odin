@@ -178,6 +178,10 @@ VM :: struct {
 	scratch:   [dynamic]Val,
 	safepoints: int,
 	sched:     Sched,
+	ui_cells:    map[i64][dynamic]Val, // UiCells: per-mount state cells, found by order
+	ui_key:      i64,
+	ui_cursor:   int,
+	ui_next_key: i64,
 	saved_scheds: [dynamic]Sched, // host-driven schedulers suspended during synchronous calls
 }
 
@@ -251,6 +255,7 @@ gc_initial_threshold :: proc() -> int {
 
 // Extra GC roots: every fiber the scheduler knows about.
 mark_extra_roots :: proc(vm: ^VM) {
+	for _, list in vm.ui_cells do for v in list do mark_val(v)
 	for &saved in vm.saved_scheds do mark_sched(&saved)
 	mark_sched(&vm.sched)
 }
@@ -281,7 +286,7 @@ vm_init :: proc(vm: ^VM, p: ^Program) {
 	async := gc_new(Inst, .Inst)
 	async^ = Inst{effect = "Async", native = true}
 	vm.root_caps = push_cap(push_cap(nil, "Console", console), "Async", async)
-	for name in ([]string{"Fs", "Env"}) {
+	for name in ([]string{"Fs", "Env", "UiCells"}) {
 		inst := gc_new(Inst, .Inst)
 		inst^ = Inst{effect = name, native = true}
 		vm.root_caps = push_cap(vm.root_caps, name, inst)
@@ -1217,7 +1222,7 @@ trace_effect :: proc(vm: ^VM, effect, op: string, args: []Val) {
 
 native_op :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 	trace_effect(vm, effect, op, args)
-	if effect == "Fs" || effect == "Env" do return native_io(vm, effect, op, args)
+	if effect == "Fs" || effect == "Env" || effect == "UiCells" do return native_io(vm, effect, op, args)
 	if effect == "Console" && op == "print" {
 		if vm.stream_out {
 			os.write_string(os.stdout, as_str(args[0]))

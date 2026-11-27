@@ -1,0 +1,128 @@
+-- Spec §19, running: an agent panel with a live and a test implementation of `Agent`.
+-- The button's `send` callback is stored by the UI and runs later, after `AgentPanel` has
+-- returned; it still reaches `Agent`, because the callback captured the capability where it
+-- was created (spec §4.2). No special UI-library support is needed.
+ui = import("zeron/ui")
+
+type Response
+    text: String
+    tokens: Int
+end
+
+type Message
+    content: String
+end
+
+effect Agent
+    run(prompt: String) -> Response
+    history() -> List<Message>
+end
+
+effect Workspace
+    context() -> String
+end
+
+effect Model
+    generate(prompt: String, context: String) -> Response
+end
+
+effect Session
+    messages() -> List<Message>
+end
+
+handler LiveAgent: Agent
+    fn run(prompt)
+        context = Workspace.context()
+        Model.generate(prompt, context)
+    end
+
+    fn history()
+        Session.messages()
+    end
+end
+
+handler TestAgent: Agent
+    fn run(_prompt)
+        { text: "Test response", tokens: 0 }
+    end
+
+    fn history()
+        []
+    end
+end
+
+handler ClaudeModel: Model
+    fn generate(prompt, context)
+        { text: "(model) {prompt} [{context}]", tokens: prompt.len() }
+    end
+end
+
+handler LocalWorkspace: Workspace
+    fn context()
+        "zscript"
+    end
+end
+
+handler NativeSession: Session
+    fn messages()
+        [{ content: "earlier: hello" }]
+    end
+end
+
+fn AgentPanel()
+    prompt = ui.signal("")
+    response = ui.signal(None)
+    history = ui.query("history", Agent.history)
+
+    fn send()
+        result = Agent.run(prompt.get())
+        response.set(Some(result))
+        prompt.set("")
+        history.invalidate()
+    end
+
+    ui.column(fill: true, gap: 12) do
+        ui.row do
+            ui.icon("terminal")
+            ui.heading("Agent")
+            ui.spacer()
+        end
+
+        ui.scroll(fill: true) do
+            ui.each(history.data([])) do |message|
+                ui.markdown(message.content)
+            end
+
+            match response.get() with
+                Some(result) then ui.markdown(result.text)
+                None then ()
+            end
+        end
+
+        ui.input(value: prompt, placeholder: "Ask anything")
+        ui.button("Send", send)
+    end
+end
+
+fn main()
+    app = ui.mount do
+        handle AgentPanel() with
+            LiveAgent
+            ClaudeModel
+            LocalWorkspace
+            NativeSession
+        end
+    end
+    app.input("Hello")
+    app.press("Send")
+    print(app.text())
+end
+
+test("agent interface") do
+    app = ui.mount do
+        handle AgentPanel() with TestAgent end
+    end
+    app.input("Hello")
+    app.press("Send")
+    assert(app.contains("Test response"))
+end

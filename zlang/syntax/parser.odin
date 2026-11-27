@@ -208,7 +208,11 @@ parse_fn :: proc(p: ^Parser, local: bool) -> ^Fn_Decl {
 		f.owner = text(p, advance(p))
 		advance(p)
 	}
-	name := expect(p, .Ident, "for the function name")
+	// component functions may be capitalized (`fn AgentPanel()`, spec §7): capitalization
+	// only disambiguates patterns, where functions never appear
+	name: Token
+	if at(p, .Upper) && peek(p, 1).kind == .LParen do name = advance(p)
+	else do name = expect(p, .Ident, "for the function name")
 	f.name = text(p, name)
 	f.name_span = name.span
 	expect(p, .LParen, "after the function name")

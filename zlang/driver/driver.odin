@@ -13,6 +13,20 @@ import "core:strings"
 
 PRELUDE :: #load("../../std/prelude.zl", string)
 
+// A standard module, unless a file at `target` shadows it.
+std_module :: proc(rel, target: string) -> (string, bool) {
+	if os.exists(target) do return "", false
+	for sm in STD_MODULES {
+		if sm[0] == rel || fmt.tprintf("%s.zl", sm[0]) == rel do return sm[1], true
+	}
+	return "", false
+}
+
+// Standard modules shipped inside the binary: `import("zeron/ui")` needs no file.
+STD_MODULES := [?][2]string {
+	{"zeron/ui", #load("../../std/zeron/ui.zl", string)},
+}
+
 Session :: struct {
 	program: ^zvm.Program,
 	user_module: ^syntax.Module,
@@ -79,6 +93,7 @@ load_imports :: proc(s: ^Session, m: ^syntax.Module, path: string, loading: ^map
 		target := file
 		if !filepath.is_abs(file) do target, _ = filepath.join({dir, file})
 		abs, _ := filepath.abs(target)
+		if _, is_std := std_module(rel, target); is_std do abs = fmt.aprintf("<std>/%s", rel) // one key per std module
 		prefix, done := loaded[abs]
 		if !done {
 			if loading[abs] {
@@ -88,6 +103,11 @@ load_imports :: proc(s: ^Session, m: ^syntax.Module, path: string, loading: ^map
 				continue
 			}
 			data, err := os.read_entire_file(target, context.allocator)
+			if std_src, is_std := std_module(rel, target); is_std {
+				data = transmute([]u8)std_src
+				target = fmt.aprintf("<std>/%s.zl", strings.trim_suffix(rel, ".zl"))
+				err = nil
+			}
 			if err != nil {
 				s.sink.current = m.file
 				diag.error(&s.sink, "Z0234", l.value.span, "cannot read module `%s` (looked for %s)", rel, target)

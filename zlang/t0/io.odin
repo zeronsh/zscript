@@ -8,6 +8,11 @@ import "core:strings"
 
 program_args: []string
 
+ui_cells: map[i64][dynamic]Value
+ui_key: i64
+ui_cursor: int
+ui_next_key: i64
+
 @(private)
 ctor :: proc(name: string, args: ..Value) -> Value {
 	c := new(Ctor_V)
@@ -58,6 +63,29 @@ native_io :: proc(effect, op: string, args: []Value) -> (Value, bool) {
 			l.items = make([]Value, len(names))
 			for n, i in names do l.items[i] = n
 			return ctor("Ok", l), true
+		}
+	case "UiCells":
+		switch op {
+		case "newKey":
+			ui_next_key += 1
+			return ui_next_key, true
+		case "begin":
+			ui_key = args[0].(i64)
+			ui_cursor = 0
+			return Unit_V{}, true
+		case "cell":
+			list := ui_cells[ui_key]
+			if ui_cursor < len(list) {
+				v := list[ui_cursor]
+				ui_cursor += 1
+				return v, true
+			}
+			r := new(Ref_V)
+			r.value = args[0]
+			append(&list, r)
+			ui_cells[ui_key] = list
+			ui_cursor += 1
+			return r, true
 		}
 	case "Env":
 		switch op {
