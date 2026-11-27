@@ -28,26 +28,16 @@ The spec (`spec/zlang-design.md`) describes the design. This file describes the 
 | Tuples, named arguments, `type X = T`, `distinct`, `import`/`export` | Implemented. Tuples are records `{_0, _1}`; named arguments are a trailing record; modules prefix functions and values; types, constructors, effects and handlers are global. | Per-module type namespaces when real packages need them. |
 | Rose-style row mapping (§5.6), abilities (§3.8) | Not yet | Planned. |
 | T0 reclaims memory | Popped frames are recycled; environments and values are never freed (one process arena) | T0 is the oracle, not a production tier. Perceus belongs to the real tiers. In practice about 0.5 KB per function call. |
-| ZVM memory | Objects come from one never-freed arena. Programs that allocate in loops grow without bound (for example about 1.7 KB per iteration of a `for` loop, because each iteration installs a `Continue` handler). | Perceus-style RC needs the Core IR with ownership analysis (§10). Until then, the next step is a precise collector at instruction safepoints, which is a documented bootstrap deviation from §10.1. |
+| ZVM memory (§10) | Precise mark-sweep collection at instruction safepoints: objects carry headers, roots are the live register window, frames, capability chains, continuations and cached values, and stale registers are cleared at every collection. Verified with `ZVM_GC_STRESS=1` (collect at every safepoint) under AddressSanitizer across the suite. **Deviation:** the spec calls for Perceus RC with reuse and no tracing collector. | Perceus needs ownership analysis on a Core IR; the collector is the interim. |
 | ZBC as a serialized, verified artifact (§8.7); T1 generated interpreter; T2/T3 | The bytecode exists only in memory | Spec §18 M3 and M6–M7. |
 | Concurrency, fibers, hot reload, embedding ABI | Not started | Spec §18 milestones M4, M5 and M8. |
 
-## Measurements (this machine, 2026-11-27; `/usr/bin/time`, best of one run)
+## Measurements (this machine, 2026-11-27; `/usr/bin/time`, single runs)
 
 | Program | ZVM | T0 | CPython 3 |
 |---|---|---|---|
-| `fib(30)` (1.6M calls) | 0.11 s, 3.5 MB | 0.72 s, 718 MB | 0.10 s, 10 MB |
-| 3M-iteration tail-recursive count plus a 200k `for` loop | 0.23 s, 350 MB | 2.07 s, 1.6 GB | — |
+| `fib(30)` (1.6M calls) | 0.10 s, 3.5 MB | 0.72 s, 718 MB | 0.10 s, 10 MB |
+| 3M-iteration tail-recursive count plus a 200k `for` loop | 0.34 s, 20 MB | 2.07 s, 1.6 GB | — |
+| The same with a 2M `for` loop | 2.16 s, 20 MB (flat) | — | — |
 
-These are bootstrap numbers for the portable switch-dispatch interpreter, not the targets in §14.
-
-## Not yet (by spec section)
-
-§3.2 fixed-width numerics and SIMD types · §3.7 distinct types · §3.8 user abilities · §5.3–5.6 as above · §6 fibers, scopes and parallelism · §7.2 incremental compilation · §8 ZBC and every tier above T0 · §10 Perceus · §11 hot reload · §12 modules and the embedding ABI · §13 `zl fmt`, idiom lints, `sig --diff`, `--allow`, `--trace`, `lsp`, `mcp`.
-
-## Verifying
-
-```
-ODIN=/path/to/odin ./build.sh      # builds bin/zl
-tests/run.sh                       # regression suite: golden outputs and expected diagnostic codes
-```
+These are bootstrap numbers for the portable switch-dispatch interpreter, not the targets in §14. The `for` loop costs about 1 µs per iteration because each iteration installs a `Continue` handler. That is exactly what the guaranteed loop specialization of §8.5 removes, and it isn't implemented yet.

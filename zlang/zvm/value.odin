@@ -50,6 +50,7 @@ Str_O :: struct {
 }
 List_O :: struct {
 	items: []Val,
+	block: rawptr, // the backing Vals block (`items` may be a suffix of it)
 }
 Shape :: struct {
 	names: []string, // sorted
@@ -92,9 +93,10 @@ Clo_O :: struct {
 	arity:    int,
 }
 
+// Strings own their bytes (copied into a collected block).
 vstr :: proc(s: string) -> Val {
-	o := new(Str_O)
-	o.s = s
+	o := gc_new(Str_O, .Str)
+	o.s = gc_string(s)
 	return vptr(.Str, o)
 }
 
@@ -113,7 +115,7 @@ rec_get :: proc(r: ^Rec_O, name: string) -> (Val, bool) {
 // ---------------------------------------------------------------- show (identical to T0's)
 
 show :: proc(v: Val) -> string {
-	b := strings.builder_make()
+	b := strings.builder_make(context.temp_allocator)
 	write_val(&b, v, true)
 	return strings.to_string(b)
 }

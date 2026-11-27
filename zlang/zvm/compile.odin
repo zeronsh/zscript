@@ -52,6 +52,8 @@ BUILTINS := []string {
 }
 
 compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_prefix: map[int]string) -> ^Program {
+	heap.perm_mode = true // constants live forever
+	defer heap.perm_mode = false
 	p := new(Program)
 	for b, i in BUILTINS {
 		append(&p.builtins, b)
@@ -121,6 +123,8 @@ compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_pre
 
 // Compiles an expression (a test body) as a zero-argument function.
 compile_entry :: proc(p: ^Program, chk: ^check.Checker, body: ^syntax.Expr, file: int, name: string) -> ^Proto {
+	heap.perm_mode = true
+	defer heap.perm_mode = false
 	pr := new(Proto)
 	pr.name = name
 	pr.file = file

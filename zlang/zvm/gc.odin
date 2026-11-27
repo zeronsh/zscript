@@ -1,0 +1,247 @@
+package zvm
+
+import "base:runtime"
+import "core:mem"
+
+// Precise mark-sweep collection at instruction safepoints.
+//
+// Bootstrap deviation from spec §10 (Perceus RC with reuse): Perceus needs ownership analysis
+// on a Core IR that the bootstrap compiler does not have yet. This collector is exact (no
+// conservative scanning): every VM object carries a header, roots are the live register
+// window, frames, capability chains, continuations and cached top-level values, and it runs
+// only between instructions, where no object is held outside those roots.
+
+Obj_Kind :: enum u8 {
+	Raw,     // bytes (string data): no children
+	Vals,    // []Val backing array
+	Ptrs,    // []rawptr to other objects (prompt instance lists)
+	Frames,  // []Frame (continuation frames)
+	Str,
+	List,
+	Rec,
+	Ctor,
+	Clo,
+	Box,
+	Ref,
+	Cont,
+	Caps,
+	Inst,
+}
+
+Header :: struct {
+	next:   ^Header,
+	count:  int, // element count for arrays
+	kind:   Obj_Kind,
+	marked: bool,
+	perm:   bool, // compile-time constants: never collected
+	_:      [13]u8, // pad to 32 bytes so objects stay 16-byte aligned
+}
+
+#assert(size_of(Header) % 16 == 0)
+
+Heap :: struct {
+	objects:   ^Header,
+	allocated: int, // bytes since the last collection
+	live:      int, // bytes surviving the last collection
+	threshold: int,
+	perm_mode: bool,
+	marks:     [dynamic]^Header,
+	collections: int,
+}
+
+heap: Heap
+
+@(private)
+header_of :: #force_inline proc(p: rawptr) -> ^Header {
+	return (^Header)(uintptr(p) - size_of(Header))
+}
+
+@(private)
+gc_block :: proc(kind: Obj_Kind, size: int, count: int) -> rawptr {
+	total := size_of(Header) + size
+	raw, _ := mem.alloc(total, 16, runtime.heap_allocator())
+	h := (^Header)(raw)
+	h.kind = kind
+	h.count = count
+	h.perm = heap.perm_mode
+	h.next = nil
+	h.marked = false
+	if !heap.perm_mode {
+		h.next = heap.objects
+		heap.objects = h
+		heap.allocated += total
+	}
+	return rawptr(uintptr(raw) + size_of(Header))
+}
+
+gc_new :: proc($T: typeid, kind: Obj_Kind) -> ^T {
+	return (^T)(gc_block(kind, size_of(T), 1))
+}
+
+gc_vals :: proc(n: int) -> []Val {
+	if n == 0 do return nil
+	p := gc_block(.Vals, n * size_of(Val), n)
+	return ([^]Val)(p)[:n]
+}
+
+gc_ptrs :: proc($T: typeid, n: int) -> []T {
+	if n == 0 do return nil
+	p := gc_block(.Ptrs, n * size_of(T), n)
+	return ([^]T)(p)[:n]
+}
+
+gc_frames :: proc(n: int) -> []Frame {
+	if n == 0 do return nil
+	p := gc_block(.Frames, n * size_of(Frame), n)
+	return ([^]Frame)(p)[:n]
+}
+
+gc_string :: proc(s: string) -> string {
+	if len(s) == 0 do return ""
+	p := gc_block(.Raw, len(s), len(s))
+	mem.copy(p, raw_data(s), len(s))
+	return string(([^]u8)(p)[:len(s)])
+}
+
+// ---------------------------------------------------------------- marking
+
+@(private)
+mark_ptr :: #force_inline proc(p: rawptr) {
+	if p == nil do return
+	h := header_of(p)
+	if h.perm || h.marked do return
+	h.marked = true
+	append(&heap.marks, h)
+}
+
+@(private)
+mark_val :: #force_inline proc(v: Val) {
+	#partial switch v.tag {
+	case .Unit, .Int, .Float, .Bool:
+		return
+	}
+	mark_ptr(v.p)
+}
+
+@(private)
+mark_vals :: proc(vs: []Val) {
+	if len(vs) == 0 do return
+	mark_ptr(raw_data(vs))
+}
+
+@(private)
+mark_frame :: proc(f: ^Frame) {
+	mark_ptr(f.clo)
+	mark_ptr(f.caps)
+	if len(f.prompt) > 0 do mark_ptr(raw_data(f.prompt))
+	mark_ptr(f.value_clo)
+	mark_ptr(f.value_caps)
+}
+
+@(private)
+trace :: proc(h: ^Header) {
+	p := rawptr(uintptr(h) + size_of(Header))
+	switch h.kind {
+	case .Raw:
+	case .Vals:
+		for v in ([^]Val)(p)[:h.count] do mark_val(v)
+	case .Ptrs:
+		for x in ([^]rawptr)(p)[:h.count] do mark_ptr(x)
+	case .Frames:
+		for &f in ([^]Frame)(p)[:h.count] do mark_frame(&f)
+	case .Str:
+		s := (^Str_O)(p).s
+		if len(s) > 0 do mark_ptr(raw_data(s))
+	case .List:
+		l := (^List_O)(p)
+		mark_ptr(l.block)
+	case .Rec:
+		mark_vals((^Rec_O)(p).vals)
+	case .Ctor:
+		mark_vals((^Ctor_O)(p).args)
+	case .Clo:
+		c := (^Clo_O)(p)
+		mark_vals(c.captures)
+		mark_ptr(c.caps)
+	case .Box:
+		mark_val((^Box_O)(p).v)
+	case .Ref:
+		mark_val((^Ref_O)(p).v)
+	case .Cont:
+		k := (^Cont_O)(p)
+		mark_vals(k.regs)
+		if len(k.frames) > 0 do mark_ptr(raw_data(k.frames))
+	case .Caps:
+		c := (^Caps)(p)
+		mark_ptr(c.next)
+		mark_ptr(c.inst)
+	case .Inst:
+		i := (^Inst)(p)
+		mark_ptr(i.clause_caps)
+		for cl in i.clauses do mark_ptr(cl.clo)
+	}
+}
+
+// Collects if enough has been allocated. Call only between instructions.
+gc_safepoint :: proc(vm: ^VM) {
+	if heap.allocated < heap.threshold do return
+	gc_collect(vm)
+}
+
+gc_collect :: proc(vm: ^VM) {
+	top := top_of(vm)
+	// registers above the live window are dead: clear them so they can never be traced later
+	for i in top ..< vm.high_water do vm.regs[i] = UNIT
+	vm.high_water = top
+	for v in vm.regs[:top] do mark_val(v)
+	for &f in vm.frames do mark_frame(&f)
+	for v in vm.val_cache do mark_val(v)
+	mark_ptr(vm.root_caps)
+	mark_extra_roots(vm)
+	for len(heap.marks) > 0 {
+		h := pop(&heap.marks)
+		trace(h)
+	}
+	// sweep
+	live := 0
+	prev: ^^Header = &heap.objects
+	for h := heap.objects; h != nil; {
+		next := h.next
+		if h.marked {
+			h.marked = false
+			live += obj_size(h)
+			prev = &h.next
+		} else {
+			prev^ = next
+			if h.kind == .Inst do delete((^Inst)(rawptr(uintptr(h) + size_of(Header))).clauses)
+			mem.free(h, runtime.heap_allocator())
+		}
+		h = next
+	}
+	heap.live = live
+	heap.allocated = 0
+	heap.threshold = heap.threshold == 1 ? 1 : max(8 << 20, live * 2)
+	heap.collections += 1
+	free_all(context.temp_allocator)
+}
+
+@(private)
+obj_size :: proc(h: ^Header) -> int {
+	switch h.kind {
+	case .Raw:    return size_of(Header) + h.count
+	case .Vals:   return size_of(Header) + h.count * size_of(Val)
+	case .Ptrs:   return size_of(Header) + h.count * size_of(rawptr)
+	case .Frames: return size_of(Header) + h.count * size_of(Frame)
+	case .Str:    return size_of(Header) + size_of(Str_O)
+	case .List:   return size_of(Header) + size_of(List_O)
+	case .Rec:    return size_of(Header) + size_of(Rec_O)
+	case .Ctor:   return size_of(Header) + size_of(Ctor_O)
+	case .Clo:    return size_of(Header) + size_of(Clo_O)
+	case .Box:    return size_of(Header) + size_of(Box_O)
+	case .Ref:    return size_of(Header) + size_of(Ref_O)
+	case .Cont:   return size_of(Header) + size_of(Cont_O)
+	case .Caps:   return size_of(Header) + size_of(Caps)
+	case .Inst:   return size_of(Header) + size_of(Inst)
+	}
+	return size_of(Header)
+}

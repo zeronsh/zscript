@@ -3,8 +3,10 @@ package zvm
 import "../diag"
 import "../syntax"
 import "base:intrinsics"
+import "base:runtime"
 import "core:fmt"
 import "core:math"
+import "core:os"
 import "core:strings"
 import "core:unicode/utf8"
 
@@ -15,6 +17,7 @@ Caps :: struct {
 }
 
 Inst_Clause :: struct {
+	op:   string,
 	clo:  ^Clo_O,
 	kind: Clause_Kind,
 	src:  ^syntax.Clause,
@@ -22,7 +25,7 @@ Inst_Clause :: struct {
 
 Inst :: struct {
 	effect:      string,
-	clauses:     map[string][dynamic]Inst_Clause,
+	clauses:     [dynamic]Inst_Clause, // in source order; matched by op, then patterns
 	clause_caps: ^Caps,
 	native:      bool,
 }
@@ -67,7 +70,24 @@ VM :: struct {
 	val_cache: []Val,
 	val_state: []u8, // 0 = not computed, 1 = computing, 2 = done
 	serial:    u64,
+	high_water: int, // highest register window end since the last collection
+	scratch:   [dynamic]Val,
+	safepoints: int,
 }
+
+@(private)
+note_top :: #force_inline proc(vm: ^VM, t: int) {
+	if t > vm.high_water do vm.high_water = t
+}
+
+// ZVM_GC_STRESS=1 collects at every safepoint (for testing the collector's roots).
+gc_initial_threshold :: proc() -> int {
+	if v, ok := os.lookup_env("ZVM_GC_STRESS", context.temp_allocator); ok && v == "1" do return 1
+	return 8 << 20
+}
+
+// Extra GC roots (fibers, when present).
+mark_extra_roots :: proc(vm: ^VM) {}
 
 STACK_REGS :: 1 << 20 // 16 MiB of registers; exceeding it is a defect, never corruption
 
@@ -78,13 +98,16 @@ vm_init :: proc(vm: ^VM, p: ^Program) {
 	vm.fuel = -1
 	vm.val_cache = make([]Val, len(p.vals))
 	vm.val_state = make([]u8, len(p.vals))
-	console := new(Inst)
+	heap.perm_mode = true
+	console := gc_new(Inst, .Inst)
 	console^ = Inst{effect = "Console", native = true}
 	vm.root_caps = push_cap(nil, "Console", console)
+	heap.perm_mode = false
+	if heap.threshold == 0 do heap.threshold = gc_initial_threshold()
 }
 
 push_cap :: proc(next: ^Caps, effect: string, inst: ^Inst) -> ^Caps {
-	c := new(Caps)
+	c := gc_new(Caps, .Caps)
 	c^ = Caps{next = next, effect = effect, inst = inst}
 	return c
 }
@@ -125,6 +148,7 @@ push_frame :: proc(vm: ^VM, proto: ^Proto, clo: ^Clo_O, args: []Val, dest: int, 
 		return false
 	}
 	copy(vm.regs[base:], args)
+	note_top(vm, base + proto.nregs)
 	append(&vm.frames, Frame{proto = proto, clo = clo, base = base, dest = dest, caps = caps})
 	return true
 }
@@ -167,6 +191,9 @@ run :: proc(vm: ^VM) -> Val {
 	regs := vm.regs
 	for {
 		if vm.defect != nil do return UNIT
+		gc_safepoint(vm)
+		vm.safepoints += 1
+		if vm.safepoints & 4095 == 0 do free_all(context.temp_allocator)
 		fi := len(vm.frames) - 1
 		f := &vm.frames[fi]
 		code := f.proto.code[:]
@@ -205,7 +232,7 @@ run :: proc(vm: ^VM) -> Val {
 			case .LoadBool:
 				regs[a] = vbool(ins.b != 0)
 			case .LoadGFn:
-				c := new(Clo_O)
+				c := gc_new(Clo_O, .Clo)
 				c^ = Clo_O{kind = .Global, proto = p.fns[ins.b], caps = f.caps, arity = p.fns[ins.b].nparams}
 				regs[a] = vptr(.Clo, c)
 			case .LoadGVal:
@@ -226,11 +253,11 @@ run :: proc(vm: ^VM) -> Val {
 				}
 				regs[a] = vm.val_cache[id]
 			case .LoadBuiltin:
-				c := new(Clo_O)
+				c := gc_new(Clo_O, .Clo)
 				c^ = Clo_O{kind = .Builtin, builtin = int(ins.b), arity = builtin_arity(p.builtins[ins.b])}
 				regs[a] = vptr(.Clo, c)
 			case .LoadCtorFn:
-				c := new(Clo_O)
+				c := gc_new(Clo_O, .Clo)
 				c^ = Clo_O{kind = .Ctor, ctor = p.ctors[ins.b], arity = p.ctors[ins.b].arity}
 				regs[a] = vptr(.Clo, c)
 			case .LoadSelf:
@@ -242,7 +269,7 @@ run :: proc(vm: ^VM) -> Val {
 			case .StoreCapBox:
 				as_box(f.clo.captures[ins.a]).v = regs[base + int(ins.b)]
 			case .Box:
-				b := new(Box_O)
+				b := gc_new(Box_O, .Box)
 				vm.serial += 1
 				b^ = Box_O{v = regs[a], serial = vm.serial}
 				regs[a] = vptr(.Box, b)
@@ -252,9 +279,9 @@ run :: proc(vm: ^VM) -> Val {
 				as_box(regs[a]).v = regs[base + int(ins.b)]
 			case .Closure:
 				proto := p.protos[ins.b]
-				c := new(Clo_O)
+				c := gc_new(Clo_O, .Clo)
 				c^ = Clo_O{kind = .Proto, proto = proto, caps = f.caps, arity = proto.nparams}
-				c.captures = make([]Val, len(proto.caps))
+				c.captures = gc_vals(len(proto.caps))
 				for src, i in proto.caps {
 					if src.from_reg do c.captures[i] = regs[base + src.idx]
 					else if src.idx < 0 do c.captures[i] = vptr(.Clo, f.clo)
@@ -318,15 +345,14 @@ run :: proc(vm: ^VM) -> Val {
 			case .LeS:
 				regs[a] = vbool(strings.compare(as_str(regs[base + int(ins.b)]), as_str(regs[base + int(ins.c)])) <= 0)
 			case .ConcatS:
-				regs[a] = vstr(strings.concatenate({as_str(regs[base + int(ins.b)]), as_str(regs[base + int(ins.c)])}))
+				regs[a] = vstr(strings.concatenate({as_str(regs[base + int(ins.b)]), as_str(regs[base + int(ins.c)])}, context.temp_allocator))
 			case .ConcatL:
 				x := as_list(regs[base + int(ins.b)])
 				y := as_list(regs[base + int(ins.c)])
-				l := new(List_O)
-				l.items = make([]Val, len(x.items) + len(y.items))
-				copy(l.items, x.items)
-				copy(l.items[len(x.items):], y.items)
-				regs[a] = vptr(.List, l)
+				items := gc_vals(len(x.items) + len(y.items))
+				copy(items, x.items)
+				copy(items[len(x.items):], y.items)
+				regs[a] = new_list(items)
 			case .Not:
 				regs[a] = vbool(!regs[base + int(ins.b)].b)
 			case .Jmp:
@@ -336,10 +362,9 @@ run :: proc(vm: ^VM) -> Val {
 			case .JmpT:
 				if regs[a].b do pc = int(ins.b)
 			case .NewList:
-				l := new(List_O)
-				l.items = make([]Val, ins.c)
-				copy(l.items, regs[base + int(ins.b):][:int(ins.c)])
-				regs[a] = vptr(.List, l)
+				items := gc_vals(int(ins.c))
+				copy(items, regs[base + int(ins.b):][:int(ins.c)])
+				regs[a] = new_list(items)
 			case .Index:
 				l := as_list(regs[base + int(ins.b)])
 				i := regs[base + int(ins.c)].i
@@ -351,9 +376,9 @@ run :: proc(vm: ^VM) -> Val {
 				regs[a] = l.items[i]
 			case .NewRec:
 				d := &p.recs[ins.c]
-				r := new(Rec_O)
+				r := gc_new(Rec_O, .Rec)
 				r.shape = d.shape
-				r.vals = make([]Val, len(d.perm))
+				r.vals = gc_vals(len(d.perm))
 				for src, i in d.perm do r.vals[i] = regs[base + int(ins.b) + src]
 				regs[a] = vptr(.Rec, r)
 			case .UpdRec:
@@ -366,10 +391,10 @@ run :: proc(vm: ^VM) -> Val {
 				regs[a] = v
 			case .NewCtor:
 				info := p.ctors[ins.b]
-				c := new(Ctor_O)
+				c := gc_new(Ctor_O, .Ctor)
 				c.ctor = info
 				if info.arity > 0 {
-					c.args = make([]Val, info.arity)
+					c.args = gc_vals(info.arity)
 					copy(c.args, regs[base + int(ins.c):][:info.arity])
 				}
 				regs[a] = vptr(.Ctor, c)
@@ -385,11 +410,13 @@ run :: proc(vm: ^VM) -> Val {
 			case .ListGet:
 				regs[a] = as_list(regs[base + int(ins.b)]).items[ins.c]
 			case .ListRest:
-				l := new(List_O)
-				l.items = as_list(regs[base + int(ins.b)]).items[ins.c:]
+				src := as_list(regs[base + int(ins.b)])
+				l := gc_new(List_O, .List)
+				l.items = src.items[ins.c:]
+				l.block = src.block // shares the backing array
 				regs[a] = vptr(.List, l)
 			case .Interp:
-				sb := strings.builder_make()
+				sb := strings.builder_make(context.temp_allocator)
 				for i in 0 ..< int(ins.c) do write_val(&sb, regs[base + int(ins.b) + i], true)
 				regs[a] = vstr(strings.to_string(sb))
 			case .Call:
@@ -397,6 +424,7 @@ run :: proc(vm: ^VM) -> Val {
 				nb := base + int(ins.c)
 				if nb + callee.nregs + 1 >= len(regs) {f.pc = pc; fail(vm, "Z0912", "stack overflow (recursion too deep)"); return UNIT}
 				f.pc = pc
+				note_top(vm, nb + callee.nregs)
 				append(&vm.frames, Frame{proto = callee, base = nb, dest = int(ins.a), caps = f.caps})
 				break inner // frame changed
 			case .TailCall:
@@ -406,6 +434,7 @@ run :: proc(vm: ^VM) -> Val {
 				if base + callee.nregs + 1 >= len(regs) {f.pc = pc; fail(vm, "Z0912", "stack overflow"); return UNIT}
 				f.proto = callee
 				f.clo = nil
+				note_top(vm, base + callee.nregs)
 				pc = 0
 				code = f.proto.code[:]
 			case .CallV, .TailCallV:
@@ -434,7 +463,7 @@ run :: proc(vm: ^VM) -> Val {
 			case .Perform:
 				od := &p.ops[ins.b]
 				n := op_arity(vm, od)
-				args := make([]Val, n)
+				args := make([]Val, n, context.temp_allocator)
 				copy(args, regs[base + int(ins.c):][:n])
 				f.pc = pc
 				f.wait = int(ins.a)
@@ -496,9 +525,9 @@ update_record :: proc(p: ^Program, base: ^Rec_O, d: ^Rec_Desc, vals: []Val) -> V
 	}
 	sorted := make([]string, len(names), context.temp_allocator)
 	for k, i in idx do sorted[i] = names[k]
-	r := new(Rec_O)
+	r := gc_new(Rec_O, .Rec)
 	r.shape = intern_shape(&p.shapes, sorted)
-	r.vals = make([]Val, len(names))
+	r.vals = gc_vals(len(names))
 	for k, i in idx do r.vals[i] = out[k]
 	return vptr(.Rec, r)
 }
@@ -532,10 +561,12 @@ call_value :: proc(vm: ^VM, fi: int, b: int, n: int, dest: int, tail: bool) -> (
 			f.clo = c
 			f.caps = caps
 			f.pc = 0
+			note_top(vm, f.base + c.proto.nregs)
 			return true, -1
 		}
 		nb := f.base + b + 1
 		if nb + c.proto.nregs + 1 >= len(regs) {fail(vm, "Z0912", "stack overflow (recursion too deep)"); return false, -1}
+		note_top(vm, nb + c.proto.nregs)
 		append(&vm.frames, Frame{proto = c.proto, clo = c, base = nb, dest = dest, caps = caps})
 		return true, -1
 	case .Builtin, .Ctor:
@@ -545,9 +576,9 @@ call_value :: proc(vm: ^VM, fi: int, b: int, n: int, dest: int, tail: bool) -> (
 			if !bok do return false, -1
 			v = r
 		} else {
-			o := new(Ctor_O)
+			o := gc_new(Ctor_O, .Ctor)
 			o.ctor = c.ctor
-			o.args = make([]Val, n)
+			o.args = gc_vals(n)
 			copy(o.args, args)
 			v = vptr(.Ctor, o)
 		}
@@ -567,8 +598,8 @@ return_from :: proc(vm: ^VM, v: Val) -> (done: bool, result: Val) {
 	f := pop(&vm.frames)
 	if f.prompt != nil && f.value_clo != nil {
 		// the handled computation finished normally: apply the `value` clause
-		args := []Val{v}
-		push_frame(vm, f.value_clo.proto, f.value_clo, args, f.dest, f.value_caps)
+		args := [1]Val{v}
+		push_frame(vm, f.value_clo.proto, f.value_clo, args[:], f.dest, f.value_caps)
 		vm.frames[len(vm.frames) - 1].stop = f.stop
 		return false, UNIT
 	}
@@ -590,26 +621,23 @@ handle :: proc(vm: ^VM, fi: int, desc_id: int, slot_base: int, dest: int) -> boo
 	d := p.handles[desc_id]
 	base := f.base + slot_base
 	body := as_clo(regs[base])
-	insts := make([]^Inst, len(d.insts))
+	insts := gc_ptrs(^Inst, len(d.insts))
 	value_clo: ^Clo_O
 	value_caps := f.caps
 	for &id, i in d.insts {
-		inst := new(Inst)
+		inst := gc_new(Inst, .Inst)
 		inst.effect = id.effect
+		inst.clauses = make([dynamic]Inst_Clause, runtime.heap_allocator()) // freed when the Inst is collected
 		if id.named != nil {
 			nh := id.named
 			args := regs[base + id.arg_slot:][:nh.nparams]
 			for cd in nh.clauses {
-				list := inst.clauses[cd.op]
-				append(&list, Inst_Clause{clo = named_closure(nh.protos[cd.slot], args), kind = cd.kind, src = cd.src})
-				inst.clauses[cd.op] = list
+				append(&inst.clauses, Inst_Clause{op = cd.op, clo = named_closure(nh.protos[cd.slot], args), kind = cd.kind, src = cd.src})
 			}
 			if nh.value != nil do value_clo = named_closure(nh.value, args)
 		} else {
 			for cd in id.clauses {
-				list := inst.clauses[cd.op]
-				append(&list, Inst_Clause{clo = as_clo(regs[base + cd.slot]), kind = cd.kind, src = cd.src})
-				inst.clauses[cd.op] = list
+				append(&inst.clauses, Inst_Clause{op = cd.op, clo = as_clo(regs[base + cd.slot]), kind = cd.kind, src = cd.src})
 			}
 		}
 		insts[i] = inst
@@ -637,9 +665,9 @@ handle :: proc(vm: ^VM, fi: int, desc_id: int, slot_base: int, dest: int) -> boo
 
 @(private)
 named_closure :: proc(pr: ^Proto, args: []Val) -> ^Clo_O {
-	c := new(Clo_O)
+	c := gc_new(Clo_O, .Clo)
 	c^ = Clo_O{kind = .Proto, proto = pr, arity = pr.nparams}
-	c.captures = make([]Val, len(pr.caps))
+	c.captures = gc_vals(len(pr.caps))
 	for src, i in pr.caps do if src.from_reg && src.idx < len(args) do c.captures[i] = args[src.idx]
 	return c
 }
@@ -710,8 +738,8 @@ perform :: proc(vm: ^VM, caps: ^Caps, effect, op: string, args: []Val, dest: int
 		return true
 	}
 	cl: ^Inst_Clause
-	for &cand in inst.clauses[op] {
-		if clause_matches(cand.src, args) {
+	for &cand in inst.clauses {
+		if cand.op == op && clause_matches(cand.src, args) {
 			cl = &cand
 			break
 		}
@@ -739,7 +767,7 @@ perform :: proc(vm: ^VM, caps: ^Caps, effect, op: string, args: []Val, dest: int
 		full := args
 		if cl.kind == .Control {
 			k := capture(vm, pi)
-			full = make([]Val, len(args) + 1)
+			full = make([]Val, len(args) + 1, context.temp_allocator)
 			copy(full, args)
 			full[len(args)] = vptr(.Cont, k)
 		}
@@ -756,10 +784,10 @@ perform :: proc(vm: ^VM, caps: ^Caps, effect, op: string, args: []Val, dest: int
 capture :: proc(vm: ^VM, pi: int) -> ^Cont_O {
 	seg := vm.frames[pi].base
 	end := top_of(vm)
-	k := new(Cont_O)
-	k.regs = make([]Val, end - seg)
+	k := gc_new(Cont_O, .Cont)
+	k.regs = gc_vals(end - seg)
 	copy(k.regs, vm.regs[seg:end])
-	k.frames = make([]Frame, len(vm.frames) - pi)
+	k.frames = gc_frames(len(vm.frames) - pi)
 	copy(k.frames, vm.frames[pi:])
 	for &fr in k.frames do fr.base -= seg
 	k.serial = vm.frames[pi].serial
@@ -775,6 +803,7 @@ resume :: proc(vm: ^VM, k: ^Cont_O, v: Val, dest: int) -> bool {
 		return false
 	}
 	start_serial := vm.serial
+	note_top(vm, nb + len(k.regs))
 	memo := make(map[rawptr]rawptr, 8, context.temp_allocator)
 	for x, i in k.regs do vm.regs[nb + i] = thaw_val(vm, x, k.serial, &memo)
 	for fr, i in k.frames {
@@ -802,7 +831,7 @@ thaw_val :: proc(vm: ^VM, x: Val, serial: u64, memo: ^map[rawptr]rawptr) -> Val 
 		b := as_box(x)
 		if b.serial <= serial do return x
 		if n, ok := memo[b]; ok do return vptr(.Box, n)
-		nb := new(Box_O)
+		nb := gc_new(Box_O, .Box)
 		vm.serial += 1
 		nb^ = Box_O{v = b.v, serial = vm.serial}
 		memo[b] = nb
@@ -819,10 +848,10 @@ thaw_clo :: proc(vm: ^VM, c: ^Clo_O, serial: u64, memo: ^map[rawptr]rawptr) -> ^
 	young := false
 	for x in c.captures do if x.tag == .Box && as_box(x).serial > serial do young = true
 	if !young do return c
-	n := new(Clo_O)
+	n := gc_new(Clo_O, .Clo)
 	n^ = c^
 	memo[c] = n
-	n.captures = make([]Val, len(c.captures))
+	n.captures = gc_vals(len(c.captures))
 	for x, i in c.captures do n.captures[i] = thaw_val(vm, x, serial, memo)
 	return n
 }
@@ -848,10 +877,12 @@ clamp_range :: proc(lo, hi: i64, n: int) -> (int, int) {
 	return int(l), int(h)
 }
 
+// `items` must be a full collected Vals block (or nil).
 @(private)
 new_list :: proc(items: []Val) -> Val {
-	l := new(List_O)
+	l := gc_new(List_O, .List)
 	l.items = items
+	l.block = raw_data(items)
 	return vptr(.List, l)
 }
 
@@ -885,49 +916,57 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 			fail(vm, "Z0903", "index %d out of bounds for a list of length %d", i, len(l.items))
 			return UNIT, false
 		}
-		items := make([]Val, len(l.items))
+		items := gc_vals(len(l.items))
 		copy(items, l.items)
 		items[i] = args[2]
 		return new_list(items), true
 	case "list_push":
 		l := as_list(args[0])
-		items := make([]Val, len(l.items) + 1)
+		items := gc_vals(len(l.items) + 1)
 		copy(items, l.items)
 		items[len(l.items)] = args[1]
 		return new_list(items), true
 	case "list_slice":
 		l := as_list(args[0])
 		lo, hi := clamp_range(args[1].i, args[2].i, len(l.items))
-		return new_list(l.items[lo:hi]), true
+		items := gc_vals(hi - lo)
+		copy(items, l.items[lo:hi])
+		return new_list(items), true
 	case "str_len":
 		return vint(i64(utf8.rune_count_in_string(as_str(args[0])))), true
 	case "str_slice":
 		runes := utf8.string_to_runes(as_str(args[0]), context.temp_allocator)
 		lo, hi := clamp_range(args[1].i, args[2].i, len(runes))
-		return vstr(utf8.runes_to_string(runes[lo:hi])), true
+		return vstr(utf8.runes_to_string(runes[lo:hi], context.temp_allocator)), true
 	case "str_split":
 		sep := as_str(args[1])
-		parts := sep == "" ? strings.split(as_str(args[0]), "") : strings.split(as_str(args[0]), sep)
-		items := make([]Val, len(parts))
+		parts := strings.split(as_str(args[0]), sep, context.temp_allocator)
+		items := gc_vals(len(parts))
 		for x, i in parts do items[i] = vstr(x)
 		return new_list(items), true
 	case "str_join":
 		l := as_list(args[0])
 		strs := make([]string, len(l.items), context.temp_allocator)
 		for x, i in l.items do strs[i] = as_str(x)
-		return vstr(strings.join(strs, as_str(args[1]))), true
+		return vstr(strings.join(strs, as_str(args[1]), context.temp_allocator)), true
 	case "str_contains":
 		return vbool(strings.contains(as_str(args[0]), as_str(args[1]))), true
 	case "str_chars":
-		items: [dynamic]Val
-		for r in as_str(args[0]) do append(&items, vstr(utf8.runes_to_string({r})))
-		return new_list(items[:]), true
+		n := utf8.rune_count_in_string(as_str(args[0]))
+		items := gc_vals(n)
+		i := 0
+		for r in as_str(args[0]) {
+			buf, w := utf8.encode_rune(r)
+			items[i] = vstr(string(buf[:w]))
+			i += 1
+		}
+		return new_list(items), true
 	case "str_trim":
 		return vstr(strings.trim_space(as_str(args[0]))), true
 	case "str_to_upper":
-		return vstr(strings.to_upper(as_str(args[0]))), true
+		return vstr(strings.to_upper(as_str(args[0]), context.temp_allocator)), true
 	case "str_to_lower":
-		return vstr(strings.to_lower(as_str(args[0]))), true
+		return vstr(strings.to_lower(as_str(args[0]), context.temp_allocator)), true
 	case "to_float":
 		return vfloat(f64(args[0].i)), true
 	case "to_int":
@@ -942,7 +981,7 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 	case "floor":
 		return vfloat(math.floor(args[0].f)), true
 	case "ref_new":
-		r := new(Ref_O)
+		r := gc_new(Ref_O, .Ref)
 		r.v = args[0]
 		return vptr(.Ref, r), true
 	case "ref_get":
