@@ -66,6 +66,7 @@ effect Async
     sockReadExact(sock: Int, n: Int) -> Option<Bytes>
     sockWrite(sock: Int, data: Bytes) -> Result<Unit, IoError>
     sockShutdown(sock: Int) -> Unit
+    netTls(sock: Int, host: String) -> Result<Unit, NetError>
     childRead(child: Int, stream: Int, maxBytes: Int) -> Option<Bytes>
     childReadLine(child: Int, stream: Int) -> Option<String>
     childWrite(child: Int, data: Bytes) -> Result<Unit, IoError>
@@ -1695,6 +1696,16 @@ fn Net.connect(host: String, port: Int) -> Socket ! {Net, Async, Fail<NetError>}
     end
 end
 
+--- Connects with TLS, verifying that the server's certificate names `host` against the
+--- system's trusted roots (`SSL_CERT_FILE` overrides them): `Net.connectTls("example.com", 443)`.
+fn Net.connectTls(host: String, port: Int) -> Socket ! {Net, Async, Fail<NetError>}
+    s = Net.connect(host, port)
+    match Async.netTls(s._slot(), host) with
+        Ok(_) then s
+        Err(e) then fail(e)
+    end
+end
+
 --- Listens on `host:port` ("" for every interface; port 0 picks a free port, see `port`).
 fn Net.listen(host: String, port: Int) -> Listener ! {Net, Fail<NetError>}
     match Net.tryListen(host, port) with
@@ -1923,7 +1934,7 @@ end
 
 fn _exchange(req: Request) -> Response ! {Net, Async, Fail<NetError>}
     u = _httpUrl(req.url)
-    s = Net.connect(u.host, _port(u))
+    s = if u.scheme == "https" then Net.connectTls(u.host, _port(u)) else Net.connect(u.host, _port(u)) end
     handle
         _sendRequest(s._slot(), req, u)
         head = _readHead(s._slot())
@@ -1955,6 +1966,12 @@ fn Http.stream(req: Request) -> HttpStream ! {Net, Async, Fail<NetError>}
     match Async.netFinishConnect(id) with
         Ok(_) then ()
         Err(e) then fail(e)
+    end
+    if u.scheme == "https" then
+        match Async.netTls(id, u.host) with
+            Ok(_) then ()
+            Err(e) then fail(e)
+        end
     end
     handle
         _sendRequest(id, req, u)
@@ -2132,13 +2149,7 @@ end
 fn _httpUrl(url: String) -> Url ! {Fail<NetError>}
     match Url.parse(url) with
         Some(u) then
-            if u.scheme == "http" then
-                u
-            else if u.scheme == "https" then
-                fail(TlsFailed("{url}: https is not available yet"))
-            else
-                fail(ConnectFailed("{url}: not an http URL"))
-            end
+            if u.scheme == "http" or u.scheme == "https" then u else fail(ConnectFailed("{url}: not an http or https URL")) end
         None then fail(ConnectFailed("not a URL: {url}"))
     end
 end

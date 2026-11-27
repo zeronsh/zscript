@@ -518,7 +518,7 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 		fb.scope = sc
 		append(&s.queue, fb)
 		return set(vm, dest, vptr(.Fiber, fb))
-	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext", "netFinishConnect", "netAccept", "netLocalPort", "sockRead", "sockReadLine", "sockReadExact", "sockWrite", "sockShutdown":
+	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext", "netFinishConnect", "netAccept", "netLocalPort", "sockRead", "sockReadLine", "sockReadExact", "sockWrite", "sockShutdown", "netTls":
 		// a child's I/O (or a signal) is input from outside: recorded when it completes, replayed from the log
 		if vm.replaying {
 			v, waits, ok := replay_op(vm, op_effect(op), op, args)
@@ -543,7 +543,7 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 		// nothing to read yet: this fiber waits on the poller; the others run
 		kept := make([]Val, len(args), runtime.heap_allocator())
 		copy(kept, args)
-		append(&s.io_waits, Io_Wait{fiber = s.current, fd = fd, op = op, args = kept})
+		append(&s.io_waits, Io_Wait{fiber = s.current, fd = fd, op = op, args = kept, writing = waits_writable(op, args)})
 		s.current.wait_io = true
 		return suspend(vm, .Waiting)
 	case "fileRead", "fileReadLine", "fileWrite", "stdinRead", "stdinReadLine":
@@ -849,6 +849,13 @@ child_attempt :: proc(vm: ^VM, op: string, args: []Val, retry := false) -> (v: V
 		conn, st, wfd := native.net_accept(id)
 		if st == .Would_Block do return UNIT, false, wfd
 		return vint(i64(conn)), true, -1
+	case "netTls":
+		st, wfd, msg := native.net_tls_step(id, as_str(args[1]))
+		switch st {
+		case .Got, .Eof:   return ctor_val(vm, "Result.Ok", UNIT), true, -1
+		case .Would_Block: return UNIT, false, wfd
+		case .Closed:      return ctor_val(vm, "Result.Err", ctor_val(vm, "NetError.TlsFailed", vstr(fmt.tprintf("%s: %s", as_str(args[1]), msg)))), true, -1
+		}
 	case "netLocalPort":
 		return vint(i64(native.net_local_port(id))), true, -1
 	case "sockReadLine":
@@ -912,10 +919,11 @@ child_attempt :: proc(vm: ^VM, op: string, args: []Val, retry := false) -> (v: V
 
 // A fiber suspended until a descriptor is readable (or, with fd -1, until the next poll).
 Io_Wait :: struct {
-	fiber: ^Fiber,
-	fd:    int,
-	op:    string,
-	args:  []Val,
+	fiber:   ^Fiber,
+	fd:      int,
+	op:      string,
+	args:    []Val,
+	writing: bool, // waits for fd to be writable (else readable)
 }
 
 // Called when nothing is runnable and fibers wait on I/O: blocks until some descriptor is
@@ -929,7 +937,7 @@ poll_io :: proc(vm: ^VM, timeout_ms: int) -> bool {
 	for w in s.io_waits {
 		if w.fd >= 0 {
 			append(&fds, w.fd)
-			append(&writing, waits_to_write(w.op))
+			append(&writing, w.writing)
 		} else do timed = true
 	}
 	timeout := timeout_ms
@@ -963,6 +971,7 @@ poll_io :: proc(vm: ^VM, timeout_ms: int) -> bool {
 				continue
 			}
 			s.io_waits[i].fd = fd
+			s.io_waits[i].writing = waits_writable(w.op, w.args)
 		}
 		i += 1
 	}
@@ -1050,7 +1059,9 @@ op_effect :: proc(op: string) -> string {
 	return "Process"
 }
 
-// Whether a waiting operation waits for its descriptor to be writable (else readable).
-waits_to_write :: proc(op: string) -> bool {
-	return op == "childWrite" || op == "sockWrite" || op == "netFinishConnect"
+// Whether an operation that would block waits for its descriptor to be writable (else
+// readable). A socket knows (TLS may need to send while reading); a child's stdin is written.
+waits_writable :: proc(op: string, args: []Val) -> bool {
+	if op[0] == 'n' || op[0] == 's' do return op != "signalNext" && native.sock_waits_writable(int(args[0].i))
+	return op == "childWrite"
 }

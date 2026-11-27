@@ -100,6 +100,27 @@ for eng in vm t0; do
 done
 denied=$($ZL run tests/io/signal_next.zl 2>&1); code=$?
 if [[ $code == 4 ]] && grep -q "allow +Signal" <<<"$denied"; then pass=$((pass+1)); echo "PASS Signal needs a named grant"; else fail=$((fail+1)); echo "FAIL Signal needs a named grant"; fi
+# TLS against `openssl s_server` with a throwaway CA, when the openssl tool is available
+if command -v openssl >/dev/null 2>&1; then
+  tdir=$(mktemp -d)
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout "$tdir/ca.key" -out "$tdir/ca.pem" -days 2 -subj "/CN=zl test CA" 2>/dev/null
+  openssl req -newkey rsa:2048 -nodes -keyout "$tdir/srv.key" -out "$tdir/srv.csr" -subj "/CN=localhost" 2>/dev/null
+  printf 'subjectAltName=DNS:localhost\nbasicConstraints=CA:FALSE\n' > "$tdir/ext.cnf"
+  openssl x509 -req -in "$tdir/srv.csr" -CA "$tdir/ca.pem" -CAkey "$tdir/ca.key" -CAcreateserial -out "$tdir/srv.pem" -days 2 -extfile "$tdir/ext.cnf" 2>/dev/null
+  tport=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+  openssl s_server -accept "$tport" -cert "$tdir/srv.pem" -key "$tdir/srv.key" -www -quiet >/dev/null 2>&1 &
+  tpid=$!
+  for _ in $(seq 50); do (exec 3<>/dev/tcp/127.0.0.1/$tport) 2>/dev/null && break; sleep 0.1; done
+  for eng in vm t0; do
+    got=$(ZL_TLS_PORT=$tport SSL_CERT_FILE="$tdir/ca.pem" $ZL run --allow +Net tests/io/tls.zl --engine $eng 2>&1)
+    if [[ "$got" == "$(printf 'https 200\nSome(true)\nrefused: true')" ]]; then pass=$((pass+1)); echo "PASS TLS [$eng]"; else fail=$((fail+1)); echo "FAIL TLS [$eng]"; echo "$got" | head -5; fi
+  done
+  # without the throwaway CA the certificate is not trusted
+  got=$(ZL_TLS_PORT=$tport SSL_CERT_FILE=/dev/null $ZL run --allow +Net tests/io/tls.zl 2>&1)
+  if grep -q 'TlsFailed("localhost: certificate verification failed' <<<"$got"; then pass=$((pass+1)); echo "PASS TLS untrusted"; else fail=$((fail+1)); echo "FAIL TLS untrusted"; echo "$got" | head -3; fi
+  kill $tpid 2>/dev/null; wait $tpid 2>/dev/null
+  rm -rf "$tdir"
+fi
 # Regex differential fuzz against Go's regexp (RE2), when a Go toolchain is available
 if command -v go >/dev/null 2>&1; then
   oracle_dir=$(mktemp -d)

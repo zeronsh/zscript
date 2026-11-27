@@ -449,13 +449,13 @@ native_async :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, op: string, args:
 		fb.scope = sc
 		append(&s.queue, fb)
 		done(st, k, fb)
-	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext", "netFinishConnect", "netAccept", "netLocalPort", "sockRead", "sockReadLine", "sockReadExact", "sockWrite", "sockShutdown":
+	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext", "netFinishConnect", "netAccept", "netLocalPort", "sockRead", "sockReadLine", "sockReadExact", "sockWrite", "sockShutdown", "netTls":
 		v, ok, fd := child_attempt(m, op, args)
 		if ok {
 			done(st, k, v)
 			return
 		}
-		append(&s.io_waits, Io_Wait{fiber = s.current, fd = fd, op = op, args = args})
+		append(&s.io_waits, Io_Wait{fiber = s.current, fd = fd, op = op, args = args, writing = waits_writable(op, args)})
 		s.current.wait_io = true
 		suspend(m, st, k, .Waiting, e.span)
 	case "fileRead", "fileReadLine", "fileWrite", "stdinRead", "stdinReadLine":
@@ -686,6 +686,13 @@ child_attempt :: proc(m: ^Machine, op: string, args: []Value, retry := false) ->
 		conn, st, wfd := native.net_accept(id)
 		if st == .Would_Block do return Unit_V{}, false, wfd
 		return i64(conn), true, -1
+	case "netTls":
+		st, wfd, msg := native.net_tls_step(id, args[1].(string))
+		switch st {
+		case .Got, .Eof:   return ctor("Result.Ok", Unit_V{}), true, -1
+		case .Would_Block: return Unit_V{}, false, wfd
+		case .Closed:      return ctor("Result.Err", ctor("NetError.TlsFailed", fmt.aprintf("%s: %s", args[1].(string), msg))), true, -1
+		}
 	case "netLocalPort":
 		return i64(native.net_local_port(id)), true, -1
 	case "sockReadLine":
@@ -746,10 +753,11 @@ child_attempt :: proc(m: ^Machine, op: string, args: []Value, retry := false) ->
 }
 
 Io_Wait :: struct {
-	fiber: ^Fiber_T,
-	fd:    int,
-	op:    string,
-	args:  []Value,
+	fiber:   ^Fiber_T,
+	fd:      int,
+	op:      string,
+	args:    []Value,
+	writing: bool, // waits for fd to be writable (else readable)
 }
 
 // Nothing is runnable and fibers wait on descriptors: block until one is ready and retry those
@@ -762,7 +770,7 @@ poll_io :: proc(m: ^Machine, timeout_ms: int) {
 	for w in s.io_waits {
 		if w.fd >= 0 {
 			append(&fds, w.fd)
-			append(&writing, w.op == "childWrite" || w.op == "sockWrite" || w.op == "netFinishConnect")
+			append(&writing, w.writing)
 		} else do timed = true
 	}
 	timeout := timeout_ms
@@ -791,6 +799,7 @@ poll_io :: proc(m: ^Machine, timeout_ms: int) {
 				continue
 			}
 			s.io_waits[i].fd = fd
+			s.io_waits[i].writing = waits_writable(w.op, w.args)
 		}
 		i += 1
 	}
@@ -815,4 +824,10 @@ signal_waiter :: proc(m: ^Machine, sig: int) {
 	victim.pending = fmt.aprintf("%d", native.signal_status(sig))
 	victim.pending_code = "exit"
 	make_ready(m, victim, Unit_V{})
+}
+
+// See zvm/sched.odin, `waits_writable`.
+waits_writable :: proc(op: string, args: []Value) -> bool {
+	if op[0] == 'n' || op[0] == 's' do return op != "signalNext" && native.sock_waits_writable(int(args[0].(i64)))
+	return op == "childWrite"
 }

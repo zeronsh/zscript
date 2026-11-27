@@ -17,15 +17,19 @@ Io_Status :: enum u8 {
 
 // The reading side of a descriptor: bytes read ahead (a line may arrive in pieces).
 Rbuf :: struct {
-	fd:  posix.FD,
-	buf: [dynamic]u8,
-	eof: bool,
+	fd:         posix.FD,
+	buf:        [dynamic]u8,
+	eof:        bool,
+	tls:        rawptr, // a TLS session over fd (tls.odin), or nil
+	want_write: bool,   // the last Would_Block waits for fd to be writable (TLS may)
 }
 
 // The writing side: bytes accepted from the program, not yet taken by the descriptor.
 Wbuf :: struct {
-	fd:  posix.FD, // -1 once closed
-	buf: [dynamic]u8,
+	fd:         posix.FD, // -1 once closed
+	buf:        [dynamic]u8,
+	tls:        rawptr,
+	want_write: bool,
 }
 
 set_nonblocking :: proc(fd: posix.FD) {
@@ -37,6 +41,22 @@ set_nonblocking :: proc(fd: posix.FD) {
 @(private)
 rbuf_fill :: proc(r: ^Rbuf) -> (would_block: bool) {
 	chunk: [16384]u8
+	r.want_write = false
+	if r.tls != nil {
+		for {
+			n, eof, wb, ww := tls_read(r.tls, chunk[:])
+			if n > 0 {
+				append(&r.buf, ..chunk[:n])
+				continue // the library may hold more than the socket signals
+			}
+			if wb {
+				r.want_write = ww
+				return true
+			}
+			if eof do r.eof = true
+			return false
+		}
+	}
 	for {
 		n := posix.read(r.fd, raw_data(chunk[:]), len(chunk))
 		if n > 0 {
@@ -121,6 +141,22 @@ wbuf_write :: proc(w: ^Wbuf, data: string, first: bool) -> (msg: string, st: Io_
 			posix.sigwait(&pipe_set, &sig)
 		}
 		posix.pthread_sigmask(.SETMASK, &old, nil)
+	}
+	w.want_write = true
+	for len(w.buf) > 0 && w.tls != nil {
+		n, wb, ww, failed := tls_write(w.tls, w.buf[:])
+		if n > 0 {
+			remove_range(&w.buf, 0, n)
+			continue
+		}
+		if wb {
+			w.want_write = ww
+			return "", .Would_Block, int(w.fd)
+		}
+		if failed {
+			clear(&w.buf)
+			return "the other end closed the connection", .Closed, -1
+		}
 	}
 	for len(w.buf) > 0 {
 		n := posix.write(w.fd, raw_data(w.buf), uint(len(w.buf)))

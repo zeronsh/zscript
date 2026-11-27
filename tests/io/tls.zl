@@ -1,0 +1,20 @@
+-- TLS (spec §20.2), driven by run.sh against `openssl s_server` with a throwaway CA: https
+-- verifies the certificate against the trusted roots (`SSL_CERT_FILE` here), checks that it
+-- names the host, and a raw `Net.connectTls` socket is a Reader and a Writer like any other.
+fn firstLine(port: Int) -> Option<Bool> ! {Net, Async, Fail<NetError | IoError>}
+    -- closed when this returns: s_server serves one connection at a time
+    s = Net.connectTls("localhost", port)
+    writeText(s, "GET / HTTP/1.0\r\n\r\n")
+    s.readLine().map(l => l.startsWith("HTTP/1.0 200"))
+end
+
+fn main()
+    port = Env.get("ZL_TLS_PORT").andThen(p => p.toInt()).unwrapOr(0)
+    r = Http.get("https://localhost:{port}/")
+    print("https {r.status}")
+    print(firstLine(port))
+    handle print(Http.get("https://127.0.0.1:{port}/").status) with
+        fn Fail.raise(TlsFailed(m)) print("refused: {m.contains("mismatch")}") end
+        fn Fail.raise(e) print("other {e}") end
+    end
+end

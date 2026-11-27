@@ -41,6 +41,9 @@ Sock_Slot :: struct {
 	last_err:   string,
 	closed:     bool,
 	gen:        int,
+	tls:        rawptr, // the TLS session, once started
+	hs_write:   bool,   // the handshake waits for the socket to be writable
+	last_write: bool,   // the last Would_Block waits for writability
 }
 
 @(private)
@@ -147,9 +150,11 @@ net_connect_finish :: proc(id: int) -> (st: Io_Status, fd: int, err: Net_Err, ms
 	if s == nil do return .Closed, -1, .Failed, "the socket is closed"
 	for s.connecting {
 		p := posix.pollfd{fd = s.fd, events = {.OUT}}
+		s.last_write = true
 		if posix.poll(&p, 1, 0) <= 0 do return .Would_Block, int(s.fd), .None, ""
 		code: i32
 		n := posix.socklen_t(size_of(code))
+		s.last_write = true
 		posix.getsockopt(s.fd, posix.SOL_SOCKET, .ERROR, &code, &n)
 		if code == 0 {
 			s.connecting = false
@@ -221,7 +226,10 @@ net_accept :: proc(id: int) -> (conn: int, st: Io_Status, fd: int) {
 		}
 		e := posix.errno()
 		if e == .EINTR || e == .ECONNABORTED do continue
-		if e == .EAGAIN || e == .EWOULDBLOCK do return -1, .Would_Block, int(s.fd)
+		if e == .EAGAIN || e == .EWOULDBLOCK {
+			s.last_write = false
+			return -1, .Would_Block, int(s.fd)
+		}
 		return -1, .Closed, -1
 	}
 }
@@ -231,7 +239,9 @@ sock_read_line :: proc(id: int, allocator := context.allocator) -> (line: string
 	defer sync.mutex_unlock(&sock_lock)
 	s := sock_slot(id)
 	if s == nil do return "", .Closed, -1
-	return rbuf_line(&s.r, allocator)
+	line, st, fd = rbuf_line(&s.r, allocator)
+	s.last_write = s.r.want_write
+	return
 }
 
 sock_read :: proc(id: int, max: int, allocator := context.allocator) -> (data: string, st: Io_Status, fd: int) {
@@ -239,7 +249,9 @@ sock_read :: proc(id: int, max: int, allocator := context.allocator) -> (data: s
 	defer sync.mutex_unlock(&sock_lock)
 	s := sock_slot(id)
 	if s == nil do return "", .Closed, -1
-	return rbuf_read(&s.r, max, allocator)
+	data, st, fd = rbuf_read(&s.r, max, allocator)
+	s.last_write = s.r.want_write
+	return
 }
 
 // Exactly `n` bytes (fewer only at the end of the stream).
@@ -248,7 +260,9 @@ sock_read_exact :: proc(id: int, n: int, allocator := context.allocator) -> (dat
 	defer sync.mutex_unlock(&sock_lock)
 	s := sock_slot(id)
 	if s == nil do return "", .Closed, -1
-	return rbuf_read_exact(&s.r, n, allocator)
+	data, st, fd = rbuf_read_exact(&s.r, n, allocator)
+	s.last_write = s.r.want_write
+	return
 }
 
 sock_write :: proc(id: int, data: string, first: bool) -> (msg: string, st: Io_Status, fd: int) {
@@ -256,7 +270,9 @@ sock_write :: proc(id: int, data: string, first: bool) -> (msg: string, st: Io_S
 	defer sync.mutex_unlock(&sock_lock)
 	s := sock_slot(id)
 	if s == nil do return "the socket is closed", .Closed, -1
-	return wbuf_write(&s.w, data, first)
+	msg, st, fd = wbuf_write(&s.w, data, first)
+	s.last_write = s.w.want_write
+	return
 }
 
 // Ends the writing half (the peer reads the end of the stream); reading still works.
@@ -269,8 +285,44 @@ sock_shutdown_write :: proc(id: int) {
 	}
 }
 
+// Starts TLS on a connected socket (verifying that the certificate names `host`) or advances
+// its handshake: .Got, .Would_Block on `fd` (see sock_waits_writable), or .Closed with the
+// failure. Call again after each Would_Block.
+net_tls_step :: proc(id: int, host: string) -> (st: Io_Status, fd: int, msg: string) {
+	sync.mutex_lock(&sock_lock)
+	defer sync.mutex_unlock(&sock_lock)
+	s := sock_slot(id)
+	if s == nil do return .Closed, -1, "the socket is closed"
+	if s.tls == nil {
+		ssl, m := tls_client_new(int(s.fd), host)
+		if ssl == nil do return .Closed, -1, m
+		s.tls = ssl
+	}
+	hs, ww, m := tls_handshake(s.tls)
+	switch hs {
+	case .Got:
+		s.r.tls, s.w.tls = s.tls, s.tls // from now on reads and writes are encrypted
+		return .Got, -1, ""
+	case .Would_Block:
+		s.last_write = ww
+		return .Would_Block, int(s.fd), ""
+	case .Eof, .Closed:
+	}
+	return .Closed, -1, m
+}
+
+// Whether the operation that last reported Would_Block on this socket waits for it to be
+// writable (a write, a connect, or TLS needing to send while reading) rather than readable.
+sock_waits_writable :: proc(id: int) -> bool {
+	sync.mutex_lock(&sock_lock)
+	defer sync.mutex_unlock(&sock_lock)
+	s := sock_slot(id)
+	return s != nil && s.last_write
+}
+
 @(private)
 close_slot :: proc(s: ^Sock_Slot) {
+	if s.tls != nil do tls_free(s.tls)
 	if s.fd >= 0 do posix.close(s.fd)
 	delete(s.r.buf)
 	delete(s.w.buf)
