@@ -1,36 +1,80 @@
 package native
 
 import "core:crypto"
-import "core:crypto/hash"
-import "core:crypto/hmac"
+import "core:crypto/legacy/sha1"
+import "core:crypto/sha2"
 import "core:strings"
 
 // Digests, URLs and CSV for the prelude (spec §20.3), shared by both engines.
 
 // ---------------------------------------------------------------- crypto
 
-// algo: 1 SHA-256, 2 SHA-512, 3 SHA-1 (for protocols that require it, such as Git).
+// algo: 1 SHA-256, 2 SHA-512, 3 SHA-1 (for protocols that require it, such as Git). The
+// algorithms are called directly rather than through `core:crypto/hash`, whose dispatch
+// would link every algorithm Odin has into the runtime (spec §20.6, the runtime's size).
 digest :: proc(data: string, algo: i64, allocator := context.allocator) -> string {
-	a := algorithm(algo)
-	out := make([]u8, hash.DIGEST_SIZES[a], allocator)
-	hash.hash_bytes_to_buffer(a, transmute([]u8)data, out)
-	return string(out)
-}
-
-hmac_digest :: proc(key, msg: string, algo: i64, allocator := context.allocator) -> string {
-	a := algorithm(algo)
-	out := make([]u8, hash.DIGEST_SIZES[a], allocator)
-	hmac.sum(a, out, transmute([]u8)msg, transmute([]u8)key)
+	out := make([]u8, digest_size(algo), allocator)
+	hash_into(algo, {transmute([]u8)data}, out)
 	return string(out)
 }
 
 @(private)
-algorithm :: proc(algo: i64) -> hash.Algorithm {
+digest_size :: proc(algo: i64) -> int {
 	switch algo {
-	case 2: return .SHA512
-	case 3: return .Insecure_SHA1
+	case 2: return sha2.DIGEST_SIZE_512
+	case 3: return sha1.DIGEST_SIZE
 	}
-	return .SHA256
+	return sha2.DIGEST_SIZE_256
+}
+
+@(private)
+block_size :: proc(algo: i64) -> int {
+	return algo == 2 ? sha2.BLOCK_SIZE_512 : 64
+}
+
+// The digest of the concatenation of `parts`.
+@(private)
+hash_into :: proc(algo: i64, parts: []([]u8), out: []u8) {
+	switch algo {
+	case 2:
+		ctx: sha2.Context_512
+		sha2.init_512(&ctx)
+		for p in parts do sha2.update(&ctx, p)
+		sha2.final(&ctx, out)
+	case 3:
+		ctx: sha1.Context
+		sha1.init(&ctx)
+		for p in parts do sha1.update(&ctx, p)
+		sha1.final(&ctx, out)
+	case:
+		ctx: sha2.Context_256
+		sha2.init_256(&ctx)
+		for p in parts do sha2.update(&ctx, p)
+		sha2.final(&ctx, out)
+	}
+}
+
+// HMAC (RFC 2104): H((K ^ opad) || H((K ^ ipad) || msg)).
+hmac_digest :: proc(key, msg: string, algo: i64, allocator := context.allocator) -> string {
+	bs := block_size(algo)
+	ds := digest_size(algo)
+	k := make([]u8, bs, context.temp_allocator)
+	if len(key) > bs {
+		hash_into(algo, {transmute([]u8)key}, k[:ds])
+	} else {
+		copy(k, key)
+	}
+	ipad := make([]u8, bs, context.temp_allocator)
+	opad := make([]u8, bs, context.temp_allocator)
+	for i in 0 ..< bs {
+		ipad[i] = k[i] ~ 0x36
+		opad[i] = k[i] ~ 0x5c
+	}
+	inner := make([]u8, ds, context.temp_allocator)
+	hash_into(algo, {ipad, transmute([]u8)msg}, inner)
+	out := make([]u8, ds, allocator)
+	hash_into(algo, {opad, inner}, out)
+	return string(out)
 }
 
 secure_bytes :: proc(n: i64, allocator := context.allocator) -> string {
