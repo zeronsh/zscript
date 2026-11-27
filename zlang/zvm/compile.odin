@@ -130,6 +130,15 @@ compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_pre
 			if hd, ok := item.(^syntax.Handler_Decl); ok do compile_named_handler(p, chk, hd, m.file)
 		}
 	}
+	// abilities: every method may be called through CallA (implementations linked below)
+	for name, _ in chk.ability_methods {
+		if _, ok := p.ability_ids[name]; ok do continue
+		p.ability_ids[strings.clone(name)] = len(p.ability_methods)
+		ab := chk.abilities[chk.ability_methods[name]]
+		nargs := 0
+		for sig in ab.decl.sigs do if sig.name == name do nargs = len(sig.params)
+		append(&p.ability_methods, Ability_Method{name = strings.clone(name), nargs = nargs})
+	}
 	// hand-written instances of variant types: `print`, `==`, `<` and `compare` use them
 	for name, tm in p.types {
 		if tm.is_record do continue
@@ -157,6 +166,7 @@ compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_pre
 	}
 	p.val_cache = make([]Val, len(p.vals))
 	p.val_state = make([]u8, len(p.vals))
+	link_ability_impls(p)
 	return p
 }
 
@@ -1215,6 +1225,17 @@ compile_call :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Call_E, dest: int, tai
 	mark := f.next
 	n := len(v.args)
 	switch v.kind {
+	case .Ability:
+		base := alloc_n(f, n)
+		for a, i in v.args do compile_expr(f, a, base + i, false)
+		id, ok := f.p.ability_ids[v.target]
+		if !ok {
+			id = len(f.p.ability_methods)
+			f.p.ability_ids[strings.clone(v.target)] = id
+			append(&f.p.ability_methods, Ability_Method{name = strings.clone(v.target), nargs = n})
+		}
+		emit(f, .CallA, dest, id, base, e.span)
+		ret_or_move(f, dest, tail, e.span)
 	case .Global:
 		base := alloc_n(f, n)
 		for a, i in v.args do compile_expr(f, a, base + i, false)

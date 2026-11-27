@@ -2,6 +2,8 @@ package zvm
 
 import "../diag"
 import "../syntax"
+import "core:fmt"
+import "core:strings"
 
 Op :: enum u8 {
 	Nop,
@@ -62,6 +64,7 @@ Op :: enum u8 {
 	GeIK,        // R[a] = R[b] >= c
 	EqIK,        // R[a] = R[b] == c
 	NeIK,        // R[a] = R[b] != c
+	CallA,       // R[a] = ability method b on R[c] (R[c] ..): dispatched on R[c]'s type (§3.8)
 }
 
 Instr :: struct {
@@ -163,6 +166,45 @@ Program :: struct {
 	strings:  map[string]Val, // interned string constants
 	types:    map[string]Type_Meta, // declared types, for state migration on reload (§11.4)
 	instances: map[string]Instance_Fns, // hand-written show/compare/eq of variant types (§3.8)
+	ability_methods: [dynamic]Ability_Method, // CallA's table
+	ability_ids:     map[string]int,
+}
+
+Ability_Method :: struct {
+	name:  string,
+	nargs: int,
+	impls: map[string]int, // receiver type name → function id (`Circle` → `Circle.area`)
+}
+
+// Fills each ability method's implementations from the program's `T.method` functions.
+link_ability_impls :: proc(p: ^Program) {
+	for &am in p.ability_methods {
+		am.impls = make(map[string]int)
+		suffix := fmt.tprintf(".%s", am.name)
+		for key, id in p.fn_ids {
+			if strings.has_suffix(key, suffix) && !strings.contains(key[:len(key) - len(suffix)], ".") {
+				am.impls[strings.clone(key[:len(key) - len(suffix)])] = id
+			}
+		}
+	}
+}
+
+// The type name a value carries at run time ("" for records and functions).
+val_type_name :: proc(v: Val) -> string {
+	switch v.tag {
+	case .Unit:  return "Unit"
+	case .Int:   return "Int"
+	case .Float: return "Float"
+	case .Bool:  return "Bool"
+	case .Str:   return "String"
+	case .List:  return "List"
+	case .Ctor:  return as_ctor(v).ctor.type_name
+	case .Ref:   return "Ref"
+	case .Fiber: return "Fiber"
+	case .Chan:  return "Channel"
+	case .Rec, .Clo, .Cont, .Box:
+	}
+	return ""
 }
 
 Instance_Fns :: struct {

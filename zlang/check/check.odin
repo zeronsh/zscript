@@ -108,6 +108,11 @@ Hole_Info :: struct {
 
 Checker :: struct {
 	in_default:   string, // inferring the default of this record field (`Settings.fontSize`)
+	abilities:      map[string]Ability_Info,
+	ability_methods: map[string]string, // method name → its ability
+	constraints:    [dynamic]Constraint,
+	fn_constraints: map[string][dynamic]Fn_Constraint, // generalized: `where a: Shape`
+	cur_decl:       string, // the top-level declaration being inferred
 	in_union_ann: bool,   // reading a member of `Fail<...>`, where `T[A | B]` sets are allowed
 	rec_fields:   [dynamic]string, // exhaustiveness: the field universe of the current match
 	modules:      []^syntax.Module,
@@ -302,6 +307,11 @@ type_from_ann :: proc(c: ^Checker, te: ^syntax.Type_Expr, tvars: ^map[string]Typ
 			}
 			return con_slice(s, t.name, args)
 		}
+		if _, ok := c.abilities[t.name]; ok {
+			d := err(c, "Z0440", te.span, "`%s` is an ability, not a type", t.name)
+			diag.with_help(d, "write a type variable (`x: a`): the `%s` requirement is inferred and shown by `zl sig` as `where a: %s`", t.name, t.name)
+			return new_var(s, c.level)
+		}
 		if _, ok := c.effects[t.name]; ok {
 			d := err(c, "Z0207", te.span, "`%s` is an effect, not a type", t.name)
 			diag.with_help(d, "effects appear after `!` in a function type: `() -> Unit ! {%s}`", t.name)
@@ -443,7 +453,8 @@ register_decls :: proc(c: ^Checker, m: ^syntax.Module) {
 		_, b := c.types[name]
 		_, d := c.effects[name]
 		_, e := c.handlers[name]
-		if a || b || d || e {
+		_, f := c.abilities[name]
+		if a || b || d || e || f {
 			err(c, "Z0206", span, "`%s` is already declared", name)
 			return true
 		}
@@ -473,6 +484,18 @@ register_decls :: proc(c: ^Checker, m: ^syntax.Module) {
 			c.exports[c.file_prefix[m.file]] = ex
 		case ^syntax.Type_Decl:
 			if dup(c, it.name, it.span) do continue
+			if len(it.sigs) > 0 {
+				c.abilities[it.name] = Ability_Info{decl = it, file = m.file}
+				for sig in it.sigs {
+					if other, taken := c.ability_methods[sig.name]; taken {
+						d := err(c, "Z0438", sig.span, "`%s` is already a method of the ability `%s`; a method name belongs to one ability", sig.name, other)
+						_ = d
+						continue
+					}
+					c.ability_methods[sig.name] = it.name
+				}
+				continue
+			}
 			c.types[it.name] = Type_Info{decl = it, nparams = len(it.params), is_record = it.is_record, is_alias = it.alias != nil}
 		case ^syntax.Effect_Decl:
 			if dup(c, it.name, it.span) do continue
@@ -492,7 +515,7 @@ resolve_type_decls :: proc(c: ^Checker, m: ^syntax.Module) {
 	c.sink.current = m.file
 	for item in m.items {
 		td, ok := item.(^syntax.Type_Decl)
-		if !ok do continue
+		if !ok || !(td.name in c.types) do continue // abilities are not types of values
 		ti := &c.types[td.name]
 		if ti.decl != td do continue
 		saved := c.level
@@ -675,6 +698,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 	for m in modules do register_decls(c, m)
 	for m in modules do resolve_type_decls(c, m)
 	for m in modules do resolve_effect_decls(c, m)
+	resolve_abilities(c)
 
 	// Dependency graph over fns, handlers and top-level values → SCCs in dependency order.
 	nodes: [dynamic]Dep_Node
@@ -1084,6 +1108,7 @@ collect_expr :: proc(e: ^syntax.Expr, refs: ^map[string]bool, bound: ^map[string
 // a hint (spec §2.7: method constraints are solved once more is known, never by search).
 infer_scc :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int) {
 	clear(&c.method_hints)
+	cmark := len(c.constraints)
 	for _ in 0 ..< 3 {
 		diag_mark := len(c.sink.diags)
 		err_mark := c.sink.error_count
@@ -1111,6 +1136,7 @@ infer_scc :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int) {
 		}
 		if !learned do break
 		// discard the failed pass: its diagnostics and holes are recomputed
+		resize(&c.constraints, cmark)
 		resize(&c.sink.diags, diag_mark)
 		c.sink.error_count = err_mark
 		resize(&c.holes, hole_mark)
@@ -1134,10 +1160,12 @@ infer_scc_pass :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int) {
 			g.ty = fun(&c.s, ps, new_var(&c.s, c.level), new_var(&c.s, c.level, true))
 		}
 	}
+	constraints_mark := len(c.constraints)
 	for i in scc {
 		n := nodes[i]
 		c.cur_file = n.file
 		c.sink.current = n.file
+		c.cur_decl = n.key
 		switch n.kind {
 		case .Fn:
 			g := &c.globals[n.key]
@@ -1175,6 +1203,8 @@ infer_scc_pass :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int) {
 			g.done = true
 		}
 	}
+	solve_constraints(c, constraints_mark)
+	c.cur_decl = ""
 }
 
 // Applies numeric defaulting (unresolved → Int) and validates operator constraints.

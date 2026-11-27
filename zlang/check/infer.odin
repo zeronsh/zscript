@@ -169,7 +169,7 @@ infer_ident :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Ident_E) -> Type_Id
 	}
 	if key, g, ok := resolve_global(c, v.name); ok {
 		v.key = key
-		t := instantiate(s, g.ty, c.level)
+		t := instantiate_global(c, key, g.ty, e.span)
 		switch g.kind {
 		case .Fn:
 			v.res = .Global_Fn
@@ -474,7 +474,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> Type_Id {
 			}
 		}
 		if key, g, ok := resolve_global(c, name); ok && (g.kind == .Fn || g.kind == .Builtin) {
-			t := instantiate(s, g.ty, c.level)
+			t := instantiate_global(c, key, g.ty, e.span)
 			fn := node(s, t)
 			v.kind = g.kind == .Fn ? .Global : .Builtin
 			v.target = key
@@ -624,6 +624,9 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 		key := fmt.tprintf("%s.%s", on.name, f.name)
 		if g, ok := c.globals[key]; ok && g.kind == .Fn do target = strings.clone(key)
 	} else if on.kind == .Var {
+		if ab, isab := c.ability_methods[f.name]; isab {
+			if _, hinted := c.method_hints[f.name_span.lo]; !hinted do return infer_ability_call(c, e, v, f, ot, ab), true
+		}
 		if owners, ok := c.methods[f.name]; ok {
 			if hint, ok2 := c.method_hints[f.name_span.lo]; ok2 {
 				target = fmt.aprintf("%s.%s", hint, f.name)
@@ -668,7 +671,7 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 		return s.t_error, true
 	}
 	g := c.globals[target]
-	t := instantiate(s, g.ty, c.level)
+	t := instantiate_global(c, target, g.ty, e.span)
 	fn := node(s, t)
 	// rewrite into a direct call with the receiver as the first argument
 	obj := f.object

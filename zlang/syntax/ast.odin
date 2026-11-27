@@ -100,6 +100,8 @@ Call_Kind :: enum u8 {
 	Op,      // effect operation
 	Builtin,
 	Resume,  // resume(k) inside a control clause
+	Ability, // `x.area()` on a receiver whose type is only known to have the ability (§3.8):
+	         // dispatched on the value's type at run time; `target` is the method name
 }
 
 Call_E :: struct {
@@ -344,6 +346,15 @@ Ctor_Decl :: struct {
 	names:  [dynamic]string,
 }
 
+// A method signature of an ability: `fn area(self) -> Float`.
+Ability_Sig :: struct {
+	name:   string,
+	span:   Span,
+	params: [dynamic]Param, // the first is `self`
+	ret:    ^Type_Expr,
+	eff:    ^Row_T,
+}
+
 Type_Decl :: struct {
 	name:      string,
 	span:      Span,
@@ -351,6 +362,7 @@ Type_Decl :: struct {
 	ctors:     [dynamic]Ctor_Decl,
 	fields:    [dynamic]Field_T, // record alias
 	is_record: bool,
+	sigs:      [dynamic]Ability_Sig, // an ability (§3.8): a type whose body is only signatures
 	alias:     ^Type_Expr,       // `type X = T`
 	doc:       string,
 }

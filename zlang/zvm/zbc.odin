@@ -17,7 +17,7 @@ import "core:strings"
 // in range; code cannot run off its end). The typed-register verification of §8.7, which
 // would make untrusted ZBC memory-safe, is not implemented yet: load only ZBC you built.
 
-ZBC_MAGIC :: "ZBC2" // 2: hand-written instances table
+ZBC_MAGIC :: "ZBC3" // 2: hand-written instances; 3: ability method table
 
 Source_File :: struct {
 	path, text: string,
@@ -214,6 +214,12 @@ serialize :: proc(p: ^Program, sources: []Source_File) -> []u8 {
 				w_clause(&w, cd.src)
 			}
 		}
+	}
+	// ability methods (CallA's table; implementations are relinked from function names)
+	w_u32(&w, u32(len(p.ability_methods)))
+	for am in p.ability_methods {
+		w_str(&w, am.name)
+		w_u32(&w, u32(am.nargs))
 	}
 	// hand-written instances of variant types (§3.8), sorted for a deterministic image
 	inst_names := make([dynamic]string, context.temp_allocator)
@@ -513,6 +519,14 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 		}
 		append(&p.handles, d)
 	}
+	n_ab := r_count(&r)
+	for _ in 0 ..< n_ab {
+		am := Ability_Method{name = r_str(&r), nargs = int(r_u32(&r))}
+		if am.nargs < 1 || am.nargs > 255 do r.bad = true
+		p.ability_ids[am.name] = len(p.ability_methods)
+		append(&p.ability_methods, am)
+	}
+	link_ability_impls(p)
 	n_inst := r_count(&r)
 	for _ in 0 ..< n_inst {
 		name := r_str(&r)
@@ -535,6 +549,9 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 
 // One linear pass over every instruction of every function.
 verify :: proc(p: ^Program) -> string {
+	for am in p.ability_methods {
+		for _, id in am.impls do if p.fns[id].nparams != am.nargs do return fmt.tprintf("ability method `%s`: an implementation has the wrong arity", am.name)
+	}
 	all := make([dynamic]^Proto, context.temp_allocator)
 	for pr in p.protos do append(&all, pr)
 	for pr in p.fns do append(&all, pr)
@@ -569,7 +586,7 @@ verify_proto :: proc(p: ^Program, pr: ^Proto) -> string {
 	}
 	switch pr.code[n - 1].op {
 	case .Ret, .Jmp, .TailCall, .Hole, .MatchFail:
-	case .AddIK, .SubIK, .LtIK, .LeIK, .GtIK, .GeIK, .EqIK, .NeIK:
+	case .AddIK, .SubIK, .LtIK, .LeIK, .GtIK, .GeIK, .EqIK, .NeIK, .CallA:
 		return "code can run past its end"
 	case .Nop, .Move, .LoadK, .LoadInt, .LoadUnit, .LoadBool, .LoadGFn, .LoadGVal, .LoadBuiltin, .LoadCtorFn, .LoadSelf, .LoadCap, .LoadCapBox, .StoreCapBox, .Box, .LoadBox, .StoreBox, .Closure, .AddI, .SubI, .MulI, .DivI, .ModI, .AddW, .SubW, .MulW, .NegI, .AddF, .SubF, .MulF, .DivF, .ModF, .NegF, .Eq, .Ne, .LtI, .LeI, .LtF, .LeF, .LtS, .LeS, .LtV, .LeV, .ConcatS, .ConcatL, .Not, .JmpF, .JmpT, .NewList, .Index, .NewRec, .UpdRec, .GetField, .NewCtor, .TestCtor, .GetArg, .TestLen, .TestLenGe, .ListGet, .ListRest, .Interp, .Call, .CallV, .CallB, .TailCallV, .Perform, .Handle:
 		return "code can run past its end"
@@ -578,6 +595,8 @@ verify_proto :: proc(p: ^Program, pr: ^Proto) -> string {
 		a := u32(ins.a)
 		switch ins.op {
 		case .Nop:
+		case .CallA:
+			if int(ins.b) >= len(p.ability_methods) || !R(pr, a) || !W(pr, ins.c, p.ability_methods[ins.b].nargs) do return fmt.tprintf("pc %d: ability call", pc)
 		case .Move, .Not, .NegI, .NegF, .LoadBox, .StoreBox, .AddIK, .SubIK, .LtIK, .LeIK, .GtIK, .GeIK, .EqIK, .NeIK:
 			if !R(pr, a) || !R(pr, ins.b) do return fmt.tprintf("pc %d: register out of range", pc)
 		case .LoadK:

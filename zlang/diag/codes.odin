@@ -255,6 +255,25 @@ explicitly (m.show()), or make the type nominal so the instance applies everywhe
     type Money
         Money(cents: Int)
     end`},
+	{"Z0437", "malformed ability", `An ability is a type whose body is method signatures; each takes self first and
+declares the types of its other parameters:
+
+    type Shape
+        fn area(self) -> Float
+        fn scale(self, by: Float) -> Shape
+    end`},
+	{"Z0438", "type does not implement an ability", `A value whose type is only known to have an ability (s.area() in a generic
+function) was given a type that lacks it. Implement every method on the type:
+
+    fn Circle.area(c) ... end
+
+Only variant and built-in types can implement abilities: a record value carries no
+type at run time. Wrap a record in a variant: type Box  Box(...) end.`},
+	{"Z0439", "undetermined ability type", `An ability method is called on a value whose type is never fixed, so there is no
+way to choose the implementation. Annotate the value where it is introduced.`},
+	{"Z0440", "ability used as a type", `Abilities constrain types; they are not types themselves. Write a type variable
+and let inference add the requirement: fn report(s: a) ... s.area() ... end gives
+report : (a) -> String where a: Shape.`},
 	{"Z0940", "host call refused (embedding)", `zl_call checks arguments against the function's inferred parameter types before
 running anything: the host boundary is typed (spec §12.2). Pass the right zl_value tag,
 or check the signature with zl sig.`},

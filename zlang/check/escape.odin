@@ -259,6 +259,9 @@ esc_expr :: proc(x: ^Esc, e: ^syntax.Expr, pos: Pos) {
 		esc_block(x, &v, pos)
 	case syntax.Call_E:
 		switch v.kind {
+		case .Ability:
+			// the implementation is chosen at run time: its arguments may be kept
+			for a in v.args do esc_expr(x, a, .Escaping)
 		case .Global:
 			modes := c.modes[v.target]
 			for a, i in v.args {

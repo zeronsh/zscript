@@ -131,6 +131,17 @@ s = Settings({ theme: "dark" })   -- or Settings(theme: "dark"): the defaults ar
 o.unwrapOr(default)   o.map(f)   o.isSome()     -- Option<T>: Some(x) / None
 ```
 
+An *ability* names methods that several types implement; generic code calls them and the requirement is inferred:
+
+```
+type Shape
+    fn area(self) -> Float
+end
+fn Circle.area(c) ... end               -- each variant type implements it with methods
+fn total(xs: List<a>) xs.map(x => x.area()).sum() end
+-- zl sig:  total : (List<a>) -> Float where a: Shape
+```
+
 Printing, `==`, `<` and sorting are derived for every type. To change them for a variant type, write its instance; it then applies everywhere:
 
 ```

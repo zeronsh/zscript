@@ -326,6 +326,23 @@ parse_type_decl :: proc(p: ^Parser) -> ^Type_Decl {
 				expect(p, .RParen, "to close the constructor fields")
 			}
 			append(&td.ctors, c)
+		} else if t.kind == .Fn {
+			// an ability's method signature: `fn area(self) -> Float` (no body)
+			advance(p)
+			name := expect(p, .Ident, "for the method name")
+			sig := Ability_Sig{name = text(p, name), span = name.span}
+			expect(p, .LParen, "after the method name")
+			sig.params = parse_params(p, .RParen)
+			expect(p, .RParen, "to close the parameters")
+			if accept(p, .Arrow) {
+				sig.ret = parse_type(p)
+				if accept(p, .Bang) do sig.eff = parse_row(p)
+			}
+			if len(sig.params) == 0 || sig.params[0].name != "self" {
+				d := diag.error(p.sink, "Z0437", name.span, "an ability method takes `self` first: `fn %s(self, ...)`", sig.name)
+				_ = d
+			}
+			append(&td.sigs, sig)
 		} else if t.kind == .Ident && peek(p, 1).kind == .Colon {
 			advance(p)
 			advance(p)
@@ -343,6 +360,9 @@ parse_type_decl :: proc(p: ^Parser) -> ^Type_Decl {
 	td.span = diag.span_join(start.span, e.span)
 	if td.is_record && len(td.ctors) > 0 {
 		diag.error(p.sink, "Z0117", td.span, "a type is either a record (fields) or a variant (constructors), not both")
+	}
+	if len(td.sigs) > 0 && (td.is_record || len(td.ctors) > 0) {
+		diag.error(p.sink, "Z0117", td.span, "an ability (method signatures) has no fields or constructors; implement it with `fn T.method(self, ...)` on each type")
 	}
 	return td
 }

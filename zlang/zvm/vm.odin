@@ -737,6 +737,19 @@ run :: proc(vm: ^VM) -> Val {
 				regs[a] = vstr(strings.to_string(sb))
 				f = &vm.frames[fi]
 				if vm.defect != nil do return UNIT
+			case .CallA:
+				// an ability method: the implementation for the receiver's type (spec §3.8)
+				am := &p.ability_methods[ins.b]
+				recv := regs[base + int(ins.c)]
+				id, found := am.impls[val_type_name(recv)]
+				if !found {f.pc = pc; fail(vm, "Z0917", "no `%s` for `%s`", am.name, show(recv)); return UNIT}
+				callee := resolve_fn(vm, p.fns[id])
+				nb := base + int(ins.c)
+				if nb + callee.nregs + 1 >= len(regs) {f.pc = pc; fail(vm, "Z0912", "stack overflow (recursion too deep)"); return UNIT}
+				f.pc = pc
+				note_top(vm, nb + callee.nregs)
+				append(&vm.frames, Frame{proto = callee, base = nb, dest = int(ins.a), caps = f.caps})
+				break inner
 			case .Call:
 				callee := resolve_fn(vm, p.fns[ins.b])
 				nb := base + int(ins.c)

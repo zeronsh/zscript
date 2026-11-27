@@ -466,7 +466,9 @@ collect_sigs :: proc(s: ^Session) -> [dynamic]Sig {
 			g, ok := c.globals[key]
 			if !ok || g.fn_decl != it do continue
 			sg := Sig{kind = "fn", name = key, doc = it.doc}
-			sg.type_s = check.type_string(&c.s, g.ty)
+			n: check.Namer
+			sg.type_s = check.type_string(&c.s, g.ty, &n)
+			sg.type_s = fmt.aprintf("%s%s", sg.type_s, check.constraint_suffix(c, key, &n))
 			fnode := check.node(&c.s, g.ty)
 			if fnode.kind == .Fun {
 				for l in check.row_labels(&c.s, fnode.b) do append(&sg.effects, strings.clone(l))
@@ -518,7 +520,20 @@ collect_sigs :: proc(s: ^Session) -> [dynamic]Sig {
 		case ^syntax.Type_Decl:
 			sg := Sig{kind = "type", name = it.name, doc = it.doc}
 			tb := strings.builder_make()
-			if it.is_record {
+			if len(it.sigs) > 0 {
+				sg.kind = "ability"
+				for sig, i in it.sigs {
+					if i > 0 do strings.write_string(&tb, "; ")
+					strings.write_string(&tb, sig.name)
+					strings.write_byte(&tb, '(')
+					for p, j in sig.params {
+						if j > 0 do strings.write_string(&tb, ", ")
+						if p.ann != nil do fmt.sbprintf(&tb, "%s: %s", p.name, type_expr_string(p.ann))
+						else do strings.write_string(&tb, p.name)
+					}
+					fmt.sbprintf(&tb, ") -> %s", sig.ret != nil ? type_expr_string(sig.ret) : "Unit")
+				}
+			} else if it.is_record {
 				strings.write_string(&tb, "{ ")
 				for f, i in it.fields {
 					if i > 0 do strings.write_string(&tb, ", ")
@@ -664,6 +679,7 @@ cmd_sig :: proc(args: []string, json: bool) -> int {
 			case "fn":      fmt.printf("fn %s : %s\n", sg.name, sg.type_s)
 			case "handler": fmt.printf("handler %s : %s\n", sg.name, sg.type_s)
 			case "type":    fmt.printf("type %s = %s\n", sg.name, sg.type_s)
+			case "ability": fmt.printf("ability %s {{ %s }}\n", sg.name, sg.type_s)
 			case "effect":  fmt.printf("effect %s {{ %s }}\n", sg.name, sg.type_s)
 			case "value":   fmt.printf("%s : %s\n", sg.name, sg.type_s)
 			case "import":  fmt.printf("%s = import(%q)\n", sg.name, sg.type_s)

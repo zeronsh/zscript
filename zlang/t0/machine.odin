@@ -371,7 +371,7 @@ eval_step :: proc(m: ^Machine, st: ^State) {
 		switch v.kind {
 		case .Value, .Unresolved, .Resume:
 			go(st, v.callee, env, push(k, Frame{kind = .Callee, env = env, expr = e}))
-		case .Global, .Ctor, .Op, .Builtin:
+		case .Global, .Ctor, .Op, .Builtin, .Ability:
 			if len(v.args) == 0 {
 				dispatch_call(m, st, e, &v, nil, nil, env, k)
 			} else {
@@ -714,6 +714,15 @@ build_record :: proc(spread: ^Record_V, fields: []syntax.Field_Init, vals: []Val
 @(private)
 dispatch_call :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, ce: ^syntax.Call_E, args: []Value, callee: Value, env: ^Env, k: ^Frame) {
 	switch ce.kind {
+	case .Ability:
+		// dispatch on the receiver's type (spec §3.8)
+		key := fmt.tprintf("%s.%s", runtime_head(m, args[0]), ce.target)
+		decl, ok := m.fns[key]
+		if !ok {
+			fail(m, "Z0917", e.span, "no `%s` for `%s`", ce.target, show(args[0]))
+			return
+		}
+		call_decl(m, st, decl, args, env.caps, k)
 	case .Global:
 		decl, ok := m.fns[ce.target]
 		if !ok {
