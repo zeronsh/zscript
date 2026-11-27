@@ -32,4 +32,11 @@ fn main()
     print("{Ok(1).unwrapOr(0)} {Err("x").isOk()} {Ok(2).map(x => x * 3)}")
     print(handle port("8080") with fn Fail.raise(BadPort(_)) -1 end end)
     print(handle "{port("80x")}" with fn Fail.raise(BadPort(p)) "bad port: {p}" end end)
+    -- text and numbers
+    print("7".padStart(3, "0") ++ "|" ++ "ab".padEnd(5, ".-"))
+    print("Hé".codes())
+    print(String.fromCodes([72, 233, 33]) ++ " " ++ "abc".reverse())
+    print([2.5.round(), (-2.5).round(), 2.7.floor(), (-2.1).ceil()])
+    print("{15.clamp(0, 10)} {2.pow(10)} {1.5.clamp(0.0, 1.0)}")
+    print([1, 2, 3].join("+"))
 end

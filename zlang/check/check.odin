@@ -678,6 +678,8 @@ register_builtins :: proc(c: ^Checker) {
 	builtin(c, "to_int", {F}, I)
 	builtin(c, "sqrt", {F}, F)
 	builtin(c, "floor", {F}, F)
+	builtin(c, "str_codes", {S}, list_of(s, I))
+	builtin(c, "str_from_codes", {list_of(s, I)}, S)
 }
 
 // ---------------------------------------------------------------- program

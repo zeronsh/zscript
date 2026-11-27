@@ -1283,7 +1283,7 @@ builtin_arity :: proc(name: string) -> int {
 	switch name {
 	case "compare":
 		return 2
-	case "show", "panic", "assert", "list_len", "str_len", "str_chars", "str_trim", "to_float", "to_int", "sqrt", "floor", "str_to_upper", "str_to_lower", "ref_new", "ref_get", "cleanup_push":
+	case "show", "panic", "assert", "list_len", "str_len", "str_chars", "str_trim", "to_float", "to_int", "sqrt", "floor", "str_to_upper", "str_to_lower", "ref_new", "ref_get", "cleanup_push", "str_codes", "str_from_codes":
 		return 1
 	case "list_get", "list_push", "str_split", "str_join", "str_contains", "ref_set", "str_index_of", "str_starts_with", "str_ends_with":
 		return 2
@@ -1433,6 +1433,27 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		return vfloat(math.sqrt(args[0].f)), true
 	case "floor":
 		return vfloat(math.floor(args[0].f)), true
+	case "str_codes":
+		s := as_str(args[0])
+		items := gc_vals(utf8.rune_count_in_string(s))
+		i := 0
+		for r in s {
+			items[i] = vint(i64(r))
+			i += 1
+		}
+		l := gc_new(List_O, .List)
+		l.items = items
+		return vptr(.List, l), true
+	case "str_from_codes":
+		b := strings.builder_make(context.temp_allocator)
+		for x in as_list(args[0]).items {
+			if x.i < 0 || x.i > 0x10FFFF || (x.i >= 0xD800 && x.i <= 0xDFFF) {
+				fail(vm, "Z0904", "%d is not a Unicode code point", x.i)
+				return UNIT, false
+			}
+			strings.write_rune(&b, rune(x.i))
+		}
+		return vstr(strings.to_string(b)), true
 	case "str_index_of":
 		i := strings.index(as_str(args[0]), as_str(args[1]))
 		if i < 0 do return vint(-1), true

@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 
 builtin_arity :: proc(name: string) -> int {
 	switch name {
-	case "ref_new", "ref_get", "cleanup_push":
+	case "ref_new", "ref_get", "cleanup_push", "str_codes", "str_from_codes":
 		return 1
 	case "ref_set", "compare":
 		return 2
@@ -176,6 +176,23 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 		return math.sqrt(args[0].(f64)), true
 	case "floor":
 		return math.floor(args[0].(f64)), true
+	case "str_codes":
+		items := make([dynamic]Value)
+		for r in args[0].(string) do append(&items, i64(r))
+		l := new(List_V)
+		l.items = items[:]
+		return l, true
+	case "str_from_codes":
+		b := strings.builder_make()
+		for x in args[0].(^List_V).items {
+			n := x.(i64)
+			if n < 0 || n > 0x10FFFF || (n >= 0xD800 && n <= 0xDFFF) {
+				fail(m, "Z0904", span, "%d is not a Unicode code point", n)
+				return nil, false
+			}
+			strings.write_rune(&b, rune(n))
+		}
+		return strings.to_string(b), true
 	}
 	fail(m, "Z0911", span, "internal: unknown builtin `%s`", name)
 	return nil, false

@@ -992,6 +992,34 @@ fn String.repeat(s, n)
     out
 end
 
+--- Pads to `width` characters with `fill` on the left: `"7".padStart(3, "0")` is "007".
+fn String.padStart(s: String, width: Int, fill: String) -> String
+    n = width - s.len()
+    if n <= 0 or fill.isEmpty() then s else fill.repeat(n).slice(0, n) ++ s end
+end
+
+--- Pads to `width` characters with `fill` on the right: `"ab".padEnd(4, ".")` is "ab..".
+fn String.padEnd(s: String, width: Int, fill: String) -> String
+    n = width - s.len()
+    if n <= 0 or fill.isEmpty() then s else s ++ fill.repeat(n).slice(0, n) end
+end
+
+--- The Unicode code points: `"Hi".codes()` is `[72, 105]`. (A character is a one-character
+--- String; there is no separate Char type.)
+fn String.codes(s: String) -> List<Int>
+    str_codes(s)
+end
+
+--- The string with these code points: `String.fromCodes([72, 105])` is "Hi".
+fn String.fromCodes(cs: List<Int>) -> String
+    str_from_codes(cs)
+end
+
+--- The characters in reverse order.
+fn String.reverse(s: String) -> String
+    s.chars().reverse().join("")
+end
+
 --- The integer it spells, if any: `"42".toInt()` is `Some(42)`.
 fn String.toInt(s)
     str_to_int(s)
@@ -1042,4 +1070,39 @@ end
 --- Square root.
 fn Float.sqrt(x)
     sqrt(x)
+end
+
+--- The largest Int not above `x`.
+fn Float.floor(x: Float) -> Int
+    floor(x).toInt()
+end
+
+--- The smallest Int not below `x`.
+fn Float.ceil(x: Float) -> Int
+    0 - floor(0.0 - x).toInt()
+end
+
+--- The nearest Int; halves round away from zero (`2.5.round()` is 3).
+fn Float.round(x: Float) -> Int
+    if x < 0.0 then 0 - floor(0.5 - x).toInt() else floor(x + 0.5).toInt() end
+end
+
+--- `x` limited to `lo..=hi`.
+fn Float.clamp(x: Float, lo: Float, hi: Float) -> Float
+    if x < lo then lo else if x > hi then hi else x end
+end
+
+--- `n` limited to `lo..=hi`.
+fn Int.clamp(n: Int, lo: Int, hi: Int) -> Int
+    if n < lo then lo else if n > hi then hi else n end
+end
+
+--- `n` to the power `e` (e >= 0); overflow is a defect.
+fn Int.pow(n: Int, e: Int) -> Int
+    if e < 0 then panic("Int.pow: negative exponent {e}") end
+    powGo(n, e, 1)
+end
+
+fn powGo(b, e, acc)
+    if e == 0 then acc else powGo(b, e - 1, acc * b) end
 end
