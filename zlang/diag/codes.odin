@@ -197,6 +197,22 @@ is still an Option<User>. A match rebinds the name to the value inside (refineme
         Some(user) then print(user.name)
         None then ()
     end`},
+	{"Z0132", "class", `Zlang has no classes. The data is a record type, a constructor builds it, and
+methods are functions of the type, called on a value:
+    type Point = { x: Float, y: Float }
+    fn Point.new(x: Float, y: Float) -> Point { x, y } end
+    fn Point.norm(self) sqrt(self.x * self.x + self.y * self.y) end
+    p = Point.new(3.0, 4.0)
+    print(p.norm())
+fn T.show(self) is how a value prints (Python's __str__). There is no inheritance:
+share behaviour through functions or an ability.`},
+	{"Z0133", "method changes self", `Zlang values don't change in place: a method that would assign self.f returns
+the new value instead, and the caller keeps it.
+    fn Account.deposit(self, amount: Int) -> Account
+        { ...self, balance: self.balance + amount }
+    end
+    acct = acct.deposit(50)
+Shared, mutable state that many parts of a program change lives in a Ref.`},
 	{"Z0453", "main returns a value", `main returns Unit, or an Int that becomes the process's exit status (spec
 §20.1). It may also raise: an error that reaches the top is printed to stderr
 and the exit status is 1.

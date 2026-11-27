@@ -1,0 +1,31 @@
+type Point
+    Point(x: Float, y: Float)
+end
+
+fn Point.dist(self, other: Point) -> Float
+    sqrt((self.x - other.x).pow(2) + (self.y - other.y).pow(2))
+end
+
+fn Point.show(self)
+    "({self.x}, {self.y})"
+end
+
+type Circle
+    Circle(center: Point, radius: Float)
+end
+
+fn Circle.area(self) -> Float
+    Float.pi * self.radius.pow(2)
+end
+
+fn Circle.contains(self, p: Point) -> Bool
+    self.center.dist(p) <= self.radius
+end
+
+fn main()
+    c = Circle(Point(0, 0), 2)
+    print("area: {c.area():.2}")
+    [Point(1, 1), Point(3, 0)].each do |p|
+        print("{p} {c.contains(p)}")
+    end
+end

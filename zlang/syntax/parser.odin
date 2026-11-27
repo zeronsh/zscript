@@ -184,6 +184,11 @@ parse_item :: proc(p: ^Parser) -> (Item, bool) {
 			advance(p)
 			return parse_item(p)
 		}
+		if text(p, t) == "class" && peek(p, 1).kind == .Upper && (peek(p, 2).kind == .Colon || peek(p, 2).kind == .LParen) {
+			// `class Point:` (Python)
+			if it, ok := py_class(p); ok do return it, true
+			return nil, false
+		}
 		if (text(p, t) == "struct" || text(p, t) == "class" || text(p, t) == "record" || text(p, t) == "interface") && peek(p, 1).kind == .Upper && peek(p, 2).kind == .LBrace {
 			// Rust's, C's, Swift's `struct Person { name: String }`; TypeScript's
 			// `interface Todo { id: number; title: string }`
@@ -364,8 +369,10 @@ parse_fn :: proc(p: ^Parser, local: bool) -> ^Fn_Decl {
 	expect(p, .LParen, "after the function name")
 	f.params = parse_params(p, .RParen)
 	close_paren := expect(p, .RParen, "to close the parameter list")
-	if text(p, start) == "def" && at(p, .Colon) && peek(p, 1).kind == .Newline && python_body_ahead(p, start) {
-		// `def f(x):` (Python): the body is the lines indented below it, closed with `end`
+	python_def :: proc(p: ^Parser, f: ^Fn_Decl, start: Token) -> bool {
+		if !(text(p, start) == "def" && at(p, .Colon) && peek(p, 1).kind == .Newline && python_body_ahead(p, start)) do return false
+		// `def f(x):`, `def f(x) -> int:` (Python): the body is the lines indented below it,
+		// closed with `end`
 		colon := advance(p)
 		d := diag.error(p.sink, "Z0110", colon.span, "a function body runs until `end`")
 		_ = d
@@ -380,8 +387,9 @@ parse_fn :: proc(p: ^Parser, local: bool) -> ^Fn_Decl {
 		append(&fix.edits, close)
 		append(&p.sink.diags[di].fixes, fix)
 		f.span = diag.span_join(start.span, prev_span(p))
-		return f
+		return true
 	}
+	if python_def(p, f, start) do return f
 	if at(p, .LParen) && peek(p).span.lo > close_paren.span.hi && go_results_ahead(p) {
 		// `(Person, error)` (Go): one result; failure is raised, not returned
 		open := advance(p)
@@ -421,6 +429,7 @@ parse_fn :: proc(p: ^Parser, local: bool) -> ^Fn_Decl {
 	} else if accept(p, .Arrow) {
 		f.ret_ann = parse_type(p)
 		if accept(p, .Bang) do f.eff_ann = parse_row(p)
+		if python_def(p, f, start) do return f
 	}
 	stray_do(p, "a function")
 	brace_body := at(p, .LBrace) && (peek(p, 1).kind == .Newline || peek(p, 1).kind == .EOF)
@@ -1253,6 +1262,209 @@ Wg_Open :: struct {
 	depth: int,
 }
 
+// `class Point:` (Python) with an `__init__` that sets fields from its parameters: the record
+// type `type Point = { x: Float, y: Float }`, the constructor `fn Point.new(x, y)` (a call
+// `Point(0, 0)` becomes `Point.new(0, 0)`, in the checker), and each method `fn Point.m(self, …)`
+// (`__str__` and `__repr__` are `show`). A method that assigns `self.f` can't be rewritten:
+// Zlang values don't change in place, so it must return the new value (Z0133). Inheritance
+// and class attributes are reported without a fix.
+@(private)
+py_class :: proc(p: ^Parser) -> (Item, bool) {
+	kw := advance(p)
+	name_tok := advance(p)
+	name := text(p, name_tok)
+	// the diagnostic comes first, so its rewrite is chosen before the methods' own fixes
+	d := diag.error(p.sink, "Z0132", kw.span, "Zlang has no classes: `%s` is a record type with functions", name)
+	di := len(p.sink.diags) - 1
+	diag.with_help(d, "`type %s = {{ … }}` holds the data; `fn %s.new(…)` builds one; methods are `fn %s.m(self, …)`", name, name, name)
+	convertible := true
+	if accept(p, .LParen) {
+		bases := ""
+		for !at(p, .RParen) && !at(p, .EOF) do bases = fmt.tprintf("%s%s", bases, text(p, advance(p)))
+		accept(p, .RParen)
+		if bases != "" && bases != "object" {
+			convertible = false
+			diag.with_note(&p.sink.diags[di], "Zlang has no inheritance: give `%s` the fields it needs, and share behaviour through functions or an ability", name)
+		}
+	}
+	header_end := peek(p).span.hi // the `:`
+	if !accept(p, .Colon) || !at(p, .Newline) {
+		skip_line(p)
+		return nil, false
+	}
+	class_indent := line_indent(p, kw)
+	methods := make([dynamic]^Fn_Decl, context.temp_allocator)
+	for {
+		skip_nl(p)
+		if at(p, .EOF) || line_indent(p, peek(p)) <= class_indent do break
+		t := peek(p)
+		if t.kind == .String {
+			advance(p) // a docstring
+			continue
+		}
+		if t.kind == .Ident && text(p, t) == "pass" {
+			advance(p)
+			continue
+		}
+		if (t.kind == .Ident && text(p, t) == "def") || t.kind == .Fn {
+			it, ok := parse_item(p)
+			if fd, isfn := it.(^Fn_Decl); ok && isfn do append(&methods, fd)
+			continue
+		}
+		// a class attribute, a decorator, a nested class
+		convertible = false
+		diag.with_note(&p.sink.diags[di], "`%s` isn't a method: class attributes become fields or top-level values", text(p, t))
+		skip_line(p)
+	}
+	init: ^Fn_Decl
+	for m in methods do if m.name == "__init__" do init = m
+	// the fields, from `self.f = value` statements of `__init__` (desugared to `self = { ...self, f: value }`)
+	Field :: struct {
+		name:  string,
+		value: ^Expr,
+		ty:    string, // its type's source text
+	}
+	fields := make([dynamic]Field, context.temp_allocator)
+	if init == nil || len(init.params) == 0 || init.params[0].name != "self" {
+		convertible = false
+	} else if blk, isb := init.body.v.(Block_E); isb {
+		for st in blk.stmts {
+			l, isl := st.(^Let_S)
+			rec: Record_E
+			isr := false
+			if isl do rec, isr = l.value.v.(Record_E)
+			if !isl || l.name != "self" || !isr || len(rec.fields) != 1 {
+				convertible = false
+				break
+			}
+			f := rec.fields[0]
+			ty := ""
+			#partial switch v in f.value.v {
+			case Ident_E:
+				for pr in init.params do if pr.name == v.name && pr.ann != nil do ty = p.src[pr.ann.span.lo - p.base:pr.ann.span.hi - p.base]
+			case Int_E:   ty = "Int"
+			case Float_E: ty = "Float"
+			case Str_E:   ty = "String"
+			case Bool_E:  ty = "Bool"
+			}
+			if ty == "" {
+				convertible = false
+				diag.with_note(&p.sink.diags[di], "the type of field `%s` isn't known: annotate the `__init__` parameter it comes from", f.name)
+				break
+			}
+			append(&fields, Field{f.name, f.value, ty})
+		}
+	} else {
+		convertible = false
+	}
+	// methods that change `self` (outside `__init__`)
+	for m in methods {
+		if m == init || m.body == nil do continue
+		body := p.src[m.body.span.lo - p.base:m.body.span.hi - p.base]
+		for i := 0; i + 5 < len(body); i += 1 {
+			if !strings.has_prefix(body[i:], "self.") || (i > 0 && is_ident_byte(body[i - 1])) do continue
+			j := i + 5
+			for j < len(body) && is_ident_byte(body[j]) do j += 1
+			k := j
+			for k < len(body) && body[k] == ' ' do k += 1
+			if k < len(body) && ((body[k] == '=' && (k + 1 >= len(body) || body[k + 1] != '=')) || (k + 1 < len(body) && body[k + 1] == '=' && (body[k] == '+' || body[k] == '-' || body[k] == '*' || body[k] == '/'))) {
+				at := m.body.span.lo + u32(i)
+				e := diag.error(p.sink, "Z0133", Span{at, at + u32(j - i)}, "`%s.%s` changes `self`, but Zlang values don't change in place", name, m.name)
+				diag.with_help(e, "return the new value, `{{ ...self, %s: … }}`, and have the caller keep it: `x = x.%s(…)`", body[i + 5:j], m.name)
+				convertible = false
+				break
+			}
+		}
+	}
+	// `__init__` that only stores its parameters, in order, is the constructor itself:
+	// `Point(0, 0)` stays as it is; any other needs `Point.new(…)` to compute the fields
+	simple := init != nil && len(init.params) == len(fields) + 1
+	if simple {
+		for f, i in fields {
+			id, isid := f.value.v.(Ident_E)
+			if !isid || id.name != f.name || init.params[i + 1].name != f.name do simple = false
+		}
+	}
+	// the AST, whatever the fix: a type with one constructor that names its fields (nominal,
+	// so `print` uses its `show`), the constructor function if needed, the methods
+	td := new(Type_Decl)
+	td.name = name
+	td.span = diag.span_join(kw.span, name_tok.span)
+	cd := Ctor_Decl{name = name, span = name_tok.span}
+	for f in fields {
+		te: ^Type_Expr
+		#partial switch v in f.value.v {
+		case Ident_E:
+			for pr in init.params do if pr.name == v.name do te = pr.ann
+		}
+		if te == nil {
+			te = new(Type_Expr)
+			te^ = Type_Expr{span = f.value.span, v = Named_T{name = f.ty}}
+		}
+		append(&cd.fields, te)
+		append(&cd.names, f.name)
+	}
+	append(&td.ctors, cd)
+	for m in methods {
+		m.owner = name
+		if m.name == "__str__" || m.name == "__repr__" do m.name = "show"
+		if m == init && convertible {
+			if simple do continue
+			m.name = "new"
+			ordered_remove(&m.params, 0)
+			c := Call_E{callee = new_expr(m.body.span, Ident_E{name = name})}
+			for f in fields do append(&c.args, f.value)
+			m.body = new_expr(m.body.span, c)
+			rt := new(Type_Expr)
+			rt^ = Type_Expr{span = name_tok.span, v = Named_T{name = name}}
+			m.ret_ann = rt
+		}
+		append(&p.extra_items, m)
+	}
+	if convertible {
+		parts := make([dynamic]string, context.temp_allocator)
+		for f in fields do append(&parts, fmt.tprintf("%s: %s", f.name, f.ty))
+		ind := indent_text(p, kw)
+		fx := diag.Fix{title = fmt.tprintf("write `type %s` with its functions", name), applicability = .Machine}
+		append(&fx.edits, diag.Edit{Span{kw.span.lo, header_end}, fmt.tprintf("type %s\n%s    %s(%s)\n%send\n", name, ind, name, strings.join(parts[:], ", ", context.temp_allocator), ind)})
+		if simple {
+			// the constructor is the type's own: `__init__` goes, its line break too
+			hi := init.span.hi
+			if int(hi - p.base) < len(p.src) && p.src[hi - p.base] == '\n' do hi += 1
+			lo := init.span.lo
+			for lo > p.base && (p.src[lo - p.base - 1] == ' ' || p.src[lo - p.base - 1] == '\t') do lo -= 1
+			append(&fx.edits, diag.Edit{Span{lo, hi}, ""})
+		} else {
+			params := make([dynamic]string, context.temp_allocator)
+			for pr in init.params do params_src_append(p, &params, pr)
+			vals := make([dynamic]string, context.temp_allocator)
+			for f in fields do append(&vals, p.src[f.value.span.lo - p.base:f.value.span.hi - p.base])
+			append(&fx.edits, diag.Edit{init.span, fmt.tprintf("fn %s.new(%s) -> %s\n%s    %s(%s)\n%send", name, strings.join(params[:], ", ", context.temp_allocator), name, ind, name, strings.join(vals[:], ", ", context.temp_allocator), ind)})
+		}
+		for m in methods {
+			if m == init do continue
+			if m.name == "show" {
+				append(&fx.edits, diag.Edit{m.name_span, fmt.tprintf("%s.show", name)})
+			} else {
+				append(&fx.edits, diag.Edit{Span{m.name_span.lo, m.name_span.lo}, fmt.tprintf("%s.", name)})
+			}
+		}
+		append(&p.sink.diags[di].fixes, fx)
+	}
+	return td, true
+}
+
+// A parameter's source text (`x: float`), without the `self` a method's first one is.
+@(private)
+params_src_append :: proc(p: ^Parser, out: ^[dynamic]string, pr: Param) {
+	if pr.name == "self" do return
+	if pr.ann == nil {
+		append(out, pr.name)
+		return
+	}
+	append(out, fmt.tprintf("%s: %s", pr.name, p.src[pr.ann.span.lo - p.base:pr.ann.span.hi - p.base]))
+}
+
 // The first token after the newlines following token `k`.
 @(private)
 first_body_tok :: proc(p: ^Parser, k: int) -> int {
@@ -1634,6 +1846,32 @@ parse_binary :: proc(p: ^Parser, min_prec: int) -> ^Expr {
 		}
 		shift, ntok := shift_at(p)
 		if ntok > 0 do k = shift
+		if k == .Star && peek(p, 1).kind == .Star && peek(p).span.hi == peek(p, 1).span.lo && 13 >= min_prec {
+			// `a ** b` (Python, JavaScript): a power is `a.pow(b)`
+			star := advance(p)
+			advance(p)
+			rhs := parse_binary(p, 13) // right-associative, tighter than `*`
+			lhs_src := p.src[lhs.span.lo - p.base:lhs.span.hi - p.base]
+			// the parentheses the source had around the base are part of it
+			if lhs.span.lo > p.base && p.src[lhs.span.lo - p.base - 1] == '(' && int(lhs.span.hi - p.base) < len(p.src) && p.src[lhs.span.hi - p.base] == ')' {
+				lhs_src = fmt.tprintf("(%s)", lhs_src)
+				lhs.span = Span{lhs.span.lo - 1, lhs.span.hi + 1}
+			} else if !(strings.has_prefix(lhs_src, "(") && strings.has_suffix(lhs_src, ")")) {
+				#partial switch _ in lhs.v {
+				case Ident_E, Call_E, Field_E, Int_E, Float_E, Index_E:
+				case: lhs_src = fmt.tprintf("(%s)", lhs_src)
+				}
+			}
+			rhs_src := p.src[rhs.span.lo - p.base:rhs.span.hi - p.base]
+			span := diag.span_join(lhs.span, rhs.span)
+			repl := fmt.tprintf("%s.pow(%s)", lhs_src, rhs_src)
+			d := diag.error(p.sink, "Z0103", Span{star.span.lo, star.span.hi + 1}, "Zlang has no `**`: a power is `%s`", repl)
+			diag.with_fix(d, fmt.tprintf("write `%s`", repl), span, repl, .Machine)
+			c := Call_E{callee = new_expr(span, Field_E{object = lhs, name = "pow", name_span = star.span})}
+			append(&c.args, rhs)
+			lhs = new_expr(span, c)
+			continue
+		}
 		if k == .Lt && peek(p, 1).kind == .Minus && peek(p).span.hi == peek(p, 1).span.lo && min_prec <= 1 {
 			// `ch <- v` (Go): sending is `ch.send(v)`
 			lt := advance(p)
@@ -3467,6 +3705,19 @@ go_type :: proc(p: ^Parser) -> ^Type_Expr {
 parse_type_base :: proc(p: ^Parser) -> ^Type_Expr {
 	if g := go_type(p); g != nil do return g
 	t := peek(p)
+	if t.kind == .String {
+		// `other: "Point"` (Python's forward reference): Zlang's types are known in any order
+		raw := text(p, t)
+		inner := len(raw) >= 2 ? raw[1:len(raw) - 1] : ""
+		if len(inner) > 0 && inner[0] >= 'A' && inner[0] <= 'Z' {
+			advance(p)
+			d := diag.error(p.sink, "Z0130", t.span, "a type is named, not quoted: `%s`", inner)
+			diag.with_fix(d, fmt.tprintf("write `%s`", inner), t.span, inner, .Machine)
+			te := new(Type_Expr)
+			te^ = Type_Expr{span = t.span, v = Named_T{name = inner}}
+			return te
+		}
+	}
 	if t.kind == .Ident || t.kind == .Upper {
 		// `string`, `number`, `Array<T>`, `HashMap<K, V>`: Zlang's own names (a lowercase
 		// type name is a type variable, so `string` would silently mean "any type")

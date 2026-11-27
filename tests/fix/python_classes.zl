@@ -1,0 +1,31 @@
+import math
+
+class Point:
+    def __init__(self, x: float, y: float):
+        self.x = x
+        self.y = y
+
+    def dist(self, other: "Point") -> float:
+        return math.sqrt((self.x - other.x) ** 2 + (self.y - other.y) ** 2)
+
+    def __str__(self):
+        return f"({self.x}, {self.y})"
+
+
+class Circle:
+    def __init__(self, center: Point, radius: float):
+        self.center = center
+        self.radius = radius
+
+    def area(self) -> float:
+        return math.pi * self.radius ** 2
+
+    def contains(self, p: Point) -> bool:
+        return self.center.dist(p) <= self.radius
+
+
+def main():
+    c = Circle(Point(0, 0), 2)
+    print(f"area: {c.area():.2f}")
+    for p in [Point(1, 1), Point(3, 0)]:
+        print(p, c.contains(p))

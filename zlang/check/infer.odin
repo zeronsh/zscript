@@ -369,6 +369,32 @@ infer_record :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Record_E) -> Type_
 		return record(s, row)
 	}
 	st := infer(c, v.spread)
+	if sn := node(s, st); sn.kind == .Con {
+		// `{ ...p, x: 1 }` on a type with one constructor that names its fields: the
+		// constructor again, with the other fields from `p` (bound once):
+		// `match p with $spread then Point(1, $spread.y) end`
+		if ti, ok := c.types[sn.name]; ok && ti.decl != nil && len(ti.decl.ctors) == 1 && !ti.is_record && len(ti.decl.ctors[0].names) > 0 {
+			cd := ti.decl.ctors[0]
+			call := syntax.Call_E{callee = syntax.new_expr(e.span, syntax.Ident_E{name = fmt.aprintf("%s.%s", sn.name, cd.name)})}
+			for fname in cd.names {
+				value: ^syntax.Expr
+				for f in v.fields do if f.name == fname do value = f.value
+				if value == nil do value = syntax.new_expr(v.spread.span, syntax.Field_E{object = syntax.new_expr(v.spread.span, syntax.Ident_E{name = "$spread"}), name = fname, name_span = v.spread.span})
+				append(&call.args, value)
+			}
+			for f in v.fields {
+				if !slice.contains(cd.names[:], f.name) {
+					n: Namer
+					err(c, "Z0208", f.span, "type `%s` has no field `%s`", type_string(s, st, &n), f.name)
+					return s.t_error
+				}
+			}
+			m := syntax.Match_E{scrutinee = v.spread}
+			append(&m.arms, syntax.Arm{pat = syntax.new_pat(v.spread.span, syntax.Bind_P{name = "$spread"}), body = syntax.new_expr(e.span, call)})
+			e.v = m
+			return infer(c, e)
+		}
+	}
 	result := st
 	for f in v.fields {
 		ft := infer(c, f.value)
@@ -453,6 +479,21 @@ add_method_list :: proc(c: ^Checker, d: ^diag.Diagnostic, owner: string) {
 @(private)
 infer_field :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Field_E) -> Type_Id {
 	s := &c.s
+	if id, ok := v.object.v.(syntax.Ident_E); ok && (id.name == "math" || id.name == "Math") && lookup_local(c, id.name) == nil {
+		// `math.pi`, `Math.PI` (Python, JavaScript): constants of `Float`
+		zl := ""
+		switch v.name {
+		case "pi", "PI": zl = "Float.pi"
+		case "e", "E":   zl = "Float.e"
+		case "inf":      zl = "Float.inf"
+		}
+		if zl != "" && zl in c.globals {
+			d := rerr(c, "Z0201", v.object.span, "unknown name `%s`: Zlang writes `%s`", id.name, zl)
+			diag.with_fix(d, fmt.tprintf("write `%s`", zl), e.span, zl, .Machine)
+			e.v = syntax.Ident_E{name = zl}
+			return infer_ident(c, e, &e.v.(syntax.Ident_E))
+		}
+	}
 	if id, ok := v.object.v.(syntax.Ident_E); ok && !is_upper(id.name) && lookup_local(c, id.name) == nil {
 		if key, is_mod := module_member(c, id.name, v.name, v.name_span); is_mod {
 			if key == "" do return s.t_error
@@ -488,6 +529,23 @@ infer_field :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Field_E) -> Type_Id
 	ot := unwrap_handler(c, infer(c, v.object))
 	on := node(s, ot)
 	if on.kind == .Con {
+		// `p.x` on a type with one constructor that names its fields, `Point(x: Float, y: Float)`:
+		// that field, read as the one-arm `match p with Point(x, _) then x end`
+		if ti, ok := c.types[on.name]; ok && ti.decl != nil && len(ti.decl.ctors) == 1 && !ti.is_record {
+			cd := ti.decl.ctors[0]
+			for fname, i in cd.names {
+				if fname != v.name do continue
+				pat := syntax.Ctor_P{name = fmt.aprintf("%s.%s", on.name, cd.name)}
+				for _, j in cd.fields {
+					if j == i do append(&pat.args, syntax.new_pat(v.name_span, syntax.Bind_P{name = "$field"}))
+					else do append(&pat.args, syntax.new_pat(v.name_span, syntax.Wild_P{}))
+				}
+				m := syntax.Match_E{scrutinee = v.object}
+				append(&m.arms, syntax.Arm{pat = syntax.new_pat(v.name_span, pat), body = syntax.new_expr(v.name_span, syntax.Ident_E{name = "$field"})})
+				e.v = m
+				return infer(c, e)
+			}
+		}
 		key := fmt.tprintf("%s.%s", on.name, v.name)
 		if g, ok := c.globals[key]; ok {
 			d := err(c, "Z0208", v.name_span, "`%s` is a method; call it: `.%s(...)`", v.name, v.name)
@@ -3190,6 +3248,11 @@ foreign_module_call :: proc(c: ^Checker, callee: ^syntax.Expr) -> (zl: string, p
 	case "json.loads", "json.Unmarshal":                                     zl = "Json.parse"
 	case "time.time", "time.Now", "datetime.now", "datetime.datetime.now":   zl = "Clock.now"
 	case "time.Sleep", "time.sleep", "asyncio.sleep":                        zl = "Async.sleep"
+	case "math.sqrt", "Math.sqrt", "math.Sqrt":                              zl = "sqrt"
+	case "math.floor", "Math.floor", "math.Floor":                           zl = "Float.floor"
+	case "math.ceil", "Math.ceil", "math.Ceil":                              zl = "Float.ceil"
+	case "math.pow", "Math.pow", "math.Pow":                                 zl = "Float.pow"
+	case "math.log", "Math.log", "math.Log":                                 zl = "Float.ln"
 	case "sys.exit", "process.exit", "os.Exit":                              zl = "Process.exit"
 	case "console.log", "console.info", "fmt.Println", "fmt.Print", "sys.stdout.write": zl = "print"
 	case "console.error", "console.warn", "fmt.Fprintln", "sys.stderr.write":         zl = "eprint"

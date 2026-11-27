@@ -1,0 +1,16 @@
+-- expect-codes: Z0103 Z0110 Z0111 Z0130 Z0132 Z0133
+-- A Python class whose method assigns `self.f` can't be rewritten: Zlang values don't change in
+-- place, so the method must return the new value (Z0133), and the class is reported (Z0132)
+-- without a fix.
+class Account:
+    def __init__(self, owner: str, balance: int):
+        self.owner = owner
+        self.balance = balance
+
+    def deposit(self, amount: int):
+        self.balance += amount
+
+def main():
+    a = Account("ada", 10)
+    a.deposit(5)
+    print(a.balance)
