@@ -126,6 +126,7 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 77 | Nesting one level per callback (scopes, transactions, cleanups, handlers) | **Added: `use` (§2.4)** | A 13th keyword. `use [names =] expr` passes the rest of the block as the callback; `use handle H` handles the rest of the block. It is pure desugaring into an ordinary `do` block, so escape modes, effects and linearity apply unchanged (Gleam's `use`). It is not `with`, which ends multi-line `handle` bodies. Inline clauses are excluded, because their answer would replace the rest of the block. |
 | 78 | Constants live in modules only | **Added (§20.3)** | `Type.name = value` declares a pure top-level constant keyed by its type and read as `Type.name` (`Float.pi`, `Int.maxValue`), so the numeric library has one place to look instead of a separate `Math` module. Constants and methods share the `Type.` namespace, which is why the integer bounds are `maxValue`/`minValue` beside the `min`/`max` methods (Kotlin's naming). |
 | 79 | Named arguments are a structural record (§3.3) | **Strengthened** | When a function's last parameter has a declared record type, named arguments build that record with its field defaults, and the argument may be omitted when every field has a default or is an `Option`. Options APIs (`Process.run(cmd, args, cwd: dir)`) then need no builder types or overloads (Python's keyword arguments, Swift's default arguments), and the signature still shows one parameter of one type. |
+| 80 | Each handle type had its own read and write methods; HTTP bodies and channels were all-or-nothing | **Specified (§20.2)** | `Reader` (`read`, `readLine`) and `Writer` (`write`) abilities over every byte handle, with helpers written once (`eachLine`, `readAll`, `pipeTo`, `writeText`). Using a held handle needs only `Async` and `Fail<IoError>`, because the handle is the capability (§12.4). `Http.stream` returns a resource that implements `Reader`; bodies are `Full(Bytes)` or `Streamed(writer block)`. Channels gain `bounded`, `close`, `next` and `each`. There is deliberately no `Stream<T>` combinator library: blocks already compose with control flow, cleanup and resources. |
 
 ---
 
@@ -1459,6 +1460,7 @@ These are **targets**, not measurements. Each will be evaluated on named referen
 | TLS | Platform library loaded on demand; BearSSL by build flag as the fallback |
 | Operators | Bitwise operators with Rust precedence; arithmetic through `Add`/`Sub`/`Mul`/`Div`/`Rem`/`Neg` abilities |
 | Strings | Interpolation with compile-time-checked format specifications; frontier append instead of builders |
+| Streams | `Reader`/`Writer` abilities over every byte handle; held handles need only `Async` and `Fail<IoError>`; `Http.stream`; bounded, closable channels; no `Stream<T>` library |
 | Standard formats | `Json` (dynamic value plus derived typed codecs), `Base64`, `Hex`, `Url`, `Csv`, `Crypto` (SHA-2, HMAC), RE2-semantics `Regex`, derived `Args` |
 | Packages | Manifest as a pure Zlang record; content-hash pinning, no solver; lockfile; module-qualified types; single-file images and executables |
 | Security | Object capabilities by construction; isolates; process tier for hostile code |
@@ -1736,8 +1738,8 @@ readFile(path) -> String           writeFile(path, text)       appendFile(path, 
 readBytes(path) -> Bytes           writeBytes(path, bytes)
 -- streaming: File is a resource (§6.5)
 File.open(path) / File.create(path) / File.append(path) -> File
-f.readLine() -> Option<String>     f.read(n) -> Bytes          f.readAll() -> String
-f.write(text)                      f.writeBytes(bytes)          f.close()
+f.readLine() -> Option<String>     f.read(n) -> Option<Bytes>  f.readAll() -> String
+f.writeText(text)                  f.write(bytes)               f.close()     -- Reader and Writer, below
 -- metadata and directory operations
 Fs.exists(path) -> Bool            Fs.stat(path) -> Stat        listDir(dir) -> List<String>
 Fs.mkdir(path)  Fs.mkdirAll(path)  Fs.remove(path)              Fs.removeAll(path)
@@ -1793,6 +1795,47 @@ Http.serve(host, port, handle: (Request) -> Response ! {e}) ! {Net, e}
 ```
 
 Sockets and listeners are resources. Every read, write, connect and accept suspends the fiber, so a server is a loop that spawns one fiber per connection in a scope (§6.2). A non-2xx status is data, not an error; DNS, connection, TLS and timeout failures raise `Fail<NetError>`. `Http.serve` is a small HTTP/1.1 server for tools, tests and local services, not a production web stack.
+
+**Streams: `Reader` and `Writer`.** Every handle that produces or consumes bytes implements two abilities (§3.8), so one vocabulary covers files, sockets, child-process pipes, standard input and streamed HTTP bodies, and helpers are written once:
+
+```
+type Reader
+    fn read(self, maxBytes: Int) -> Option<Bytes> ! {Async, Fail<IoError>}   -- None at end of stream
+    fn readLine(self) -> Option<String> ! {Async, Fail<IoError>}            -- without the terminator
+end
+type Writer
+    fn write(self, data: Bytes) -> Unit ! {Async, Fail<IoError>}
+end
+-- written once, for every Reader or Writer:
+r.eachLine do |line| ... end      r.readAll() -> String      r.pipeTo(w)      w.writeText(s)
+```
+
+- Implementations: `File`, `Socket`, `Child.stdout`, `Child.stderr` and `Child.stdin`, `Stdin.reader()`, and `HttpStream`. A variant type that wraps one can implement them too, for example a test double that reads from a list of strings.
+- **Holding a handle is the authority to use it.** Opening a file, connecting a socket or spawning a child needs `Fs`, `Net` or `Process`; reading or writing a handle already held needs only `Async` (the operation may suspend the fiber) and `Fail<IoError>`. This is the object-capability rule of §12.4: whoever was handed the handle may use it, and nothing else. It also keeps the ability signatures uniform, since no implementation needs a different effect. The trace still records every read, because the runtime's I/O operations are recorded regardless of which effect label they carry.
+- `readLine` is a method of the ability rather than a helper. A helper over `read` alone would have to give back the bytes after the newline, which needs a buffer per handle; every implementation already buffers, so it provides `readLine` directly. `eachLine`, `readAll`, `pipeTo` and `writeText` are ordinary generic functions over the abilities.
+- One write vocabulary: `write(Bytes)` and `writeText(String)` on every handle, replacing per-type names such as `writeStdin` or `writeBytes`.
+- Not specified, on purpose: a `Stream<T>` combinator library. Blocks (`eachLine do … end`, `ch.each do … end`) compose with `break()`, `continue()`, `ensure` and resource closing already, and a generator is a user-level `Yield<T>` effect (§4). Format-specific readers (server-sent events, NDJSON) are a few lines over `eachLine`.
+
+**Streaming HTTP.** `Http.get` and `Http.request` buffer the whole body, which is right for most calls. `Http.stream(req) -> HttpStream` returns as soon as the headers arrive: an `HttpStream` is a resource with `status` and `headers` that implements `Reader`, so a large download or a server-sent-events stream from an AI API is read line by line without holding the body in memory:
+
+```
+resp = Http.stream({ url: api, method: "POST", body: Body.Full(request.toBytes()) })
+resp.eachLine do |line|
+    if line.startsWith("data: ") then handleEvent(line.slice(6, line.len())) end
+end
+```
+
+Request bodies, and the responses `Http.serve` produces, are `type Body Full(Bytes) | Streamed((Writer) -> Unit ! {Async, Fail<IoError>}) end`. A streamed body is a block that writes to the connection as it goes, with chunked transfer encoding.
+
+**Channels with backpressure and end of stream.** `Channel.new()` is unbounded, as today. `Channel.bounded(capacity)` makes `send` suspend while the channel is full, which is how a fast producer is slowed to a slow consumer's pace. `ch.close()` ends the stream: later `send`s are defect Z0925, and `ch.next() -> Option<a>` returns `None` once the channel is closed and drained. `ch.each do |item| ... end` consumes until then. Fan-in is several producer fibers in one scope, each sending to the same channel, with the scope closing it once they finish:
+
+```
+results = Channel.bounded(16)
+Async.scope do
+    urls.each do |u| Async.spawn(=> results.send(fetch(u))) end
+    Async.spawn do results.each do |r| save(r) end end
+end
+```
 
 **TLS.** `https` and `Net.connectTls` use the platform's TLS library: SChannel on Windows, Network.framework on macOS and iOS, and OpenSSL 3 or LibreSSL on Linux and the BSDs, loaded with `dlopen` on first use. That adds nothing to the binary, uses the operating system's certificate store, and receives security updates from the OS vendor. This is the approach of Rust's `native-tls` and of .NET. *Fallback:* when no system library is available (static containers, embedded Linux), a build flag links BearSSL, which is designed for small code size and no dynamic allocation. *Trigger:* a supported deployment target without a system TLS library. The build never vendors a large TLS stack by default.
 
