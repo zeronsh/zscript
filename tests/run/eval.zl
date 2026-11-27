@@ -5,7 +5,7 @@ rules = '''
 type Order = { qty: Int, price: Float }
 
 fn total(o: Order) -> Float
-    to_float(o.qty) * o.price
+    o.qty.toFloat() * o.price
 end
 
 fn greet(name: String) -> String

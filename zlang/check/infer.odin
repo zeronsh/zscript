@@ -778,6 +778,11 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 		for a in v.args do infer(c, a)
 		return s.t_error, true
 	}
+	if target == "List.sum" && on.kind == .Con && on.name == "List" && len(on.args) == 1 {
+		// `.sum()` adds the list's own number type: from `0.0` for a `List<Float>` (the literal
+		// `0` of the general definition is an `Int`)
+		if en := node(s, on.args[0]); en.kind == .Con && en.name == "Float" do target = "List._sumFloat"
+	}
 	g := c.globals[target]
 	t := instantiate_global(c, target, g.ty, e.span)
 	fn := node(s, t)
@@ -1275,7 +1280,7 @@ infer_binary :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Binary_E) -> Type_
 		if ln.kind == .Con && rn.kind == .Con && (ln.name == "String" || rn.name == "String") {
 			diag.with_help(d, "build text with interpolation: \"{a}{b}\" or `++` between strings")
 		} else {
-			diag.with_help(d, "numbers never convert implicitly: use `to_float(x)` or `to_int(x)`")
+			diag.with_help(d, "numbers never convert implicitly: use `n.toFloat()` or `x.toInt()`")
 		}
 		return s.t_error
 	}

@@ -233,7 +233,7 @@ add_mismatch_help :: proc(c: ^Checker, d: ^diag.Diagnostic, got, want: Type_Id) 
 	w := node(&c.s, want)
 	if g.kind == .Con && w.kind == .Con {
 		if (g.name == "Int" && w.name == "Float") || (g.name == "Float" && w.name == "Int") {
-			diag.with_help(d, "numbers never convert implicitly: use `to_float(x)` or `to_int(x)`")
+			diag.with_help(d, "numbers never convert implicitly: use `n.toFloat()` or `x.toInt()`")
 		} else if w.name == "String" && g.name != "String" {
 			diag.with_help(d, "convert values to text with `show(x)` or interpolation: \"{x}\"")
 		} else if w.name == "Option" && g.name != "Option" {

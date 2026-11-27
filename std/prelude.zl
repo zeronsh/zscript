@@ -1289,9 +1289,14 @@ fn reverseFrom(xs, i, acc)
     if i < 0 then acc else reverseFrom(xs, i - 1, list_push(acc, list_get(xs, i))) end
 end
 
---- Sum of a list of numbers.
+--- Sum of a list of numbers: `Int`s from 0, `Float`s from 0.0.
 fn List.sum(xs)
     xs.fold(0, (total, x) => total + x)
+end
+
+-- `.sum()` on a `List<Float>` (the checker picks it from the element type)
+fn List._sumFloat(xs: List<Float>) -> Float
+    xs.fold(0.0, (total, x) => total + x)
 end
 
 --- The first element, if any.

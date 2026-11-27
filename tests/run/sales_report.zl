@@ -1,0 +1,31 @@
+-- A sales report (written as a real script would be): CSV records, filterMap, groupBy, a
+-- `Float` sum, sorting and formatted columns.
+--- Sales report: revenue per region and product from a CSV file.
+type Sale = { region: String, product: String, units: Int, price: Float }
+
+fn parse(row: Map<String, String>) -> Option<Sale>
+    units = row.get("units").andThen(u => u.toInt())
+    price = row.get("price").andThen(p => p.toFloat())
+    match (units, price) with
+        (Some(u), Some(p)) then Some({ region: row.get("region").unwrapOr("?"), product: row.get("product").unwrapOr("?"), units: u, price: p })
+        _ then None
+    end
+end
+
+fn main()
+    sales = Csv.records(readFile("tests/run/data/sales.csv")).filterMap(parse)
+    byRegion = sales.groupBy(s => s.region)
+    totals = byRegion.keys().map(r =>
+        (r, byRegion.get(r).unwrapOr([]).map(s => s.units.toFloat() * s.price).sum())
+    )
+    print("Revenue by region")
+    totals.sortBy(t => 0.0 - t._1).each do |t|
+        print("  {t._0:<8} {t._1:>8.2}")
+    end
+    best = sales.maxBy(s => s.units.toFloat() * s.price)
+    match best with
+        Some(s) then print("Largest sale: {s.units} {s.product} in {s.region}")
+        None then print("no sales")
+    end
+    print("Products: {sales.map(s => s.product).distinct().sort().join(", ")}")
+end

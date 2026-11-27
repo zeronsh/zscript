@@ -257,7 +257,7 @@ shared library that exports two C functions (include/zlang.h):
     zl_value zl_native_op(void *ctx, const char *op, const zl_value *args, int32_t n);
 Check the path (relative to the working directory) and that both are exported.`},
 	{"Z0301", "type mismatch", `The value's type is not the type required here. Numbers never convert
-implicitly (to_float(n), to_int(x)); text is built with interpolation
+implicitly (n.toFloat(), x.toInt()); text is built with interpolation
 ("{n} items"); Option values are unwrapped with match or .unwrapOr(default).`},
 	{"Z0303", "wrong number of arguments", `Check the signature with ` + "`zl sig`" + `.`},
 	{"Z0304", "record field problem", `Record literals list each field once: { name: "Ada", age: 36 }; update with
