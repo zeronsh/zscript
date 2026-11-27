@@ -1520,8 +1520,10 @@ builtin_arity :: proc(name: string) -> int {
 		return 3
 	case "bytes_read_int":
 		return 5
-	case "list_set", "list_slice", "str_slice", "str_replace":
+	case "list_set", "list_slice", "str_slice", "str_replace", "list_sort_by_keys":
 		return 3
+	case "list_sort":
+		return 1
 	case "str_to_int", "str_to_float":
 		return 1
 	}
@@ -1567,6 +1569,40 @@ list_push :: proc(l: ^List_O, x: Val) -> Val {
 
 // `items` must be a full collected Vals block (or nil).
 @(private)
+// A stable merge sort of `0..<n` by `keys` (descending when `desc`, equal keys in order).
+sort_indices :: proc(n: int, keys: []Val, desc: bool) -> []int {
+	// heap memory, not the temporary arena: a hand-written `compare` runs VM code, which may
+	// reset that arena while the sort is under way. The caller frees the result.
+	idx := make([]int, n, runtime.heap_allocator())
+	tmp := make([]int, n, runtime.heap_allocator())
+	defer delete(tmp, runtime.heap_allocator())
+	for i in 0 ..< n do idx[i] = i
+	for width := 1; width < n; width *= 2 {
+		for lo := 0; lo < n; lo += 2 * width {
+			mid := min(lo + width, n)
+			hi := min(lo + 2 * width, n)
+			i, j, k := lo, mid, lo
+			for i < mid && j < hi {
+				c := compare(keys[idx[j]], keys[idx[i]])
+				if desc do c = -c
+				// the right element goes first only when strictly smaller: stability
+				if c < 0 {
+					tmp[k] = idx[j]
+					j += 1
+				} else {
+					tmp[k] = idx[i]
+					i += 1
+				}
+				k += 1
+			}
+			for i < mid {tmp[k] = idx[i]; i += 1; k += 1}
+			for j < hi {tmp[k] = idx[j]; j += 1; k += 1}
+		}
+		idx, tmp = tmp, idx
+	}
+	return idx
+}
+
 new_list :: proc(items: []Val) -> Val {
 	l := gc_new(List_O, .List)
 	l.items = items
@@ -1617,6 +1653,21 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		lo, hi := clamp_range(args[1].i, args[2].i, len(l.items))
 		items := gc_vals(hi - lo)
 		copy(items, l.items[lo:hi])
+		return new_list(items), true
+	case "list_sort", "list_sort_by_keys":
+		// a stable merge sort of an index array (native memory: a hand-written `compare` may
+		// run code and collect garbage meanwhile; the lists themselves are arguments, rooted)
+		l := as_list(args[0])
+		keys := l.items
+		desc := false
+		if vm.p.builtins[id] == "list_sort_by_keys" {
+			keys = as_list(args[1]).items
+			desc = args[2].b
+		}
+		idx := sort_indices(len(keys), keys, desc)
+		defer delete(idx, runtime.heap_allocator())
+		items := gc_vals(len(idx))
+		for k, i in idx do items[i] = l.items[k]
 		return new_list(items), true
 	case "str_len":
 		return vint(i64(utf8.rune_count_in_string(as_str(args[0])))), true

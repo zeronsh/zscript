@@ -47,8 +47,10 @@ builtin_arity :: proc(name: string) -> int {
 		return 3
 	case "bytes_read_int":
 		return 5
-	case "list_set", "list_slice", "str_slice", "str_replace":
+	case "list_set", "list_slice", "str_slice", "str_replace", "list_sort_by_keys":
 		return 3
+	case "list_sort":
+		return 1
 	case "str_to_int", "str_to_float":
 		return 1
 	}
@@ -345,6 +347,47 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 		n.items = buf[:]
 		n.buf = buf
 		return n, true
+	case "list_sort", "list_sort_by_keys":
+		l := args[0].(^List_V)
+		keys := l.items[:]
+		desc := false
+		if name == "list_sort_by_keys" {
+			keys = args[1].(^List_V).items[:]
+			desc = args[2].(bool)
+		}
+		n := len(keys)
+		// heap memory: a hand-written `compare` runs code that may reset the temporary arena
+		idx := make([]int, n)
+		tmp := make([]int, n)
+		defer delete(idx)
+		defer delete(tmp)
+		for i in 0 ..< n do idx[i] = i
+		for width := 1; width < n; width *= 2 {
+			for lo := 0; lo < n; lo += 2 * width {
+				mid := min(lo + width, n)
+				hi := min(lo + 2 * width, n)
+				i, j, k := lo, mid, lo
+				for i < mid && j < hi {
+					c := compare(keys[idx[j]], keys[idx[i]])
+					if desc do c = -c
+					if c < 0 {
+						tmp[k] = idx[j]
+						j += 1
+					} else {
+						tmp[k] = idx[i]
+						i += 1
+					}
+					k += 1
+				}
+				for i < mid {tmp[k] = idx[i]; i += 1; k += 1}
+				for j < hi {tmp[k] = idx[j]; j += 1; k += 1}
+			}
+			idx, tmp = tmp, idx
+		}
+		out := new(List_V)
+		out.items = make([]Value, n)
+		for k, i in idx do out.items[i] = l.items[k]
+		return out, true
 	case "list_slice":
 		l := args[0].(^List_V)
 		lo, hi := clamp_range(args[1].(i64), args[2].(i64), len(l.items))

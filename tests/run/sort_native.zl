@@ -1,0 +1,26 @@
+-- Sorting (spec §20.3) is stable: equal keys keep their order, ascending and descending; `sortBy`
+-- runs its key once per element; a hand-written `compare` orders a variant type everywhere,
+-- sorting included.
+type Card
+    Card(rank: Int, suit: String)
+end
+
+fn Card.compare(a, b) a.rank - b.rank end
+
+fn main()
+    people = [("ann", 3), ("bob", 1), ("cy", 3), ("dee", 2), ("eve", 1)]
+    print(people.sortBy(p => p.1).map(p => p.0))
+    print(people.sortByDescending(p => p.1).map(p => p.0))
+    print([5, 3, 9, 1, 3].sort())
+    print(["pear", "apple", "fig"].sort())
+    calls = Ref.new(0)
+    _ = people.sortBy do |p|
+        calls.set(calls.get() + 1)
+        p.1
+    end
+    print("key ran {calls.get()} times for {people.len()} elements")
+    hand = [Card(10, "h"), Card(2, "s"), Card(7, "d"), Card(2, "c")]
+    print(hand.sort().map(c => "{c.rank}{c.suit}"))
+    empty: List<Int> = []
+    print(empty.sort().len())
+end

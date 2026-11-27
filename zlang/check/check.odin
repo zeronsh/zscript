@@ -850,6 +850,10 @@ register_builtins :: proc(c: ^Checker) {
 	builtin(c, "list_push", {list_of(s, l4), l4}, list_of(s, l4))
 	l5 := gv(c)
 	builtin(c, "list_slice", {list_of(s, l5), I, I}, list_of(s, l5))
+	l6 := gv(c)
+	builtin(c, "list_sort", {list_of(s, l6)}, list_of(s, l6))
+	l7, k7 := gv(c), gv(c)
+	builtin(c, "list_sort_by_keys", {list_of(s, l7), list_of(s, k7), B}, list_of(s, l7))
 	r1 := gv(c)
 	builtin(c, "ref_new", {r1}, con(s, "Ref", r1))
 	r2 := gv(c)
@@ -1915,6 +1919,10 @@ infer_fn :: proc(c: ^Checker, f: ^syntax.Fn_Decl, fty: Type_Id) {
 		// an annotated first parameter, or an effect owner make a static function.)
 		if ot := owner_type(c, f.owner); ot != 0 {
 			expect_type(c, fnode.args[0], ot, f.params[0].span, "the receiver of a method")
+			// an instance compares two values of its type: `fn Card.compare(a, b)` and `eq`
+			if (f.name == "compare" || f.name == "eq") && len(f.params) == 2 && f.params[1].ann == nil {
+				expect_type(c, fnode.args[1], ot, f.params[1].span, fmt.tprintf("the second operand of `%s.%s`", f.owner, f.name))
+			}
 		} else {
 			err(c, "Z0207", f.name_span, "unknown type `%s` for method", f.owner)
 		}

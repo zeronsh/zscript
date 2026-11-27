@@ -58,6 +58,16 @@ BUILTINS := []string {
 	"str_to_upper", "str_to_lower", "to_float", "to_int", "sqrt", "floor", "ref_new", "ref_get", "ref_set",
 	"str_index_of", "str_replace", "str_starts_with", "str_ends_with", "str_to_int", "str_to_float",
 	"cleanup_push", "str_codes", "str_from_codes", "parallel_map", "resource_close", "format_value", "float_op", "float_op2", "int_op", "int_op2", "int_to_string", "int_parse", "json_decode_as", "args_parse", "regex_validate", "regex_find_all", "regex_replace", "regex_split", "pretty_value", "json_parse", "json_encode", "json_quote", "json_num", "digest", "hmac_digest", "ct_equal", "url_encode", "url_decode", "url_parse", "csv_parse", "bytes_len", "bytes_get", "bytes_slice", "bytes_index", "repl_cell", "bytes_of_list", "bytes_to_list", "utf8_valid", "bytes_hex", "bytes_unhex", "base64_enc", "base64_dec", "bytes_read_int", "int_to_bytes", "bytes_read_f64", "f64_to_bytes",
+	"list_sort", "list_sort_by_keys", // appended: an image's builtin ids stay as they were
+}
+
+// A builtin's id. A name the table lacks is a compiler bug: a map miss would silently be id 0
+// (`show`), so it fails loudly instead.
+@(private)
+builtin_id :: proc(p: ^Program, name: string) -> int {
+	id, ok := p.builtin_ids[name]
+	if !ok do panic(fmt.tprintf("zvm: `%s` is not in BUILTINS", name))
+	return id
 }
 
 compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_prefix: map[int]string, prev: ^Program = nil) -> ^Program {
@@ -847,7 +857,7 @@ compile_ident :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Ident_E, dest: int) {
 			emit(f, .LoadCtorFn, dest, id, 0, e.span)
 		}
 	case .Builtin:
-		emit(f, .LoadBuiltin, dest, f.p.builtin_ids[v.name], 0, e.span)
+		emit(f, .LoadBuiltin, dest, builtin_id(f.p, v.name), 0, e.span)
 	}
 }
 
@@ -1191,7 +1201,7 @@ compile_call :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Call_E, dest: int, tai
 	case .Builtin:
 		base := alloc_n(f, n)
 		for a, i in v.args do compile_expr(f, a, base + i, false)
-		emit(f, .CallB, dest, f.p.builtin_ids[v.target], base, e.span)
+		emit(f, .CallB, dest, builtin_id(f.p, v.target), base, e.span)
 		ret_or_move(f, dest, tail, e.span)
 	case .Ctor:
 		base := alloc_n(f, n)
@@ -1264,7 +1274,7 @@ compile_loop :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Call_E, dest: int) {
 		i = alloc(f)
 		hi = alloc(f)
 		emit(f, .LoadInt, i, 0, 0, e.span)
-		emit(f, .CallB, hi, f.p.builtin_ids["list_len"], xs, e.span)
+		emit(f, .CallB, hi, builtin_id(f.p, "list_len"), xs, e.span)
 	}
 	if i >= 0 {
 		one = alloc(f)

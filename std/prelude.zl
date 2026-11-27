@@ -1429,36 +1429,18 @@ end
 
 --- Sorted ascending (stable merge sort, structural ordering).
 fn List.sort(xs)
-    xs.sortBy(x => x)
+    list_sort(xs)
 end
 
 --- Sorted descending by `key(x)`, equal keys keeping their order (stable, unlike
 --- `sortBy(key).reverse()`): `players.sortByDescending(.score)`.
 fn List.sortByDescending(xs: List<a>, key: (a) -> k) -> List<a>
-    xs.sortWith((x, y) => compare(key(y), key(x)))
+    list_sort_by_keys(xs, xs.map(key), true)
 end
 
---- Sorted ascending by `key(x)` (stable).
+--- Sorted ascending by `key(x)` (stable; `key` runs once per element).
 fn List.sortBy(xs, key)
-    n = list_len(xs)
-    if n <= 1 then
-        xs
-    else
-        mid = n / 2
-        mergeBy(list_slice(xs, 0, mid).sortBy(key), list_slice(xs, mid, n).sortBy(key), key, 0, 0, [])
-    end
-end
-
-fn mergeBy(a, b, key, i, j, acc)
-    if i >= list_len(a) then
-        acc ++ list_slice(b, j, list_len(b))
-    else if j >= list_len(b) then
-        acc ++ list_slice(a, i, list_len(a))
-    else if key(list_get(b, j)) < key(list_get(a, i)) then
-        mergeBy(a, b, key, i, j + 1, list_push(acc, list_get(b, j)))
-    else
-        mergeBy(a, b, key, i + 1, j, list_push(acc, list_get(a, i)))
-    end
+    list_sort_by_keys(xs, xs.map(key), false)
 end
 
 --- The elements without duplicates, first occurrences kept.
