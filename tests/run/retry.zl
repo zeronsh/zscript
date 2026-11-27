@@ -33,7 +33,7 @@ fn report(failUntil)
 end
 
 fn slow(ms, label)
-    Async.sleep(ms)
+    Async.sleep(ms.ms())
     label
 end
 
@@ -42,6 +42,6 @@ fn main()
     print(report(3))
     print(report(10))
     print(Async.race([=> slow(30, "tortoise"), => slow(10, "hare")]))
-    print(Async.timeout(50, => slow(20, "made it")))
-    print(Async.timeout(5, => slow(20, "too slow")))
+    print(Async.timeout(50.ms(), => slow(20, "made it")))
+    print(Async.timeout(5.ms(), => slow(20, "too slow")))
 end

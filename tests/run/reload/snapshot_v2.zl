@@ -8,7 +8,7 @@ end
 
 fn main()
     for(1..5) do |i|
-        Async.sleep(10)
+        Async.sleep(10.ms())
         print(decorate(label(i)))
     end
 end

@@ -9,14 +9,14 @@ type Nope
 end
 
 fn worker(name, ms, failing)
-    Async.sleep(ms)
+    Async.sleep(ms.ms())
     if failing then fail(Oops(name)) end
     print("{name} done")
     ms
 end
 
 fn tick(name, ms)
-    Async.sleep(ms)
+    Async.sleep(ms.ms())
     print("{name} done")
 end
 
@@ -41,7 +41,7 @@ end
 fn bodyFails()
     Async.scope do
         Async.spawn(=> worker("slow", 50, false))
-        Async.sleep(5)
+        Async.sleep(5.ms())
         fail(Nope(7))
     end
 end
@@ -50,7 +50,7 @@ end
 fn mixed(n)
     Async.scope do
         Async.spawn do
-            Async.sleep(n)
+            Async.sleep(n.ms())
             fail(Nope(n))
         end
         Async.spawn(=> worker("m", 2 * n, true))
@@ -64,7 +64,7 @@ fn nested()
         Async.spawn(=> worker("outer", 40, false))
         Async.scope do
             Async.spawn(=> worker("inner", 10, true))
-            Async.sleep(100)
+            Async.sleep(100.ms())
         end
         "unreachable"
     end
@@ -99,14 +99,14 @@ fn main()
     print(report(=> Async.all([=> worker("p", 3, false), => worker("q", 1, true)]).len().show()))
     print(report(=> Async.race([=> worker("fast", 1, false).show(), => worker("loser", 9, false).show()])))
     print(report(=> Async.race([=> worker("broken", 1, true).show(), => worker("never", 9, false).show()])))
-    print(report(=> Async.timeout(4, => worker("late", 8, false)).show()))
+    print(report(=> Async.timeout(4.ms(), => worker("late", 8, false)).show()))
     outcome = handle
-        Async.sleep(1)
+        Async.sleep(1.ms())
         failFast()
     with
         fn Fail.raise(e) "a multi-line handle body failed with {e}" end
     end
     print(outcome)
-    Async.sleep(100)
+    Async.sleep(100.ms())
     print("end at {Async.now()}")
 end

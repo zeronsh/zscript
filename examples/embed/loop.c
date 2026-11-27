@@ -9,7 +9,7 @@ static void print_line(void *ctx, const char *text) { (void)ctx; fputs(text, std
 static const char *script =
     "fn ticker(name: String, every, n)\n"
     "    for(0..n) do |i|\n"
-    "        Async.sleep(every)\n"
+    "        Async.sleep(every.ms())\n"
     "        print(\"{name} {i}\")\n"
     "    end\n"
     "end\n";

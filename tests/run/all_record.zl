@@ -6,12 +6,12 @@ type LoadError
 end
 
 fn users()
-    Async.sleep(20)
+    Async.sleep(20.ms())
     ["ada", "alan"]
 end
 
 fn projects(fail_it)
-    Async.sleep(10)
+    Async.sleep(10.ms())
     if fail_it then fail(Timeout("projects")) end
     [1, 2, 3]
 end

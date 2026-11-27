@@ -15,7 +15,7 @@ fn main()
     current = Ref.new(Settings())
     mode = Ref.new(Light)
     for(0..6) do |_i|
-        Async.sleep(10)
+        Async.sleep(10.ms())
         s = current.get()
         current.set({ ...s, count: s.count + 1 })
         print("{describe(current.get())} {mode.get()}")

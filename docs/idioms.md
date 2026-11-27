@@ -311,10 +311,10 @@ page = Async.all({ users: => Users.list(), projects: => Projects.list() })
                                                      -- a record of results: page.users, page.projects
 page = Async.retry(attempts: 3) do fetch(url) end    -- keeps fetch's exact error types
 fastest = Async.race([=> primary(), => backup()])    -- first to finish wins
-maybe = Async.timeout(500, => slowCall())            -- Some(result) or None
+maybe = Async.timeout(500.ms(), => slowCall())            -- Some(result) or None
 pages = Async.parallel(jobs, limit: 4)               -- at most 4 at once, results in order
 gate = Semaphore.new(1)   gate.hold do ... end       -- mutual exclusion between fibers
-Async.sleep(100)   Async.now()   Async.yield()   f.cancel()   f.status()
+Async.sleep(100.ms())   Async.now()   Async.yield()   f.cancel()   f.status()
 ```
 
 - A fiber that **cannot** fail may be spawned anywhere. One that may fail needs a scope (Z0431): put `Async.scope do ... end` around the code that spawns it, or handle the failure inside the fiber.

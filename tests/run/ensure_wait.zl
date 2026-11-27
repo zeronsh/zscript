@@ -3,7 +3,7 @@
 -- A cleanup runs to completion inside whatever is unwinding; it may not wait.
 fn main()
     print("start")
-    ensure(=> Async.sleep(5)) do
+    ensure(=> Async.sleep(5.ms())) do
         print("body")
     end
     print("unreachable")

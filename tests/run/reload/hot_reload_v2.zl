@@ -9,7 +9,7 @@ end
 fn main()
     state = { count: 0, total: 0 }
     for(0..6) do |_i|
-        Async.sleep(10)
+        Async.sleep(10.ms())
         state = step(state)
         print(render(state.count))
     end

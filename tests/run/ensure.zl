@@ -50,10 +50,10 @@ fn main()
     Async.scope do
         f = Async.spawn do
             ensure(=> closeIt("fiber", log)) do
-                Async.sleep(100)
+                Async.sleep(100.ms())
             end
         end
-        Async.sleep(10)
+        Async.sleep(10.ms())
         f.cancel()
     end
     log.get().each(print)

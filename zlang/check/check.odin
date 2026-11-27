@@ -171,7 +171,8 @@ Checker :: struct {
 	resource_captures: [dynamic]Resource_Capture,
 	linear_rewrote:    bool,
 	format_checks:     [dynamic]Format_Check,
-	prelude_shadowed:  map[string]string, // name → key of the prelude declaration a program shadows
+	prelude_shadowed:  map[string]string,
+	owned_fns:         map[string][dynamic]string, // name → owners of every `T.name`, methods and static functions // name → key of the prelude declaration a program shadows
 	effects:      map[string]Effect_Info,
 	handlers:     map[string]Handler_Info,
 	methods:      map[string][dynamic]string, // method name → owner type names
@@ -520,9 +521,21 @@ register_decls :: proc(c: ^Checker, m: ^syntax.Module) {
 			key := fmt.aprintf("%s%s", c.file_prefix[m.file], it.name)
 			if it.owner != "" {
 				key = fmt.aprintf("%s.%s", it.owner, it.name)
-				list := c.methods[it.name]
-				append(&list, it.owner)
-				c.methods[it.name] = list
+				// a method takes its owner as the first parameter (unannotated, or annotated
+				// with the owner type); `fn Duration.ms(n: Int)` is a static function and must
+				// not compete in `x.ms()` resolution
+				is_method := len(it.params) > 0
+				if is_method && it.params[0].ann != nil {
+					if nt, isn := it.params[0].ann.v.(syntax.Named_T); !isn || nt.name != it.owner do is_method = false
+				}
+				if is_method {
+					list := c.methods[it.name]
+					append(&list, it.owner)
+					c.methods[it.name] = list
+				}
+				all := c.owned_fns[it.name] // every `T.name`, static ones too: for dependency edges
+				append(&all, it.owner)
+				c.owned_fns[it.name] = all
 			}
 			if it.owner == "" do shadow_prelude(c, key, m.file)
 			if dup(c, key, it.name_span) do continue
@@ -869,7 +882,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 			is_method := len(r) > 1 && r[0] == '.'
 			if is_method do r = r[1:]
 			if is_method {
-				if owners, ok := c.methods[r]; ok {
+				if owners, ok := c.owned_fns[r]; ok {
 					for o in owners {
 						if j, ok2 := index[fmt.tprintf("%s.%s", o, r)]; ok2 do append(&n.edges, j)
 					}

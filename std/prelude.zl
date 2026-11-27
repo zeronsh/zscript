@@ -51,7 +51,7 @@ end
 effect Async
     join(fiber: Fiber<a>) -> a
     yield() -> Unit
-    sleep(ms: Int) -> Unit
+    sleepMs(ms: Int) -> Unit
     now() -> Int
     cancel(fiber: Fiber<a>) -> Unit
     status(fiber: Fiber<a>) -> String
@@ -1130,12 +1130,12 @@ fn Async.race(bodies: List<() -> a ! {Fail<e>}>) -> a ! {Async, Fail<e>}
 end
 
 --- `Some(result)` if `body` finishes within `ms` milliseconds, else `None`.
-fn Async.timeout(ms: Int, body: () -> a ! {Fail<e>}) -> Option<a> ! {Async, Fail<e>}
-    Async.race([=> Some(body()), => sleepThenNone(ms)])
+fn Async.timeout(limit: Duration, body: () -> a ! {Fail<e>}) -> Option<a> ! {Async, Fail<e>}
+    Async.race([=> Some(body()), => sleepThenNone(limit)])
 end
 
-fn sleepThenNone(ms)
-    Async.sleep(ms)
+fn sleepThenNone(limit: Duration)
+    Async.sleep(limit)
     None
 end
 
@@ -2222,6 +2222,21 @@ end
 fn Duration.add(a: Duration, b: Duration) -> Duration
     Duration(a.toNs() + b.toNs())
 end
+
+--- Suspends this fiber for `d` (virtual time under the deterministic scheduler, so tests
+--- don't wait): `Async.sleep(250.ms())`.
+fn Async.sleep(d: Duration) -> Unit ! {Async}
+    Async.sleepMs(d.toMs())
+end
+
+--- `n` milliseconds: `250.ms()`.
+fn Int.ms(n) -> Duration Duration(n * 1000000) end
+
+fn Int.seconds(n) -> Duration Duration(n * 1000000000) end
+
+fn Int.minutes(n) -> Duration Duration(n * 60000000000) end
+
+fn Int.hours(n) -> Duration Duration(n * 3600000000000) end
 
 --- Nanoseconds since the Unix epoch.
 fn Time.toNs(t: Time) -> Int

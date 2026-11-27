@@ -1,6 +1,6 @@
 -- Fibers and structured concurrency (spec §6): deterministic scheduling, virtual time.
 fn worker(name: String, delay, log: Channel<String>)
-    Async.sleep(delay)
+    Async.sleep(delay.ms())
     log.send("{name} woke at {Async.now()}")
     name.len()
 end
@@ -28,7 +28,7 @@ fn main()
     print(total)
     print(Async.all([=> 1 + 1, => 2 * 3, => 10]))
     c = Async.spawn do
-        Async.sleep(1000)
+        Async.sleep(1000.ms())
         "never"
     end
     c.cancel()

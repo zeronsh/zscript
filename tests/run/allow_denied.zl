@@ -4,5 +4,5 @@
 -- Capability-scoped run: the program needs Async, which is not granted, so nothing runs.
 fn main()
     print("this never prints")
-    Async.sleep(1)
+    Async.sleep(1.ms())
 end

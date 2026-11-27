@@ -401,7 +401,7 @@ native_async :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, op: string, args:
 		suspend(m, st, k, .Waiting, e.span)
 	case "yield":
 		suspend(m, st, k, .Ready, e.span)
-	case "sleep":
+	case "sleepMs":
 		cur := s.current
 		cur.wake_at = s.clock + max(args[0].(i64), 0)
 		append(&s.timers, cur)
