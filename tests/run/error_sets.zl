@@ -1,0 +1,59 @@
+-- Restrictable error sets (spec §5.3): a function's `Fail` names exactly the constructors it
+-- can raise, handling one subtracts it, and handling all that are raised removes the type.
+
+type UserError
+    UserNotFound(Int)
+    UserAlreadyExists(String)
+    InvalidId(Int)
+    InvalidEmail(String)
+end
+
+fn find(id)
+    if id < 0 then fail(InvalidId(id)) end
+    if id > 100 then fail(UserNotFound(id)) end
+    "user {id}"
+end
+
+fn register(email)
+    if not email.contains("@") then fail(InvalidEmail(email)) end
+    if email == "ada@x" then fail(UserAlreadyExists(email)) end
+    email
+end
+
+--- Handles `UserNotFound`; `InvalidId` remains in the signature.
+fn findOrGuest(id)
+    handle find(id) with
+        fn Fail.raise(UserNotFound(_)) "guest" end
+    end
+end
+
+--- Every constructor `find` can raise is handled: no catch-all needed, no `Fail` left.
+fn describe(id)
+    handle find(id) with
+        fn Fail.raise(UserNotFound(n)) "no user {n}" end
+        fn Fail.raise(InvalidId(n)) "bad id {n}" end
+    end
+end
+
+--- A declared set: only these two may escape.
+fn strict(id, email) -> String ! {Fail<UserError[InvalidId | InvalidEmail]>}
+    handle "{find(id)} {register(email)}" with
+        fn Fail.raise(UserNotFound(_)) "missing" end
+        fn Fail.raise(UserAlreadyExists(_)) "taken" end
+    end
+end
+
+fn main()
+    print(describe(7))
+    print(describe(-1))
+    print(describe(500))
+    print(handle findOrGuest(500) with
+        fn Fail.raise(e) "error {e}" end
+    end)
+    print(handle strict(3, "nobody") with
+        fn Fail.raise(e) "error {e}" end
+    end)
+    print(handle strict(3, "ada@x") with
+        fn Fail.raise(e) "error {e}" end
+    end)
+end

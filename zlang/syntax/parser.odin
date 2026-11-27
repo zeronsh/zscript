@@ -1587,6 +1587,14 @@ parse_type :: proc(p: ^Parser) -> ^Type_Expr {
 			}
 			end_span = expect(p, .Gt, "to close the type arguments").span
 		}
+		if accept(p, .LBracket) {
+			// a restricted constructor set: only these constructors (spec §5.3)
+			for at(p, .Upper) {
+				append(&n.ctors, text(p, advance(p)))
+				if !accept(p, .Pipe) && !accept(p, .Comma) do break
+			}
+			end_span = expect(p, .RBracket, "to close the constructor set (`UserError[InvalidId | UserNotFound]`)").span
+		}
 		te := new(Type_Expr)
 		te^ = Type_Expr{span = diag.span_join(t.span, end_span), v = n}
 		return te

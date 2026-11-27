@@ -292,6 +292,7 @@ Type_Expr_V :: union {
 Named_T :: struct {
 	name: string,
 	args: [dynamic]^Type_Expr,
+	ctors: [dynamic]string, // `UserError[InvalidId | UserNotFound]`: a restricted set (§5.3)
 }
 Fun_T :: struct {
 	params: [dynamic]^Type_Expr,

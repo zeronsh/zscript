@@ -1,0 +1,6 @@
+user 7
+bad id -1
+no user 500
+guest
+error InvalidEmail("nobody")
+taken

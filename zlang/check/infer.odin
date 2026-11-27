@@ -342,6 +342,15 @@ require_row :: proc(c: ^Checker, row: Type_Id, span: Span, what: string) {
 	r := resolve(s, row)
 	for s.nodes[r].kind == .Row_Ext {
 		nd := s.nodes[r]
+		if nd.name == UNION_EFFECT {
+			// a callee's errors join this context's union (constructor sets widen)
+			u := new_var(s, c.level, true)
+			if unify(s, c.eff, row_ext(s, UNION_EFFECT, con(s, "$args", u), new_var(s, c.level, true))) {
+				if pn := node(s, nd.a); pn.kind == .Con && len(pn.args) == 1 do merge_union(c, u, pn.args[0], span)
+				r = resolve(s, nd.b)
+				continue
+			}
+		}
 		if !unify(s, c.eff, row_ext(s, nd.name, nd.a, new_var(s, c.level, true))) {
 			n: Namer
 			d := err(c, "Z0404", span, "%s need `%s`, which is not available here (effects in scope: `%s`)", what, nd.name, type_string(s, c.eff, &n))
@@ -393,7 +402,7 @@ perform_op :: proc(c: ^Checker, effect, op_name: string, args: []^syntax.Expr, s
 			return new_var(s, c.level)
 		}
 		t := infer(c, args[0])
-		require_fail(c, c.eff, t, args[0].span)
+		require_fail(c, c.eff, t, args[0].span, raised_ctor(args[0]))
 		return new_var(s, c.level) // never returns: any type
 	}
 	m := make(map[Type_Id]Type_Id, 4, context.temp_allocator)
@@ -415,6 +424,18 @@ perform_op :: proc(c: ^Checker, effect, op_name: string, args: []^syntax.Expr, s
 		else do diag.with_help(d, "a function annotated with `! {...}` may only perform the listed effects")
 	}
 	return ret
+}
+
+// The constructor a raised expression is built with, when it is written out (`NotFound(3)`).
+@(private)
+raised_ctor :: proc(e: ^syntax.Expr) -> string {
+	#partial switch v in e.v {
+	case syntax.Call_E:
+		if v.kind == .Ctor do return v.target
+	case syntax.Ident_E:
+		if v.res == .Ctor do return v.name
+	}
+	return ""
 }
 
 @(private)
@@ -1393,6 +1414,7 @@ infer_handler_decl :: proc(c: ^Checker, h: ^Handler_Info) {
 		h.fail_all = cov.all
 		h.fail_types = cov.types
 		h.fail_heads = cov.heads
+		h.fail_ctors = cov.ctors
 	}
 	pop_scope(c, mark)
 	if len(have) < len(ei.op_order) {
@@ -1601,7 +1623,7 @@ infer_handle :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Handle_E) -> Type_
 		cov: Fail_Coverage
 		if inst.is_named {
 			h := c.handlers[inst.handler]
-			cov = Fail_Coverage{heads = h.fail_heads, types = h.fail_types, all = h.fail_all}
+			cov = Fail_Coverage{heads = h.fail_heads, types = h.fail_types, all = h.fail_all, ctors = h.fail_ctors}
 			for m in members {
 				if t, ok := cov.types[m.head]; ok do expect_type(c, m.ty, t, e.span, fmt.tprintf("the error type handled by `%s`", inst.handler))
 			}

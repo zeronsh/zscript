@@ -59,6 +59,7 @@ Handler_Info :: struct {
 	fail_heads: map[string]bool,
 	fail_types: map[string]Type_Id,
 	fail_all:   bool,
+	fail_ctors: map[string]map[string]bool,
 	decl:      ^syntax.Handler_Decl,
 	scheme:    Type_Id, // Con("$handler", [$args, in, out, needs, $params])
 	done:      bool,
@@ -107,6 +108,7 @@ Hole_Info :: struct {
 
 Checker :: struct {
 	in_default:   string, // inferring the default of this record field (`Settings.fontSize`)
+	in_union_ann: bool,   // reading a member of `Fail<...>`, where `T[A | B]` sets are allowed
 	rec_fields:   [dynamic]string, // exhaustiveness: the field universe of the current match
 	modules:      []^syntax.Module,
 	s:            Store,
@@ -248,6 +250,10 @@ type_from_ann :: proc(c: ^Checker, te: ^syntax.Type_Expr, tvars: ^map[string]Typ
 		if t.eff != nil do eff = row_from_ann(c, t.eff, tvars)
 		return fun(s, ps, ret, eff)
 	case syntax.Named_T:
+		if len(t.ctors) > 0 && !c.in_union_ann {
+			d := err(c, "Z0436", te.span, "a constructor set (`%s[...]`) restricts the errors in `Fail<...>`; a value's type is always the whole `%s`", t.name, t.name)
+			_ = d
+		}
 		if len(t.args) == 0 {
 			if v, ok := tvars[t.name]; ok do return v // declared type parameter (`type Option<T>`)
 		}
@@ -361,10 +367,7 @@ union_of_anns :: proc(c: ^Checker, args: []^syntax.Type_Expr, tvars: ^map[string
 	}
 	u := s.t_empty_row
 	for j := len(args) - 1; j >= 0; j -= 1 {
-		t := type_from_ann(c, args[j], tvars)
-		h, ok := type_head(c, t)
-		if !ok do h = "?"
-		u = row_ext(s, h, t, u)
+		u = row_ext_member(c, args[j], tvars, u)
 	}
 	return u
 }
@@ -397,10 +400,36 @@ union_ann :: proc(c: ^Checker, te: ^syntax.Type_Expr, tvars: ^map[string]Type_Id
 		tvars[name] = u
 		return u
 	}
+	return row_ext_member(c, te, tvars, s.t_empty_row)
+}
+
+// One declared member of an error union: `UserError` (every constructor) or
+// `UserError[InvalidId | UserNotFound]` (just those, spec §5.3).
+@(private)
+row_ext_member :: proc(c: ^Checker, te: ^syntax.Type_Expr, tvars: ^map[string]Type_Id, rest: Type_Id) -> Type_Id {
+	s := &c.s
+	c.in_union_ann = true
 	t := type_from_ann(c, te, tvars)
+	c.in_union_ann = false
 	h, ok := type_head(c, t)
 	if !ok do h = "?"
-	return row_ext(s, h, t, s.t_empty_row)
+	payload := member_of(c, t, "")
+	if n, isn := te.v.(syntax.Named_T); isn && len(n.ctors) > 0 {
+		cs := type_ctors(c, t)
+		valid := make([dynamic]string, context.temp_allocator)
+		for name in n.ctors {
+			known := false
+			for x in cs do if x == name do known = true
+			if !known {
+				d := err(c, "Z0436", te.span, "`%s` is not a constructor of `%s`", name, h)
+				if len(cs) > 0 do diag.with_note(d, "constructors of `%s`: %s", h, strings.join(cs, ", ", context.temp_allocator))
+				continue
+			}
+			append(&valid, name)
+		}
+		payload = con(s, MEMBER, t, closed_set(c, valid[:]))
+	}
+	return row_ext(s, h, payload, rest)
 }
 
 // ---------------------------------------------------------------- declarations
@@ -638,6 +667,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 	if len(c.root_effects) == 0 do c.root_effects = ROOT_EFFECTS
 	register_builtins(c)
 	c.modules = modules
+	printer_types = &c.types
 	for d in c.sink.diags {
 		if d.severity == .Error && len(d.code) >= 3 && d.code[:3] == "Z01" do c.syntax_broken[d.file] = true
 	}

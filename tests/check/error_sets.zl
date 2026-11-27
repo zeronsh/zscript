@@ -1,0 +1,29 @@
+-- expect-codes: Z0404 Z0436
+type UserError
+    UserNotFound(Int)
+    InvalidId(Int)
+end
+
+--- declares only `InvalidId`, but raises `UserNotFound` too
+fn find(id) -> Int ! {Fail<UserError[InvalidId]>}
+    if id < 0 then fail(InvalidId(id)) end
+    if id > 100 then fail(UserNotFound(id)) end
+    id
+end
+
+--- `Missing` is not a constructor of `UserError`
+fn other() -> Int ! {Fail<UserError[Missing]>}
+    0
+end
+
+--- a set restricts errors only; a value's type is the whole type
+fn label(e: UserError[InvalidId]) -> String
+    "{e}"
+end
+
+fn main()
+    print(handle find(1) + other() with
+        fn Fail.raise(e) 0 end
+    end)
+    print(label(InvalidId(1)))
+end

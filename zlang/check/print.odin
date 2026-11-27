@@ -77,7 +77,7 @@ write_row :: proc(b: ^strings.Builder, s: ^Store, r: Type_Id, n: ^Namer, braces:
 						for s.nodes[r2].kind == .Row_Ext {
 							if !first2 do strings.write_string(b, " | ")
 							first2 = false
-							write_type(b, s, s.nodes[r2].a, n)
+							write_member(b, s, s.nodes[r2].a, n)
 							r2 = resolve(s, s.nodes[r2].b)
 						}
 						if first2 do strings.write_string(b, "?")
@@ -100,6 +100,39 @@ write_row :: proc(b: ^strings.Builder, s: ^Store, r: Type_Id, n: ^Namer, braces:
 		strings.write_string(b, var_name(n, s, r))
 	}
 	if braces do strings.write_string(b, is_record ? (first ? "}" : " }") : "}")
+}
+
+// The declared types, for printing restricted constructor sets (set by the checker).
+printer_types: ^map[string]Type_Info
+
+// An error union member: `UserError`, or `UserError[InvalidId | UserNotFound]` when only some
+// of its constructors may be raised (spec §5.3).
+@(private)
+write_member :: proc(b: ^strings.Builder, s: ^Store, payload: Type_Id, n: ^Namer) {
+	pn := node(s, payload)
+	if pn.kind != .Con || pn.name != MEMBER || len(pn.args) != 2 {
+		write_type(b, s, payload, n)
+		return
+	}
+	write_type(b, s, pn.args[0], n)
+	tn := node(s, pn.args[0])
+	if tn.kind != .Con || printer_types == nil do return
+	ti, ok := printer_types[tn.name]
+	if !ok || ti.is_record || len(ti.ctors) == 0 do return
+	labels := row_labels(s, pn.args[1])
+	if len(labels) == 0 || len(labels) == len(ti.ctors) do return
+	// in declaration order
+	strings.write_byte(b, '[')
+	first := true
+	for ctor in ti.ctors {
+		found := false
+		for l in labels do if l == ctor do found = true
+		if !found do continue
+		if !first do strings.write_string(b, " | ")
+		first = false
+		strings.write_string(b, ctor)
+	}
+	strings.write_byte(b, ']')
 }
 
 // A union-of-errors payload with no members whose tail is closed or generic.
@@ -146,7 +179,7 @@ write_type :: proc(b: ^strings.Builder, s: ^Store, t: Type_Id, n: ^Namer) {
 				for s.nodes[r].kind == .Row_Ext {
 					if !first do strings.write_string(b, " | ")
 					first = false
-					write_type(b, s, s.nodes[r].a, n)
+					write_member(b, s, s.nodes[r].a, n)
 					r = resolve(s, s.nodes[r].b)
 				}
 				strings.write_byte(b, '>')
