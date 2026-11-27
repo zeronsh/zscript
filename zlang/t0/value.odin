@@ -148,6 +148,16 @@ write_value :: proc(b: ^strings.Builder, v: Value, top: bool) {
 		}
 		strings.write_byte(b, ']')
 	case ^Record_V:
+		if is_tuple(x) {
+			strings.write_byte(b, '(')
+			for i in 0 ..< len(x.names) {
+				if i > 0 do strings.write_string(b, ", ")
+				fv, _ := record_get(x, fmt.tprintf("_%d", i))
+				write_value(b, fv, false)
+			}
+			strings.write_byte(b, ')')
+			return
+		}
 		if len(x.names) == 0 {
 			strings.write_string(b, "{}")
 			return
@@ -243,4 +253,12 @@ compare :: proc(a, b: Value) -> int {
 	case Unit_V, bool, ^List_V, ^Record_V, ^Ctor_V, ^Closure_V, ^Cont_V, ^Ref_V:
 	}
 	return 0
+}
+
+is_tuple :: proc(r: ^Record_V) -> bool {
+	if len(r.names) < 2 do return false
+	for i in 0 ..< len(r.names) {
+		if _, ok := record_get(r, fmt.tprintf("_%d", i)); !ok do return false
+	}
+	return true
 }

@@ -9,6 +9,7 @@ import "../t0"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
+import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -32,6 +33,7 @@ usage:
 `
 
 Session :: struct {
+	user_module: ^syntax.Module,
 	sink:    diag.Sink,
 	checker: check.Checker,
 	modules: [dynamic]^syntax.Module,
@@ -109,14 +111,65 @@ load :: proc(path: string, json: bool) -> (^Session, bool) {
 	s.sink.current = pf
 	pm := new(syntax.Module)
 	pm^ = syntax.parse_module(PRELUDE, &s.sink, pf)
+	append(&s.modules, pm)
 	s.user = diag.add_source(&s.sink, path, string(data))
 	s.sink.current = s.user
 	um := new(syntax.Module)
 	um^ = syntax.parse_module(string(data), &s.sink, s.user)
-	append(&s.modules, pm, um)
+	loading := make(map[string]bool)
+	loaded := make(map[string]string) // absolute path → module prefix
+	load_imports(s, um, path, &loading, &loaded)
+	append(&s.modules, um)
+	s.user_module = um
 	s.checker.sink = &s.sink
 	check.check_program(&s.checker, s.modules[:], s.user)
 	return s, true
+}
+
+// Loads every `alias = import("path")` of `m` (relative to `path`), dependencies first.
+// Each module's functions and values live under a prefix (`path.`); aliases map to it.
+load_imports :: proc(s: ^Session, m: ^syntax.Module, path: string, loading: ^map[string]bool, loaded: ^map[string]string) {
+	dir := filepath.dir(path)
+	for item in m.items {
+		l, ok := item.(^syntax.Let_S)
+		if !ok do continue
+		rel, isimp := check.import_path(l)
+		if !isimp do continue
+		file := strings.has_suffix(rel, ".zl") ? rel : fmt.tprintf("%s.zl", rel)
+		target := file
+		if !filepath.is_abs(file) do target, _ = filepath.join({dir, file})
+		abs, _ := filepath.abs(target)
+		prefix, done := loaded[abs]
+		if !done {
+			if loading[abs] {
+				s.sink.current = m.file
+				d := diag.error(&s.sink, "Z0233", l.value.span, "import cycle: `%s` is already being loaded", rel)
+				diag.with_help(d, "move the shared declarations into a third module both can import")
+				continue
+			}
+			data, err := os.read_entire_file(target, context.allocator)
+			if err != nil {
+				s.sink.current = m.file
+				diag.error(&s.sink, "Z0234", l.value.span, "cannot read module `%s` (looked for %s)", rel, target)
+				continue
+			}
+			loading[abs] = true
+			f := diag.add_source(&s.sink, target, string(data))
+			s.sink.current = f
+			mm := new(syntax.Module)
+			mm^ = syntax.parse_module(string(data), &s.sink, f)
+			prefix = fmt.aprintf("%s.", strings.trim_suffix(rel, ".zl"))
+			s.checker.file_prefix[f] = prefix
+			load_imports(s, mm, target, loading, loaded)
+			append(&s.modules, mm)
+			loading[abs] = false
+			loaded[abs] = prefix
+		}
+		al := s.checker.aliases[m.file]
+		if al == nil do al = make(map[string]string)
+		al[l.name] = prefix
+		s.checker.aliases[m.file] = al
+	}
 }
 
 print_diags :: proc(s: ^Session) {
@@ -166,7 +219,7 @@ make_machine :: proc(s: ^Session) -> ^t0.Machine {
 	m := new(t0.Machine)
 	arity := make(map[string]int)
 	for name, ci in s.checker.ctors do arity[name] = ci.arity
-	t0.machine_init(m, s.modules[:], arity)
+	t0.machine_init(m, s.modules[:], arity, s.checker.file_prefix)
 	for name, ci in s.checker.ctors do m.ctor_types[name] = ci.type_name
 	m.cur_file = s.user
 	return m
@@ -272,7 +325,7 @@ Sig :: struct {
 collect_sigs :: proc(s: ^Session) -> [dynamic]Sig {
 	c := &s.checker
 	out: [dynamic]Sig
-	m := s.modules[1]
+	m := s.user_module
 	for item in m.items {
 		switch it in item {
 		case ^syntax.Fn_Decl:
@@ -358,10 +411,15 @@ collect_sigs :: proc(s: ^Session) -> [dynamic]Sig {
 			if len(it.params) > 0 do sg.name = fmt.aprintf("%s<%s>", it.name, strings.join(it.params[:], ", "))
 			append(&out, sg)
 		case ^syntax.Let_S:
+			if _, isimp := check.import_path(it); isimp {
+				p, _ := check.import_path(it)
+				append(&out, Sig{kind = "import", name = it.name, type_s = p})
+				continue
+			}
 			g, ok := c.globals[it.name]
 			if !ok do continue
 			append(&out, Sig{kind = "value", name = it.name, type_s = check.type_string(&c.s, g.ty)})
-		case ^syntax.Test_Decl:
+		case ^syntax.Test_Decl, ^syntax.Export_Decl:
 		}
 	}
 	return out
@@ -455,6 +513,7 @@ cmd_sig :: proc(args: []string, json: bool) -> int {
 			case "type":    fmt.printf("type %s = %s\n", sg.name, sg.type_s)
 			case "effect":  fmt.printf("effect %s {{ %s }}\n", sg.name, sg.type_s)
 			case "value":   fmt.printf("%s : %s\n", sg.name, sg.type_s)
+			case "import":  fmt.printf("%s = import(%q)\n", sg.name, sg.type_s)
 			}
 		}
 		if s.sink.error_count > 0 {
@@ -545,13 +604,13 @@ cmd_type :: proc(args: []string, json: bool) -> int {
 	}
 	off := src.line_starts[line - 1] + u32(max(col - 1, 0))
 	best: Found
-	for item in s.modules[1].items {
+	for item in s.user_module.items {
 		switch it in item {
 		case ^syntax.Fn_Decl:     find_expr(it.body, off, &best)
 		case ^syntax.Let_S:       find_expr(it.value, off, &best)
 		case ^syntax.Test_Decl:   find_expr(it.body, off, &best)
 		case ^syntax.Handler_Decl: for cl in it.clauses do find_expr(cl.body, off, &best)
-		case ^syntax.Type_Decl, ^syntax.Effect_Decl:
+		case ^syntax.Type_Decl, ^syntax.Effect_Decl, ^syntax.Export_Decl:
 		}
 	}
 	if best.e == nil {

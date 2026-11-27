@@ -36,6 +36,7 @@ Type_Info :: struct {
 	nparams:   int,
 	ctors:     [dynamic]string,
 	is_record: bool,
+	is_alias:  bool,      // `type X = T`; `record` holds T
 	params:    []Type_Id, // generic vars
 	record:    Type_Id,   // record alias body (uses params)
 }
@@ -122,6 +123,9 @@ Checker :: struct {
 	user_file:    int,
 	cur_file:     int,
 	pending_members: [dynamic]Pending_Member,
+	file_prefix:  map[int]string,            // file → key prefix of its fns and values ("" for the main file)
+	aliases:      map[int]map[string]string, // file → import alias → module prefix
+	exports:      map[string]map[string]bool, // module prefix → exported names (absent = everything)
 	ambiguous:    [dynamic]Ambiguous,
 	method_hints: map[u32]string, // span of `.name` → owner type, learned by an earlier pass
 	modes:        map[string][]bool,          // fn key → which params are first-class
@@ -266,7 +270,8 @@ type_from_ann :: proc(c: ^Checker, te: ^syntax.Type_Expr, tvars: ^map[string]Typ
 				err(c, "Z0207", te.span, "`%s` expects %d type argument(s), found %d", t.name, ti.nparams, len(args))
 				return s.t_error
 			}
-			if ti.is_record {
+			if ti.is_record || ti.is_alias {
+				if ti.record == 0 do return s.t_error // alias used before it is resolved
 				m := make(map[Type_Id]Type_Id, 4, context.temp_allocator)
 				for p, i in ti.params do m[p] = args[i]
 				return inst_rec(s, ti.record, c.level, &m)
@@ -348,7 +353,7 @@ register_decls :: proc(c: ^Checker, m: ^syntax.Module) {
 	for item in m.items {
 		switch it in item {
 		case ^syntax.Fn_Decl:
-			key := it.name
+			key := fmt.aprintf("%s%s", c.file_prefix[m.file], it.name)
 			if it.owner != "" {
 				key = fmt.aprintf("%s.%s", it.owner, it.name)
 				list := c.methods[it.name]
@@ -358,11 +363,18 @@ register_decls :: proc(c: ^Checker, m: ^syntax.Module) {
 			if dup(c, key, it.name_span) do continue
 			c.globals[key] = Global{kind = .Fn, fn_decl = it, file = m.file}
 		case ^syntax.Let_S:
-			if dup(c, it.name, it.name_span) do continue
-			c.globals[it.name] = Global{kind = .Val, val = it, file = m.file}
+			if _, isimp := import_path(it); isimp do continue // handled by the loader
+			key := fmt.aprintf("%s%s", c.file_prefix[m.file], it.name)
+			if dup(c, key, it.name_span) do continue
+			c.globals[key] = Global{kind = .Val, val = it, file = m.file}
+		case ^syntax.Export_Decl:
+			ex := c.exports[c.file_prefix[m.file]]
+			if ex == nil do ex = make(map[string]bool)
+			for n in it.names do ex[n] = true
+			c.exports[c.file_prefix[m.file]] = ex
 		case ^syntax.Type_Decl:
 			if dup(c, it.name, it.span) do continue
-			c.types[it.name] = Type_Info{decl = it, nparams = len(it.params), is_record = it.is_record}
+			c.types[it.name] = Type_Info{decl = it, nparams = len(it.params), is_record = it.is_record, is_alias = it.alias != nil}
 		case ^syntax.Effect_Decl:
 			if dup(c, it.name, it.span) do continue
 			c.effects[it.name] = Effect_Info{decl = it}
@@ -395,7 +407,9 @@ resolve_type_decls :: proc(c: ^Checker, m: ^syntax.Module) {
 			tvars[p] = v
 		}
 		ti.params = params
-		if td.is_record {
+		if td.alias != nil {
+			ti.record = type_from_ann(c, td.alias, &tvars)
+		} else if td.is_record {
 			row := c.s.t_empty_row
 			for i := len(td.fields) - 1; i >= 0; i -= 1 {
 				row = row_ext(&c.s, td.fields[i].name, type_from_ann(c, td.fields[i].ty, &tvars), row)
@@ -555,7 +569,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 		for item in m.items {
 			#partial switch it in item {
 			case ^syntax.Fn_Decl:
-				key := it.owner != "" ? fmt.aprintf("%s.%s", it.owner, it.name) : it.name
+				key := it.owner != "" ? fmt.aprintf("%s.%s", it.owner, it.name) : fmt.aprintf("%s%s", c.file_prefix[m.file], it.name)
 				if g, ok := c.globals[key]; ok && g.fn_decl == it {
 					index[key] = len(nodes)
 					append(&nodes, Dep_Node{key = key, kind = .Fn, file = m.file})
@@ -566,9 +580,10 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 					append(&nodes, Dep_Node{key = it.name, kind = .Handler, file = m.file})
 				}
 			case ^syntax.Let_S:
-				if g, ok := c.globals[it.name]; ok && g.val == it {
-					index[it.name] = len(nodes)
-					append(&nodes, Dep_Node{key = it.name, kind = .Val, file = m.file})
+				key := fmt.aprintf("%s%s", c.file_prefix[m.file], it.name)
+				if g, ok := c.globals[key]; ok && g.val == it {
+					index[key] = len(nodes)
+					append(&nodes, Dep_Node{key = key, kind = .Val, file = m.file})
 				}
 			}
 		}
@@ -584,6 +599,10 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 			collect_expr(c.globals[n.key].val.value, &refs)
 		}
 		for r in refs {
+			if j, ok := index[fmt.tprintf("%s%s", c.file_prefix[n.file], r)]; ok do append(&n.edges, j)
+			for _, prefix in c.aliases[n.file] {
+				if j, ok := index[fmt.tprintf("%s%s", prefix, r)]; ok do append(&n.edges, j)
+			}
 			if j, ok := index[r]; ok do append(&n.edges, j)
 			if owners, ok := c.methods[r]; ok {
 				for o in owners {
@@ -649,6 +668,54 @@ check_root_row :: proc(c: ^Checker, row: Type_Id, span: Span, who: string) {
 	}
 	// close the row: nothing else may flow out of the root
 	if c.s.nodes[r].kind == .Var do unify(&c.s, r, c.s.t_empty_row)
+}
+
+// `name = import("path")`: returns the path.
+import_path :: proc(l: ^syntax.Let_S) -> (string, bool) {
+	call, ok := l.value.v.(syntax.Call_E)
+	if !ok || len(call.args) != 1 do return "", false
+	id, isid := call.callee.v.(syntax.Ident_E)
+	if !isid || id.name != "import" do return "", false
+	str, iss := call.args[0].v.(syntax.Str_E)
+	if !iss do return "", false
+	return str.value, true
+}
+
+// Resolves an unqualified global name from the current file: its own module first.
+resolve_global :: proc(c: ^Checker, name: string) -> (string, Global, bool) {
+	prefix := c.file_prefix[c.cur_file]
+	if prefix != "" {
+		key := fmt.tprintf("%s%s", prefix, name)
+		if g, ok := c.globals[key]; ok do return strings.clone(key), g, true
+	}
+	if g, ok := c.globals[name]; ok {
+		// another module's private names are not visible unqualified
+		qualified := strings.contains(name, ".")
+		if !qualified && g.file != c.cur_file && g.kind != .Builtin && c.file_prefix[g.file] != "" do return "", {}, false
+		return name, g, true
+	}
+	return "", {}, false
+}
+
+// `alias.member` for an import alias in the current file.
+module_member :: proc(c: ^Checker, alias, member: string, span: Span) -> (key: string, is_module: bool) {
+	file_aliases, has := c.aliases[c.cur_file]
+	if !has do return "", false
+	prefix, ok := file_aliases[alias]
+	if !ok do return "", false
+	key = fmt.aprintf("%s%s", prefix, member)
+	if _, exists := c.globals[key]; !exists {
+		d := err(c, "Z0230", span, "module `%s` has no function or value `%s`", alias, member)
+		names := make([dynamic]string, context.temp_allocator)
+		for k in c.globals do if strings.has_prefix(k, prefix) do append(&names, k[len(prefix):])
+		if sug := diag.suggest(member, names[:]); sug != "" do diag.with_fix(d, fmt.tprintf("did you mean `%s`?", sug), span, sug, .Review)
+		return "", true
+	}
+	if ex, has := c.exports[prefix]; has && !ex[member] {
+		d := err(c, "Z0231", span, "`%s` is not exported by module `%s`", member, alias)
+		diag.with_help(d, "add it to the module's `export({ ... })`")
+	}
+	return key, true
 }
 
 // ---------------------------------------------------------------- SCCs

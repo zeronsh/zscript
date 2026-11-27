@@ -145,8 +145,10 @@ resolve :: proc(s: ^Store, t: Type_Id) -> Type_Id {
 	}
 }
 
-node :: proc(s: ^Store, t: Type_Id) -> ^Node {
-	return &s.nodes[resolve(s, t)]
+// Returns a *copy*: a pointer into `nodes` would dangle as soon as a new type is allocated
+// (the array grows), and almost every caller allocates before it is done reading.
+node :: proc(s: ^Store, t: Type_Id) -> Node {
+	return s.nodes[resolve(s, t)]
 }
 
 // ---------------------------------------------------------------- unification

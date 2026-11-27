@@ -1,0 +1,7 @@
+-- expect-codes: Z0230 Z0231 Z0234
+geo = import("lib/geometry")
+missing = import("lib/nope")
+fn main()
+    print(geo.scale(2.0))
+    print(geo.aera(Circle(1.0)))
+end

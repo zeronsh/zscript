@@ -109,6 +109,36 @@ parse_item :: proc(p: ^Parser) -> (Item, bool) {
 		if text(p, t) == "test" && peek(p, 1).kind == .LParen {
 			return parse_test(p), true
 		}
+		if text(p, t) == "export" && peek(p, 1).kind == .LParen {
+			start := advance(p)
+			ex := new(Export_Decl)
+			arg := parse_expr(p)
+			args: [dynamic]^Expr
+			#partial switch a in arg.v {
+			case Call_E:
+				args = a.args
+			case:
+				append(&args, arg) // `export({ a, b })` parses as a parenthesized record
+			}
+			{
+				for x in args {
+					if r, isr := x.v.(Record_E); isr {
+						for f in r.fields {
+							append(&ex.names, f.name)
+							append(&ex.spans, f.span)
+						}
+					} else if id, isid := x.v.(Ident_E); isid {
+						append(&ex.names, id.name)
+						append(&ex.spans, x.span)
+					} else {
+						diag.error(p.sink, "Z0232", x.span, "`export` lists names: `export({ a, b })`")
+					}
+				}
+			}
+			ex.span = diag.span_join(start.span, arg.span)
+			end_of_stmt(p)
+			return ex, true
+		}
 		if peek(p, 1).kind == .Assign {
 			name := advance(p)
 			advance(p)
@@ -240,10 +270,19 @@ parse_type_decl :: proc(p: ^Parser) -> ^Type_Decl {
 		}
 		expect(p, .Gt, "to close the type parameters")
 	}
-	if at(p, .Assign) {
-		d := diag.error(p.sink, "Z0116", peek(p).span, "type aliases (`type X = ...`) are not supported by this bootstrap compiler yet")
-		diag.with_help(d, "declare a record type with fields on separate lines, or variants with constructors")
-		for !at(p, .Newline) && !at(p, .EOF) do advance(p)
+	if accept(p, .Assign) {
+		if at(p, .Ident) && text(p, peek(p)) == "distinct" {
+			// `type UserId = distinct Int`: a nominal wrapper, built with UserId(5), unwrapped by matching
+			advance(p)
+			cd := Ctor_Decl{name = td.name, span = name.span}
+			append(&cd.fields, parse_type(p))
+			append(&cd.names, "")
+			append(&td.ctors, cd)
+		} else {
+			td.alias = parse_type(p)
+		}
+		td.span = diag.span_join(start.span, prev_span(p))
+		return td
 	}
 	for {
 		skip_nl(p)
@@ -774,17 +813,27 @@ parse_postfix :: proc(p: ^Parser) -> ^Expr {
 			advance(p)
 			c := Call_E{callee = e}
 			skip_nl(p)
+			named := Record_E{}
+			named_start: Span
 			for !at(p, .RParen) && !at(p, .EOF) {
 				if at(p, .Ident) && peek(p, 1).kind == .Colon {
-					d := diag.error(p.sink, "Z0120", peek(p).span, "named arguments are not supported by this bootstrap compiler yet")
-					diag.with_help(d, "pass arguments positionally, or pass a record: `f({ gap: 12 })`")
+					// named arguments are a trailing record: f(a, gap: 12) means f(a, { gap: 12 })
+					n := advance(p)
 					advance(p)
-					advance(p)
+					if len(named.fields) == 0 do named_start = n.span
+					append(&named.fields, Field_Init{name = text(p, n), span = n.span, value = parse_expr(p)})
+				} else {
+					if len(named.fields) > 0 {
+						diag.error(p.sink, "Z0120", peek(p).span, "positional arguments must come before named ones")
+					}
+					append(&c.args, parse_expr(p))
 				}
-				append(&c.args, parse_expr(p))
 				skip_nl(p)
 				if !accept(p, .Comma) do break
 				skip_nl(p)
+			}
+			if len(named.fields) > 0 {
+				append(&c.args, new_expr(diag.span_join(named_start, prev_span(p)), named))
 			}
 			close := expect(p, .RParen, "to close the argument list")
 			e = new_expr(diag.span_join(e.span, close.span), c)
@@ -904,9 +953,18 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 		inner := parse_expr(p)
 		skip_nl(p)
 		if at(p, .Comma) {
-			d := diag.error(p.sink, "Z0121", peek(p).span, "tuples are not supported by this bootstrap compiler yet")
-			diag.with_help(d, "use a record: `{ first: a, second: b }`")
-			for !at(p, .RParen) && !at(p, .EOF) && !at(p, .Newline) do advance(p)
+			// a tuple `(a, b)` is the record `{ _0: a, _1: b }`
+			r := Record_E{}
+			append(&r.fields, Field_Init{name = "_0", span = inner.span, value = inner})
+			for accept(p, .Comma) {
+				skip_nl(p)
+				if at(p, .RParen) do break
+				x := parse_expr(p)
+				append(&r.fields, Field_Init{name = fmt.aprintf("_%d", len(r.fields)), span = x.span, value = x})
+				skip_nl(p)
+			}
+			close := expect(p, .RParen, "to close the tuple")
+			return new_expr(diag.span_join(t.span, close.span), r)
 		}
 		expect(p, .RParen, "to close the parenthesis")
 		return inner
@@ -1271,8 +1329,23 @@ parse_pattern :: proc(p: ^Parser) -> ^Pattern {
 		return new_pat(t.span, Bool_P{value = false})
 	case .LParen:
 		advance(p)
-		e := expect(p, .RParen, "(only `()` is a parenthesized pattern)")
-		return new_pat(diag.span_join(t.span, e.span), Unit_P{})
+		if at(p, .RParen) {
+			e := advance(p)
+			return new_pat(diag.span_join(t.span, e.span), Unit_P{})
+		}
+		first := parse_pattern(p)
+		if !at(p, .Comma) {
+			expect(p, .RParen, "to close the pattern")
+			return first
+		}
+		r := Record_P{}
+		append(&r.fields, Field_Pat{name = "_0", pat = first})
+		for accept(p, .Comma) {
+			if at(p, .RParen) do break
+			append(&r.fields, Field_Pat{name = fmt.aprintf("_%d", len(r.fields)), pat = parse_pattern(p)})
+		}
+		e := expect(p, .RParen, "to close the tuple pattern")
+		return new_pat(diag.span_join(t.span, e.span), r)
 	case .LBrace:
 		advance(p)
 		r := Record_P{}
@@ -1352,8 +1425,11 @@ parse_type :: proc(p: ^Parser) -> ^Type_Expr {
 			return te
 		}
 		if len(params) == 1 do return params[0]
-		diag.error(p.sink, "Z0121", t.span, "tuple types are not supported by this bootstrap compiler yet")
-		return params[0]
+		r := Record_T{}
+		for pt, i in params do append(&r.fields, Field_T{name = fmt.aprintf("_%d", i), ty = pt})
+		te := new(Type_Expr)
+		te^ = Type_Expr{span = diag.span_join(t.span, close.span), v = r}
+		return te
 	case .LBrace:
 		advance(p)
 		r := Record_T{}

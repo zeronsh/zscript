@@ -1,0 +1,33 @@
+geo = import("lib/geometry")
+
+type Celsius = distinct Float
+type Pair = (Int, String)
+
+fn label(p: Pair)
+    match p with
+        (n, s) then "{s}#{n}"
+    end
+end
+
+fn box(title, width: Int, height: Int)
+    "{title}: {width}x{height}"
+end
+
+fn panel(opts: { gap: Int, fill: Bool })
+    if opts.fill then "fill/{opts.gap}" else "gap {opts.gap}" end
+end
+
+fn main()
+    print(geo.area(Circle(1.0)) > 3.0)
+    print(geo.bounds([(1.0, 5.0), (3.0, 2.0)]))
+    print(geo.pi)
+    print(label((7, "item")))
+    t = Celsius(21.5)
+    match t with
+        Celsius(c) then print("{c} C")
+    end
+    print(box("win", 3, 4))
+    print(panel(gap: 12, fill: true))
+    area = geo.area
+    print(area(Rect(2.0, 3.0)))
+end

@@ -67,7 +67,7 @@ Machine :: struct {
 	cur_file:   int,
 }
 
-machine_init :: proc(m: ^Machine, modules: []^syntax.Module, ctor_arity: map[string]int) {
+machine_init :: proc(m: ^Machine, modules: []^syntax.Module, ctor_arity: map[string]int, file_prefix: map[int]string = nil) {
 	m.out = strings.builder_make()
 	m.fuel = -1
 	m.ctors = ctor_arity
@@ -79,12 +79,12 @@ machine_init :: proc(m: ^Machine, modules: []^syntax.Module, ctor_arity: map[str
 		for item in mod.items {
 			#partial switch it in item {
 			case ^syntax.Fn_Decl:
-				key := it.owner != "" ? fmt.aprintf("%s.%s", it.owner, it.name) : it.name
+				key := it.owner != "" ? fmt.aprintf("%s.%s", it.owner, it.name) : fmt.aprintf("%s%s", file_prefix[mod.file], it.name)
 				m.fns[key] = it
 			case ^syntax.Handler_Decl:
 				m.handlers[it.name] = it
 			case ^syntax.Let_S:
-				m.vals[it.name] = it
+				m.vals[fmt.aprintf("%s%s", file_prefix[mod.file], it.name)] = it
 			}
 		}
 	}
@@ -339,16 +339,19 @@ eval_ident :: proc(m: ^Machine, e: ^syntax.Expr, v: ^syntax.Ident_E, env: ^Env) 
 		fail(m, "Z0911", e.span, "internal: unbound variable `%s`", v.name)
 		return Unit_V{}
 	case .Global_Fn:
-		decl := m.fns[v.name]
+		key := v.key != "" ? v.key : v.name
+		decl := m.fns[key]
 		c := new(Closure_V)
-		c^ = Closure_V{kind = .Global, decl = decl, name = v.name, caps = env.caps, arity = len(decl.params)}
+		c^ = Closure_V{kind = .Global, decl = decl, name = key, caps = env.caps, arity = len(decl.params)}
 		return c
 	case .Global_Val:
-		if cached, ok := m.val_cache[v.name]; ok do return cached
-		l := m.vals[v.name]
+		key := v.key != "" ? v.key : v.name
+		if cached, ok := m.val_cache[key]; ok do return cached
+		l := m.vals[key]
+		// a nested run must not disturb the current machine state; values are pure
 		val, ok := run(m, l.value, new_env(m, m.globals, nil), nil)
 		if !ok do return Unit_V{}
-		m.val_cache[v.name] = val
+		m.val_cache[key] = val
 		return val
 	case .Ctor:
 		arity := m.ctors[v.name]

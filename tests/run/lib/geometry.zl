@@ -1,0 +1,24 @@
+-- A module: functions and values are reached as `alias.name`; `export` limits that.
+type Shape
+    Circle(Float)
+    Rect(Float, Float)
+end
+
+pi = 3.14159
+
+fn area(shape)
+    match shape with
+        Circle(r) then pi * r * r
+        Rect(w, h) then scale(w * h)
+    end
+end
+
+fn scale(x) x * 1.0 end
+
+fn bounds(points: List<(Float, Float)>)
+    points.fold((0.0, 0.0), (acc, p) => (max2(acc._0, p._0), max2(acc._1, p._1)))
+end
+
+fn max2(a: Float, b: Float) if a > b then a else b end end
+
+export({ area, bounds, pi })

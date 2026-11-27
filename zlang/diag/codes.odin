@@ -67,24 +67,16 @@ bindings (name = value). Put program logic in fn main():
     fn main()
         print("hello")
     end`},
-	{"Z0116", "type alias not supported yet", `The bootstrap compiler supports variant types and record types:
-
-    type Shape
-        Circle(Float)
-        Rect(w: Float, h: Float)
-    end
-
-    type User
-        name: String
-        age: Int
-    end`},
+	{"Z0116", "(retired) type aliases unsupported", `Retired: type aliases are supported (type Id = Int, type Id = distinct Int).`},
 	{"Z0117", "record and variant mixed", `A type is either a record (fields) or a variant (constructors). For a
 variant with named data, give the constructor a record: Circle({ radius: Float }).`},
 	{"Z0118", "invalid assignment target", `Assignable: a variable (x = v), a field path (user.name = v) or a list
 element (xs[i] = v). Field and index assignment rebuild the value (value semantics).`},
 	{"Z0119", "chained comparison", `Write a < b and b < c.`},
-	{"Z0120", "named arguments not supported yet", `Pass arguments positionally, or pass a record.`},
-	{"Z0121", "tuples not supported yet", `Use a record: { first: a, second: b }.`},
+	{"Z0120", "positional argument after named ones", `Named arguments are a trailing record and come last:
+
+    ui.column(items, gap: 12, fill: true)     -- means ui.column(items, { gap: 12, fill: true })`},
+	{"Z0121", "(retired) tuples unsupported", `Retired: tuples are supported: (a, b), patterns (x, y), types (Int, String).`},
 	{"Z0122", "spread position", `The spread comes first: { ...base, field: value }.`},
 	{"Z0201", "unknown name", `The name is not a local variable, parameter, or top-level function/value.
 Check spelling; locals must be assigned before use. Printing is print(x).`},
@@ -109,6 +101,17 @@ function f(x, ...). ` + "`zl sig`" + ` lists every method of a type.`},
 	{"Z0210", "ambiguous method", `Several types define this method and the receiver's type is not known at this
 point. Annotate the parameter or binding: fn total(xs: List<Int>) ... end.`},
 	{"Z0209", "method without receiver", `A method's first parameter is the value: fn Point.norm(p) ... end, called p.norm().`},
+	{"Z0230", "no such module member", `The module has no top-level function or value with this name. ` + "`zl sig module.zl`" + ` lists them.`},
+	{"Z0231", "not exported", `When a module has export({ ... }), only the listed names are visible as alias.name.
+Add the name to the export list, or use what the module exports.`},
+	{"Z0232", "invalid export", `List names in a record: export({ area, bounds, pi }).`},
+	{"Z0233", "import cycle", `Two modules import each other. Move the declarations both need into a third
+module that both import.`},
+	{"Z0234", "module not found", `import("path") resolves relative to the importing file and adds .zl:
+
+    geo = import("lib/geometry")      -- loads lib/geometry.zl next to this file
+    geo.area(shape)                   -- functions and values via the alias
+    Circle(1.0)                       -- types, constructors, effects are global`},
 	{"Z0301", "type mismatch", `The value's type is not the type required here. Numbers never convert
 implicitly (to_float(n), to_int(x)); text is built with interpolation
 ("{n} items"); Option values are unwrapped with match or .unwrapOr(default).`},

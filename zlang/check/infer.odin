@@ -160,7 +160,8 @@ infer_ident :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Ident_E) -> Type_Id
 		if l.is_scheme do return instantiate(s, l.ty, c.level)
 		return l.ty
 	}
-	if g, ok := c.globals[v.name]; ok {
+	if key, g, ok := resolve_global(c, v.name); ok {
+		v.key = key
 		t := instantiate(s, g.ty, c.level)
 		switch g.kind {
 		case .Fn:
@@ -272,6 +273,13 @@ add_method_list :: proc(c: ^Checker, d: ^diag.Diagnostic, owner: string) {
 @(private)
 infer_field :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Field_E) -> Type_Id {
 	s := &c.s
+	if id, ok := v.object.v.(syntax.Ident_E); ok && !is_upper(id.name) && lookup_local(c, id.name) == nil {
+		if key, is_mod := module_member(c, id.name, v.name, v.name_span); is_mod {
+			if key == "" do return s.t_error
+			e.v = syntax.Ident_E{name = key}
+			return infer_ident(c, e, &e.v.(syntax.Ident_E))
+		}
+	}
 	if id, ok := v.object.v.(syntax.Ident_E); ok && is_upper(id.name) {
 		if ei, isfx := c.effects[id.name]; isfx {
 			// `Effect.op` used as a value: rewrite to `(args) => Effect.op(args)`
@@ -418,7 +426,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> Type_Id {
 			break // value call below
 		}
 		if name == "fail" {
-			if _, user := c.globals[name]; !user {
+			if _, _, user := resolve_global(c, name); !user {
 				// `fail(e)` is `Fail.raise(e)`, resolved here so the error's type is known
 				v.kind = .Op
 				v.effect = UNION_EFFECT
@@ -427,11 +435,12 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> Type_Id {
 				return perform_op(c, UNION_EFFECT, "raise", v.args[:], e.span, v.callee.span)
 			}
 		}
-		if g, ok := c.globals[name]; ok && (g.kind == .Fn || g.kind == .Builtin) {
+		if key, g, ok := resolve_global(c, name); ok && (g.kind == .Fn || g.kind == .Builtin) {
 			t := instantiate(s, g.ty, c.level)
 			fn := node(s, t)
 			v.kind = g.kind == .Fn ? .Global : .Builtin
-			v.target = name
+			v.target = key
+			cv.key = key
 			cv.res = g.kind == .Fn ? .Global_Fn : .Builtin
 			v.callee.ty = t
 			check_args(c, fn.args, v.args[:], e.span, fmt.tprintf("`%s`", name))
@@ -455,6 +464,17 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> Type_Id {
 			return fn.a
 		}
 	case syntax.Field_E:
+		if id, ok := cv.object.v.(syntax.Ident_E); ok && !is_upper(id.name) && lookup_local(c, id.name) == nil {
+			if key, is_mod := module_member(c, id.name, cv.name, cv.name_span); is_mod {
+				if key == "" {
+					for a in v.args do infer(c, a)
+					return s.t_error
+				}
+				// `ui.heading(x)` → a direct call of the module's function
+				v.callee = syntax.new_expr(v.callee.span, syntax.Ident_E{name = key})
+				return infer_call(c, e, v)
+			}
+		}
 		if id, ok := cv.object.v.(syntax.Ident_E); ok && is_upper(id.name) {
 			if _, isfx := c.effects[id.name]; isfx {
 				v.kind = .Op
@@ -474,7 +494,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> Type_Id {
 				return fn.a
 			}
 			if lookup_local(c, id.name) == nil {
-				if _, isg := c.globals[id.name]; !isg {
+				if _, _, isg := resolve_global(c, id.name); !isg {
 					cands := make([dynamic]string, context.temp_allocator)
 					for k in c.effects do append(&cands, k)
 					d := err(c, "Z0203", id.name == "" ? e.span : cv.object.span, "unknown effect or type `%s`", id.name)
@@ -566,8 +586,8 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 	}
 	// 3. uniform call syntax: a global fn whose first parameter fits
 	if target == "" {
-		if g, ok := c.globals[f.name]; ok && (g.kind == .Fn || g.kind == .Builtin) {
-			target = f.name
+		if key, g, ok := resolve_global(c, f.name); ok && (g.kind == .Fn || g.kind == .Builtin) {
+			target = key
 		}
 	}
 	if target == "" {
@@ -632,10 +652,11 @@ record_fits :: proc(s: ^Store, recv, want: Type_Id) -> bool {
 infer_lambda :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Lambda_E, expected: Type_Id) -> Type_Id {
 	s := &c.s
 	params := make([]Type_Id, len(v.params))
-	exp_fn: ^Node
+	exp_copy: Node
+	exp_fn: ^Node // points at a local copy, never into the store
 	if expected != 0 {
-		en := node(s, expected)
-		if en.kind == .Fun && len(en.args) == len(v.params) do exp_fn = en
+		exp_copy = node(s, expected)
+		if exp_copy.kind == .Fun && len(exp_copy.args) == len(v.params) do exp_fn = &exp_copy
 	}
 	tvars := make(map[string]Type_Id, 4, context.temp_allocator)
 	for &p, i in v.params {

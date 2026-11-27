@@ -131,6 +131,16 @@ write_type :: proc(b: ^strings.Builder, s: ^Store, t: Type_Id, n: ^Namer) {
 			write_row(b, s, nd.b, n, true, false)
 		}
 	case .Record:
+		if labels := row_labels(s, nd.a); is_tuple_labels(labels[:]) && s.nodes[row_tail(s, nd.a)].kind == .Row_Empty {
+			strings.write_byte(b, '(')
+			for i in 0 ..< len(labels) {
+				if i > 0 do strings.write_string(b, ", ")
+				ft, _ := row_find(s, nd.a, fmt.tprintf("_%d", i))
+				write_type(b, s, ft, n)
+			}
+			strings.write_byte(b, ')')
+			return
+		}
 		for al in s.aliases {
 			if types_equal(s, t, al.ty) {
 				strings.write_string(b, al.name)
@@ -152,4 +162,21 @@ row_labels :: proc(s: ^Store, r: Type_Id, allocator := context.temp_allocator) -
 		r = resolve(s, s.nodes[r].b)
 	}
 	return out
+}
+
+// `_0, _1, …` in some order: the record is a tuple.
+is_tuple_labels :: proc(labels: []string) -> bool {
+	if len(labels) < 2 do return false
+	seen := make([]bool, len(labels), context.temp_allocator)
+	for l in labels {
+		if len(l) < 2 || l[0] != '_' do return false
+		i := 0
+		for ch in l[1:] {
+			if ch < '0' || ch > '9' do return false
+			i = i * 10 + int(ch - '0')
+		}
+		if i >= len(labels) || seen[i] do return false
+		seen[i] = true
+	}
+	return true
 }

@@ -109,6 +109,26 @@ end
 o.unwrapOr(default)   o.map(f)   o.isSome()     -- Option<T>: Some(x) / None
 ```
 
+## Tuples, named arguments, aliases
+
+```
+pair = (7, "item")                     -- a tuple; type (Int, String)
+match pair with (n, s) then "{s}#{n}" end
+ui.column(items, gap: 12, fill: true)  -- named arguments are a trailing record
+type Pair = (Int, String)              -- alias
+type UserId = distinct Int             -- nominal wrapper: UserId(5), unwrap with match
+```
+
+## Modules
+
+```
+geo = import("lib/geometry")   -- loads lib/geometry.zl relative to this file
+geo.area(Circle(1.0))          -- functions and values through the alias
+export({ area, bounds })       -- in a module: what `alias.name` may reach
+```
+
+Types, constructors, effects and handlers are global. Functions and values belong to their module.
+
 ## Errors
 
 Errors are effects: `fail` raises one and `handle` recovers. Propagation is automatic and typed. There is no `?`, no `try` and no `throw`.

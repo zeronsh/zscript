@@ -38,6 +38,7 @@ Expr_V :: union {
 Ident_E :: struct {
 	name: string,
 	res:  Name_Res, // (checker)
+	key:  string,   // (checker) resolved global key (module-qualified) for globals
 }
 
 Name_Res :: enum u8 {
@@ -334,7 +335,14 @@ Type_Decl :: struct {
 	ctors:     [dynamic]Ctor_Decl,
 	fields:    [dynamic]Field_T, // record alias
 	is_record: bool,
+	alias:     ^Type_Expr,       // `type X = T`
 	doc:       string,
+}
+
+Export_Decl :: struct {
+	names: [dynamic]string,
+	spans: [dynamic]Span,
+	span:  Span,
 }
 
 Op_Decl :: struct {
@@ -375,6 +383,7 @@ Item :: union {
 	^Handler_Decl,
 	^Let_S,
 	^Test_Decl,
+	^Export_Decl,
 }
 
 Module :: struct {
