@@ -4,49 +4,49 @@
 
 type Shape
     fn area(self) -> Float
-        fn name(self) -> String
-        end
+    fn name(self) -> String
+end
 
-        type Circle
-            Circle(Float)
-        end
+type Circle
+    Circle(Float)
+end
 
-        type Square
-            Square(Float)
-        end
+type Square
+    Square(Float)
+end
 
-        fn Circle.area(c)
-            match c with
-                Circle(r) then 3.0 * r * r
-            end
-        end
+fn Circle.area(c)
+    match c with
+        Circle(r) then 3.0 * r * r
+    end
+end
 
-        fn Circle.name(_c) "circle" end
+fn Circle.name(_c) "circle" end
 
-        fn Square.area(s)
-            match s with
-                Square(w) then w * w
-            end
-        end
+fn Square.area(s)
+    match s with
+        Square(w) then w * w
+    end
+end
 
-        fn Square.name(_s) "square" end
+fn Square.name(_s) "square" end
 
-        fn Int.area(n) n.toFloat() end
+fn Int.area(n) n.toFloat() end
 
-        fn Int.name(_n) "int" end
+fn Int.name(_n) "int" end
 
-        fn report(s)
-            "{s.name()}: {s.area()}"
-        end
+fn report(s)
+    "{s.name()}: {s.area()}"
+end
 
-        fn total(xs: List<a>)
-            xs.map(x => x.area()).fold(0.0, (a, b) => a + b)
-        end
+fn total(xs: List<a>)
+    xs.map(x => x.area()).fold(0.0, (a, b) => a + b)
+end
 
-        fn main()
-            print(report(Circle(1.0)))
-            print(report(Square(2.0)))
-            print(report(7))
-            print(total([Circle(1.0), Circle(2.0)]))
-            print(total([Square(1.0), Square(3.0)]))
-        end
+fn main()
+    print(report(Circle(1.0)))
+    print(report(Square(2.0)))
+    print(report(7))
+    print(total([Circle(1.0), Circle(2.0)]))
+    print(total([Square(1.0), Square(3.0)]))
+end

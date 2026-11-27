@@ -1,41 +1,41 @@
 -- expect-codes: Z0438 Z0440
 type Shape
     fn area(self) -> Float
-    end
+end
 
-    type Circle
-        Circle(Float)
-    end
+type Circle
+    Circle(Float)
+end
 
-    type Blob
-        Blob(Int)
-    end
+type Blob
+    Blob(Int)
+end
 
-    fn Circle.area(c)
-        match c with
-            Circle(r) then r
-        end
+fn Circle.area(c)
+    match c with
+        Circle(r) then r
     end
+end
 
-    --- implements `area` with the wrong type
-    fn Blob.area(b)
-        match b with
-            Blob(n) then n
-        end
+--- implements `area` with the wrong type
+fn Blob.area(b)
+    match b with
+        Blob(n) then n
     end
+end
 
-    fn measure(s)
-        s.area()
-    end
+fn measure(s)
+    s.area()
+end
 
-    fn bad(s: Shape) -> Float
-        1.0
-    end
+fn bad(s: Shape) -> Float
+    1.0
+end
 
-    fn main()
-        print(measure(Circle(1.0)))
-        print(measure(true))
-        print(measure({ r: 1.0 }))
-        print(measure(Blob(2)))
-        print(bad(Circle(1.0)))
-    end
+fn main()
+    print(measure(Circle(1.0)))
+    print(measure(true))
+    print(measure({ r: 1.0 }))
+    print(measure(Blob(2)))
+    print(bad(Circle(1.0)))
+end

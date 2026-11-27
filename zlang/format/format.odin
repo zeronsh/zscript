@@ -18,6 +18,7 @@ Kind :: enum u8 {
 	Arm,     // the body of one match arm
 	Handle,  // handle … with clauses
 	Bracket, // ( [ {
+	Type_Body, // a `type` declaration (whose `fn` lines are ability signatures)
 }
 
 Entry :: struct {
@@ -100,7 +101,9 @@ format_source :: proc(src: string) -> (string, bool) {
 			t := toks[ft]
 			#partial switch t.kind {
 			case .End:
-				// closes the innermost block (and any arm open inside a match)
+				// closes the innermost block (and any arm open inside a match); `end: Int` is a
+				// field named `end`, not a close
+				if ft + 1 < len(toks) && toks[ft + 1].kind == .Colon do break
 				for len(stack) > 0 && (stack[len(stack) - 1].kind == .Arm || stack[len(stack) - 1].kind == .Bracket) do pop(&stack)
 				if len(stack) > 0 do indent = stack[len(stack) - 1].indent
 			case .Else:
@@ -146,8 +149,17 @@ format_source :: proc(src: string) -> (string, bool) {
 				continue
 			}
 			if t.kind == .Then do seen_then = true
+			// a keyword used as a field name (`{ type: 1 }`, `x.end`) is a name, not structure
+			if prev == .Dot || (ti + 1 < len(toks) && toks[ti + 1].kind == .Colon && t.kind != .Ident && t.kind != .Upper) {
+				prev = t.kind
+				ti += 1
+				continue
+			}
 			#partial switch t.kind {
-			case .Fn, .Do, .Effect, .Handler:
+			case .Fn:
+				// inside a `type`, `fn area(self) -> Float` is an ability's signature: no body
+				if !(len(stack) > 0 && stack[len(stack) - 1].kind == .Type_Body) do append(&stack, Entry{kind = .Block, indent = indent})
+			case .Do, .Effect, .Handler:
 				append(&stack, Entry{kind = .Block, indent = indent})
 			case .Type:
 				// `type X = …` is a one-line alias; otherwise a block
@@ -157,7 +169,7 @@ format_source :: proc(src: string) -> (string, bool) {
 					if toks[j].kind == .Assign {alias = true; break}
 					j += 1
 				}
-				if !alias do append(&stack, Entry{kind = .Block, indent = indent})
+				if !alias do append(&stack, Entry{kind = .Type_Body, indent = indent})
 			case .If:
 				if prev != .Else do append(&stack, Entry{kind = .Block, indent = indent})
 			case .Match:
@@ -173,6 +185,7 @@ format_source :: proc(src: string) -> (string, bool) {
 					append(&stack, Entry{kind = .Arm, indent = indent})
 				}
 			case .End:
+				if ti + 1 < len(toks) && toks[ti + 1].kind == .Colon do break // a field named `end`
 				for len(stack) > 0 && (stack[len(stack) - 1].kind == .Arm || stack[len(stack) - 1].kind == .Bracket) do pop(&stack)
 				if len(stack) > 0 do pop(&stack)
 			case .LParen, .LBracket, .LBrace:

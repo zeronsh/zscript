@@ -510,9 +510,9 @@ end
 type Match
     text: String
     start: Int
-end: Int
-groups: List<Option<String>>
-names: List<String>
+    end: Int
+    groups: List<Option<String>>
+    names: List<String>
 end
 
 type MatchData
@@ -564,7 +564,7 @@ end
 fn _match(d: MatchData) -> Match
     match d with
         MatchData(text, start, stop, groups, names) then { text: text, start: start, end: stop, groups: groups, names: names }
-end
+    end
 end
 
 --- A capture group's text; `None` if the group didn't take part or doesn't exist.
@@ -600,7 +600,7 @@ end
 fn Regex.replaceWith(re, s: String, f: (Match) -> String) -> String
     chars = s.chars()
     pieces = re.findAll(s).fold((0, ""), (acc, m) => (m.end, acc._1 ++ chars.slice(acc._0, m.start).join("") ++ f(m)))
-pieces._1 ++ chars.slice(pieces._0, chars.len()).join("")
+    pieces._1 ++ chars.slice(pieces._0, chars.len()).join("")
 end
 
 --- The pieces of `s` between matches.
