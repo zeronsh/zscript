@@ -53,7 +53,7 @@ The toolchain is built to be driven by agents (spec §13):
 - `?` holes ask the compiler what fits at that point.
 - `zl sig` shows every inferred signature, including effects, which are the code's exact authority.
 - `zl diff --git HEAD file.zl` reviews what new authority a change grants.
-- `zl run --allow Console --fuel N` runs untrusted code safely.
+- `zl run --allow Console --fuel N --max-memory 64M` runs untrusted code safely.
 - `zl run --trace t.jsonl` records every input; `zl run --replay t.jsonl` reproduces the run exactly.
 - `zl dis file.zl` shows the bytecode the VM runs.
 

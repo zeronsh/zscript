@@ -27,12 +27,16 @@ ZL :: struct {
 	print_fn: proc "c" (ctx: rawptr, text: cstring),
 	print_ctx: rawptr,
 	name:     string,
+	fuel:       i64, // -1: unlimited
+	max_memory: int,
 }
 
 @(export, link_name = "zl_create")
 zl_create :: proc "c" () -> ^ZL {
 	context = runtime.default_context()
-	return new(ZL)
+	z := new(ZL)
+	z.fuel = -1 // unlimited until zl_set_limits
+	return z
 }
 
 @(export, link_name = "zl_destroy")
@@ -85,8 +89,23 @@ zl_load :: proc "c" (z: ^ZL, name: cstring, source: cstring) -> i32 {
 	p := zvm.compile_program(&s.checker, s.modules[:], s.checker.file_prefix)
 	z.vm = new(zvm.VM)
 	zvm.vm_init(z.vm, p)
+	z.vm.fuel = z.fuel
+	z.vm.max_memory = z.max_memory
 	for h in z.hosts do zvm.register_host_effect(z.vm, h.name, h.fn, h.ctx)
 	return 0
+}
+
+// Budgets for untrusted code (spec §12.4): `fuel` steps per call (-1: unlimited) and the
+// bytes that may stay live after a collection (0: unlimited). Exceeding either is a defect.
+@(export, link_name = "zl_set_limits")
+zl_set_limits :: proc "c" (z: ^ZL, fuel: i64, max_bytes: i64) {
+	context = runtime.default_context()
+	z.fuel = fuel
+	z.max_memory = int(max_bytes)
+	if z.vm != nil {
+		z.vm.fuel = fuel
+		z.vm.max_memory = int(max_bytes)
+	}
 }
 
 // Hot reload (spec §11): compiles `source` and publishes it; running state is kept.

@@ -24,7 +24,7 @@ VERSION :: "0.2.0-bootstrap"
 USAGE :: `zl — the Zlang toolchain (bootstrap: front end + T0 reference evaluator)
 
 usage:
-  zl run   <file.zl> [--json] [--fuel N] [--engine vm|t0] [--allow Console,Async,Fs,Env] [--trace out.jsonl] [--replay trace.jsonl] [-- args…]
+  zl run   <file.zl> [--json] [--fuel N] [--engine vm|t0] [--allow Console,Async,Fs,Env] [--trace out.jsonl] [--replay trace.jsonl] [--max-memory 64M] [-- args…]
                                            type-check, then run fn main() (bytecode VM by default)
   zl dev   <file.zl>                       run with live reload: save the file to swap code in, state kept
   zl check <file.zl> [--json]              diagnostics only (holes are reported, not errors)
@@ -57,6 +57,7 @@ git_rev := ""
 out_path := ""
 trace_path := ""             // `--trace file.jsonl` (or `-` for stderr): every host-boundary effect
 replay_path := ""            // `--replay file.jsonl`: inputs come from a recorded trace
+max_memory := 0              // `--max-memory 64M`: live bytes allowed after a collection
 reload_with := ""
 reload_at: i64 = -1
 reload_done := false
@@ -129,6 +130,7 @@ execute :: proc(s: ^Session, body: ^syntax.Expr, fuel: i64) -> Run_Result {
 	vm := new(zvm.VM)
 	zvm.vm_init(vm, s.program)
 	vm.fuel = fuel
+	vm.max_memory = max_memory
 	vm.sched.real_time = real_time
 	vm.stream_out = stream_output
 	if trace_path != "" {
@@ -240,6 +242,20 @@ main :: proc() {
 		if a == "--fuel" && i + 1 < len(args) {
 			v, ok := strconv.parse_i64(args[i + 1])
 			if ok do fuel = v
+			i += 1
+			continue
+		}
+		if a == "--max-memory" && i + 1 < len(args) {
+			// `64M`, `512K`, `1G` or bytes
+			txt := strings.to_upper(args[i + 1], context.temp_allocator)
+			mult: i64 = 1
+			switch {
+			case strings.has_suffix(txt, "K"): mult = 1 << 10
+			case strings.has_suffix(txt, "M"): mult = 1 << 20
+			case strings.has_suffix(txt, "G"): mult = 1 << 30
+			}
+			if mult > 1 do txt = txt[:len(txt) - 1]
+			if v, ok := strconv.parse_i64(txt); ok do max_memory = int(v * mult)
 			i += 1
 			continue
 		}

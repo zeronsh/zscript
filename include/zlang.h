@@ -37,6 +37,10 @@ const char *zl_output(zl_vm *vm);
    zl_spawn starts a function as a fiber; zl_step runs until nothing is runnable and returns
    0 = done, 1 = idle (call again within zl_next_deadline ms), 3 = defect. */
 int32_t     zl_spawn(zl_vm *vm, const char *fn, const zl_value *args, int32_t nargs);
+/* Budgets for untrusted code (spec §12.4): fuel = instructions per run (-1 unlimited),
+   max_bytes = memory that may stay live after a collection (0 unlimited). Exceeding either
+   is a defect (Z0908, Z0920) and the VM stays usable. */
+void        zl_set_limits(zl_vm *vm, int64_t fuel, int64_t max_bytes);
 int32_t     zl_step(zl_vm *vm);
 int64_t     zl_next_deadline(zl_vm *vm);
 /* Hot reload: compiles and publishes new source; running state is kept. 0 = published. */

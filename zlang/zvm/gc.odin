@@ -292,6 +292,10 @@ gc_collect :: proc(current: ^VM) {
 		h = next
 	}
 	heap.live = live
+	// a memory budget (spec §12.4) is checked against what survives a collection
+	if current != nil && current.max_memory > 0 && live > current.max_memory && current.defect == nil {
+		fail(current, "Z0920", "memory budget exceeded: %d bytes live, the limit is %d", live, current.max_memory)
+	}
 	heap.allocated = 0
 	heap.threshold = heap.threshold == 1 ? 1 : max(8 << 20, live * 2)
 	heap.collections += 1

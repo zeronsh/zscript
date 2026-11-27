@@ -1,0 +1,12 @@
+-- run-args: --max-memory 16M
+-- engines: vm
+-- expect-exit: 3
+-- expect-defect: Z0920
+-- A memory budget (spec §12.4): live data beyond it after a collection is a defect.
+fn grow(xs, n)
+    if n == 0 then xs else grow(xs.push(n), n - 1) end
+end
+
+fn main()
+    print(grow([], 3000000).len())
+end

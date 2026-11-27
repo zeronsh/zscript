@@ -168,6 +168,7 @@ VM :: struct {
 	reload_hook: proc(vm: ^VM),  // called between fibers and periodically (hot reload)
 	rec_plans:   [dynamic]Rec_Plan, // record migrations so far, for values built by draining code
 	run_depth:   int,               // nested runs (instances, migrations) inside an outer run
+	max_memory:  int,               // bytes live after a collection; 0 = no budget (spec §12.4)
 	replay:      [dynamic]Replay_Event, // `--replay`: recorded results of host-boundary inputs
 	replay_pos:  int,
 	replaying:   bool,

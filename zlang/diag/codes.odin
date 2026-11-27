@@ -357,6 +357,9 @@ print), so they can't suspend. Do the waiting before or after.`},
 recorded by zl run --trace. This run asked for a different input than the recording
 has at that point: the code or its inputs changed. The message names the first
 divergent event; that is where the behaviour changed.`},
+	{"Z0920", "memory budget exceeded (defect)", `zl run --max-memory N (or a host's budget) caps the memory that survives a
+collection. The program kept more live data than that. Together with --fuel and
+--allow, a budget lets untrusted code run safely (spec §12.4).`},
 	{"Z0911", "internal evaluator error", `This is a bug in the T0 evaluator; please report it with the program.`},
 }
 
