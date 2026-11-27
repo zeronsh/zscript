@@ -171,6 +171,7 @@ Checker :: struct {
 	resource_captures: [dynamic]Resource_Capture,
 	linear_rewrote:    bool,
 	format_checks:     [dynamic]Format_Check,
+	prelude_shadowed:  map[string]string, // name → key of the prelude declaration a program shadows
 	effects:      map[string]Effect_Info,
 	handlers:     map[string]Handler_Info,
 	methods:      map[string][dynamic]string, // method name → owner type names
@@ -523,12 +524,14 @@ register_decls :: proc(c: ^Checker, m: ^syntax.Module) {
 				append(&list, it.owner)
 				c.methods[it.name] = list
 			}
+			if it.owner == "" do shadow_prelude(c, key, m.file)
 			if dup(c, key, it.name_span) do continue
 			c.globals[key] = Global{kind = .Fn, fn_decl = it, file = m.file}
 		case ^syntax.Let_S:
 			if _, isimp := import_path(it); isimp do continue // handled by the loader
 			key := fmt.aprintf("%s%s", c.file_prefix[m.file], it.name)
 			if strings.contains(it.name, ".") do key = it.name // `Float.pi`: keyed by its type, like methods
+			else do shadow_prelude(c, key, m.file)
 			if dup(c, key, it.name_span) do continue
 			c.globals[key] = Global{kind = .Val, val = it, file = m.file}
 		case ^syntax.Export_Decl:
@@ -847,7 +850,12 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 			for _, prefix in c.aliases[n.file] {
 				if j, ok := index[fmt.tprintf("%s%s", prefix, r)]; ok do append(&n.edges, j)
 			}
-			if j, ok := index[r]; ok do append(&n.edges, j)
+			if j, ok := index[r]; ok && !(n.file == 0 && r in c.prelude_shadowed) do append(&n.edges, j)
+			if n.file == 0 {
+				if nk, shadowed := c.prelude_shadowed[r]; shadowed {
+					if j, ok := index[nk]; ok do append(&n.edges, j)
+				}
+			}
 			if ti, ok := c.types[r]; ok && ti.is_record && ti.decl != nil {
 				for f in ti.decl.fields {
 					if f.default == nil do continue
@@ -999,7 +1007,25 @@ import_path :: proc(l: ^syntax.Let_S) -> (string, bool) {
 }
 
 // Resolves an unqualified global name from the current file: its own module first.
+// A program's own top-level function or value shadows a prelude one with the same name
+// (spec §12.1): the program's code sees its own, and the prelude keeps using its own, under a
+// key no program can write. So adding a function to the prelude never breaks a program.
+shadow_prelude :: proc(c: ^Checker, key: string, file: int) {
+	if file == 0 do return
+	g, exists := c.globals[key]
+	if !exists || g.file != 0 || (g.kind != .Fn && g.kind != .Val) do return
+	nk := fmt.aprintf("$p.%s", key)
+	if g.kind == .Fn do g.fn_decl.name = nk
+	else do g.val.name = nk
+	delete_key(&c.globals, key)
+	c.globals[nk] = g
+	c.prelude_shadowed[strings.clone(key)] = nk
+}
+
 resolve_global :: proc(c: ^Checker, name: string) -> (string, Global, bool) {
+	if c.cur_file == 0 {
+		if nk, shadowed := c.prelude_shadowed[name]; shadowed do return nk, c.globals[nk], true
+	}
 	prefix := c.file_prefix[c.cur_file]
 	if prefix != "" {
 		key := fmt.tprintf("%s%s", prefix, name)

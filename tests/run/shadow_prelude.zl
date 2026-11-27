@@ -1,0 +1,18 @@
+-- A program's own top-level names shadow the prelude's (spec §12.1): adding a function to the
+-- prelude can never break a program. The prelude keeps using its own.
+fn check(x)
+    x + 1
+end
+
+fn print(x)
+    Console.print("mine: {x}")
+end
+
+fn main()
+    print(check(1))
+    print(Path.dir("a/b")) -- the prelude's Path.dir uses the prelude's helpers
+    handle Fs.mkdirAll("/tmp/zl_shadow_test") with
+        fn Fail.raise(e) print("failed {e}") end
+    end
+    Fs.removeAll("/tmp/zl_shadow_test")
+end
