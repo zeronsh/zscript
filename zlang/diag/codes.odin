@@ -363,6 +363,10 @@ the results afterwards.
 	{"Z0940", "host call refused (embedding)", `zl_call checks arguments against the function's inferred parameter types before
 running anything: the host boundary is typed (spec §12.2). Pass the right zl_value tag,
 or check the signature with zl sig.`},
+	{"Z0607", "dbg left in code", `dbg(e) prints where it is, the expression and its value to standard error,
+and returns the value (spec §20.5). It is for a debugging session; the fix
+removes the wrapper and keeps the expression:
+    total = dbg(price * count)   ->   total = price * count`},
 	{"Z0608", "use over a loop", `use x = xs.each() makes the rest of the block a loop body, which flat code hides.
 Write the loop as a visible block:
     xs.each do |x|

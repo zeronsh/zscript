@@ -395,3 +395,86 @@ short_ctor_name :: proc(key: string) -> string {
 	for i in 0 ..< len(key) do if key[i] == '.' do return key[i + 1:]
 	return key
 }
+
+// ---------------------------------------------------------------- pretty (spec §20.5)
+
+PRETTY_WIDTH :: 80
+
+// `x.pretty()`: the debug form on one line when it fits in 80 columns, otherwise one element,
+// field or entry per line, indented by two, with trailing commas.
+write_pretty :: proc(b: ^strings.Builder, v: Val, indent: int) {
+	one := strings.builder_make(context.temp_allocator)
+	write_val(&one, v, false)
+	flat := strings.to_string(one)
+	if indent + len(flat) <= PRETTY_WIDTH || !pretty_breakable(v) {
+		strings.write_string(b, flat)
+		return
+	}
+	pad :: proc(b: ^strings.Builder, n: int) {for _ in 0 ..< n do strings.write_byte(b, ' ')}
+	inner := indent + 2
+	#partial switch v.tag {
+	case .List:
+		strings.write_string(b, "[\n")
+		for item in as_list(v).items {
+			pad(b, inner)
+			write_pretty(b, item, inner)
+			strings.write_string(b, ",\n")
+		}
+		pad(b, indent)
+		strings.write_byte(b, ']')
+	case .Rec:
+		r := as_rec(v)
+		tuple := is_tuple(r)
+		strings.write_string(b, tuple ? "(\n" : "{\n")
+		for name, i in r.shape.names {
+			pad(b, inner)
+			if !tuple do fmt.sbprintf(b, "%s: ", name)
+			fv := r.vals[i]
+			if tuple do fv, _ = rec_get(r, fmt.tprintf("_%d", i))
+			write_pretty(b, fv, inner)
+			strings.write_string(b, ",\n")
+		}
+		pad(b, indent)
+		strings.write_byte(b, tuple ? ')' : '}')
+	case .Ctor:
+		if is_map(v) {
+			es := map_entries(v)
+			strings.write_string(b, "Map {\n")
+			for i := 0; i < len(es); i += 2 {
+				pad(b, inner)
+				write_val(b, es[i], false)
+				strings.write_string(b, " => ")
+				write_pretty(b, es[i + 1], inner)
+				strings.write_string(b, ",\n")
+			}
+			pad(b, indent)
+			strings.write_byte(b, '}')
+			return
+		}
+		c := as_ctor(v)
+		strings.write_string(b, short_ctor_name(c.ctor.name))
+		strings.write_string(b, "(\n")
+		for a in c.args {
+			pad(b, inner)
+			write_pretty(b, a, inner)
+			strings.write_string(b, ",\n")
+		}
+		pad(b, indent)
+		strings.write_byte(b, ')')
+	}
+}
+
+@(private)
+pretty_breakable :: proc(v: Val) -> bool {
+	#partial switch v.tag {
+	case .List: return len(as_list(v).items) > 0
+	case .Rec:  return len(as_rec(v).shape.names) > 0
+	case .Ctor:
+		if is_map(v) do return true
+		if user_show_hook != nil {
+			if _, ok := user_show_hook(v); ok do return false // a hand-written show decides
+		}
+		return len(as_ctor(v).args) > 0
+	}
+	return false
+}

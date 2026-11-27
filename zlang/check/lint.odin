@@ -133,6 +133,10 @@ single_bool :: proc(e: ^syntax.Expr) -> (bool, bool) {
 
 @(private)
 lint_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, src: string) {
+	if v.kind == .Global && v.target == "dbg" {
+		d := diag.warning(c.sink, "Z0607", e.span, "`dbg` is a debugging aid; remove it before committing")
+		if len(v.args) > 0 do diag.with_fix(d, "keep only the expression", e.span, text_of(src, v.args[0]))
+	}
 	// `use x = xs.each()`: the rest of the block becomes a loop body, which a reader of the
 	// flat code doesn't expect (spec §2.4)
 	if n := len(v.args); n > 0 && v.kind == .Global {

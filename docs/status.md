@@ -94,7 +94,7 @@ What a standalone or embedded script can use today, against §20. Every row not 
 | `Eval` and `zl repl` (§20.4) | Not yet. |
 | Native extensions for `zl run` (§20.4) | Not yet. |
 | Stack traces across fibers and handlers (§20.5) | Partial: defects show the failing span, without a stack. |
-| `dbg`, `pretty` (§20.5) | Not yet. |
+| `dbg`, `pretty` (§20.5) | Implemented: `dbg(e)` labels itself with `file:line: source` and prints through the `Debug` root effect (stderr; granted by default), returns the value, lint Z0607 with a fix that unwraps it; `dbg(e, label)` for a custom label; `x.pretty()` breaks values wider than 80 columns one entry per line, in both engines. |
 | Profiling (§20.5) | Not yet. |
 | Package manifest, lockfile, resolution (§20.6) | Not yet: relative `import` only. |
 | Module-qualified type names (§20.6) | Not yet (constructors are namespaced, register 65). |

@@ -1,0 +1,4 @@
+-- expect-codes: Z0607
+fn main()
+    print(dbg(1 + 1))
+end

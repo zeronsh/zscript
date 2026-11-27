@@ -1,0 +1,9 @@
+13
+{
+  languages: ["Analytical Engine notes", "Zlang", "Odin"],
+  name: "Ada Lovelace",
+  orders: [Order("first-order-with-a-long-name", [1, 2, 3]), Order("second", [])],
+  scores: Map { "a" => 1, "b" => 2 },
+}
+[1, 2]
+done

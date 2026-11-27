@@ -326,7 +326,7 @@ vm_init :: proc(vm: ^VM, p: ^Program, slots_of: ^VM = nil) {
 	async := gc_new(Inst, .Inst)
 	async^ = Inst{effect = "Async", native = true}
 	vm.root_caps = push_cap(push_cap(nil, "Console", console), "Async", async)
-	for name in ([]string{"Spawn", "Fs", "Env", "UiCells", "Stderr", "Stdin", "Clock", "Process", "Random"}) {
+	for name in ([]string{"Spawn", "Fs", "Env", "UiCells", "Stderr", "Stdin", "Clock", "Process", "Random", "Debug"}) {
 		inst := gc_new(Inst, .Inst)
 		inst^ = Inst{effect = name, native = true}
 		vm.root_caps = push_cap(vm.root_caps, name, inst)
@@ -1351,7 +1351,7 @@ builtin_arity :: proc(name: string) -> int {
 		return 2
 	case "float_op2", "int_op2":
 		return 3
-	case "json_parse", "json_encode", "json_quote", "json_num":
+	case "json_parse", "json_encode", "json_quote", "json_num", "pretty_value":
 		return 1
 	case "url_encode", "url_parse", "csv_parse":
 		return 1
@@ -1640,6 +1640,10 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 			out[i] = new_list(fs)
 		}
 		return ctor_val(vm, "Result.Ok", new_list(out)), true
+	case "pretty_value":
+		b := strings.builder_make(context.temp_allocator)
+		write_pretty(&b, args[0], 0)
+		return vstr(strings.to_string(b)), true
 	case "json_parse":
 		node, msg, at := native.json_parse(as_str(args[0]), context.temp_allocator)
 		if msg != "" do return ctor_val(vm, "Result.Err", ctor_val(vm, "JsonError.JsonSyntax", vstr(msg), vint(i64(at)))), true
@@ -1717,8 +1721,8 @@ trace_effect :: proc(vm: ^VM, effect, op: string, args: []Val, result: ^Val = ni
 
 native_op :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 	trace_effect(vm, effect, op, args)
-	if effect == "Stderr" {
-		native.stderr_write(as_str(args[0]), op == "print")
+	if effect == "Stderr" || effect == "Debug" {
+		native.stderr_write(as_str(args[0]), op == "print" || op == "log")
 		return UNIT, true
 	}
 	if effect == "Process" && op == "exit" {

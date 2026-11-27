@@ -525,6 +525,16 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 				return perform_op(c, UNION_EFFECT, "raise", v.args[:], e.span, v.callee.span)
 			}
 		}
+		if name == "dbg" && len(v.args) == 1 {
+			if key, g, ok := resolve_global(c, name); ok && key == "dbg" && g.file == 0 {
+				// `dbg(e)`: label it with where it is and what it says (spec §20.5)
+				src := c.sink.sources[c.cur_file]
+				lc := diag.line_col(&src, v.args[0].span.lo)
+				text := src.text[v.args[0].span.lo:v.args[0].span.hi]
+				label := fmt.aprintf("%s:%d: %s", src.path, lc.line, text)
+				append(&v.args, syntax.new_expr(v.args[0].span, syntax.Str_E{value = label}))
+			}
+		}
 		if key, g, ok := resolve_global(c, name); ok && (g.kind == .Fn || g.kind == .Builtin) {
 			t := instantiate_global(c, key, g.ty, e.span)
 			fn := node(s, t)

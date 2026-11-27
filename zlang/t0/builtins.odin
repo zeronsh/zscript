@@ -20,7 +20,7 @@ builtin_arity :: proc(name: string) -> int {
 		return 2
 	case "float_op2", "int_op2":
 		return 3
-	case "json_parse", "json_encode", "json_quote", "json_num":
+	case "json_parse", "json_encode", "json_quote", "json_num", "pretty_value":
 		return 1
 	case "url_encode", "url_parse", "csv_parse":
 		return 1
@@ -159,6 +159,10 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 		}
 		out.items = items
 		return ctor("Result.Ok", out), true
+	case "pretty_value":
+		b := strings.builder_make()
+		write_pretty(&b, args[0], 0)
+		return strings.to_string(b), true
 	case "json_parse":
 		node, msg, at := native.json_parse(args[0].(string))
 		if msg != "" do return ctor("Result.Err", ctor("JsonError.JsonSyntax", msg, i64(at))), true
@@ -366,8 +370,8 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 
 // Operations of root effects, implemented by the host.
 native_op :: proc(m: ^Machine, effect, op: string, args: []Value, span: diag.Span) -> (Value, bool) {
-	if effect == "Stderr" {
-		native.stderr_write(args[0].(string), op == "print")
+	if effect == "Stderr" || effect == "Debug" {
+		native.stderr_write(args[0].(string), op == "print" || op == "log")
 		return Unit_V{}, true
 	}
 	if effect == "Process" && op == "exit" {

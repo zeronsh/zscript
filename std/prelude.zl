@@ -680,6 +680,25 @@ fn print(value)
     Console.print(show(value))
 end
 
+--- Debug output (spec §20.5), standard error by default; a host may route it elsewhere.
+effect Debug
+    log(text: String) -> Unit
+end
+
+--- Prints `file:line: expression = value` to standard error and returns the value, so it can
+--- wrap any expression: `total = dbg(price * count)`. The label comes from the source; a
+--- second argument replaces it. Lint Z0607 reminds you to remove it.
+fn dbg(value: a, label: String) -> a ! {Debug}
+    Debug.log("{label} = {pretty_value(value)}")
+    value
+end
+
+--- The value over several lines when it doesn't fit in 80 columns: nested records, lists
+--- and maps one entry per line, indented by two.
+fn pretty(value: a) -> String
+    pretty_value(value)
+end
+
 --- Prints to standard error: diagnostics and progress that shouldn't mix with output.
 fn eprint(value)
     Stderr.print(show(value))

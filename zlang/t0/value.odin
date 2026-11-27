@@ -394,3 +394,80 @@ short_ctor_name :: proc(key: string) -> string {
 	for i in 0 ..< len(key) do if key[i] == '.' do return key[i + 1:]
 	return key
 }
+
+// ---------------------------------------------------------------- pretty (as zvm's write_pretty)
+
+write_pretty :: proc(b: ^strings.Builder, v: Value, indent: int) {
+	one := strings.builder_make(context.temp_allocator)
+	write_value(&one, v, false)
+	flat := strings.to_string(one)
+	if indent + len(flat) <= 80 || !pretty_breakable(v) {
+		strings.write_string(b, flat)
+		return
+	}
+	pad :: proc(b: ^strings.Builder, n: int) {for _ in 0 ..< n do strings.write_byte(b, ' ')}
+	inner := indent + 2
+	#partial switch x in v {
+	case ^List_V:
+		strings.write_string(b, "[\n")
+		for item in x.items {
+			pad(b, inner)
+			write_pretty(b, item, inner)
+			strings.write_string(b, ",\n")
+		}
+		pad(b, indent)
+		strings.write_byte(b, ']')
+	case ^Record_V:
+		tuple := is_tuple(x)
+		strings.write_string(b, tuple ? "(\n" : "{\n")
+		for name, i in x.names {
+			pad(b, inner)
+			if !tuple do fmt.sbprintf(b, "%s: ", name)
+			fv := x.vals[i]
+			if tuple do fv, _ = record_get(x, fmt.tprintf("_%d", i))
+			write_pretty(b, fv, inner)
+			strings.write_string(b, ",\n")
+		}
+		pad(b, indent)
+		strings.write_byte(b, tuple ? ')' : '}')
+	case ^Ctor_V:
+		if is_map(v) {
+			es := map_entries(v)
+			strings.write_string(b, "Map {\n")
+			for i := 0; i < len(es); i += 2 {
+				pad(b, inner)
+				write_value(b, es[i], false)
+				strings.write_string(b, " => ")
+				write_pretty(b, es[i + 1], inner)
+				strings.write_string(b, ",\n")
+			}
+			pad(b, indent)
+			strings.write_byte(b, '}')
+			return
+		}
+		strings.write_string(b, short_ctor_name(x.name))
+		strings.write_string(b, "(\n")
+		for a in x.args {
+			pad(b, inner)
+			write_pretty(b, a, inner)
+			strings.write_string(b, ",\n")
+		}
+		pad(b, indent)
+		strings.write_byte(b, ')')
+	}
+}
+
+@(private)
+pretty_breakable :: proc(v: Value) -> bool {
+	#partial switch x in v {
+	case ^List_V:   return len(x.items) > 0
+	case ^Record_V: return len(x.names) > 0
+	case ^Ctor_V:
+		if is_map(v) do return true
+		if t0_show_hook != nil {
+			if _, ok := t0_show_hook(v); ok do return false
+		}
+		return len(x.args) > 0
+	}
+	return false
+}

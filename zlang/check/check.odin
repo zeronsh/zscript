@@ -197,7 +197,7 @@ Checker :: struct {
 
 SPAWN_EFFECT :: "Spawn"
 
-ROOT_EFFECTS := []string{"Console", "Stderr", "Stdin", "Clock", "Async", "Spawn", "Fs", "Env", "UiCells", "Process", "Random"}
+ROOT_EFFECTS := []string{"Console", "Stderr", "Stdin", "Clock", "Async", "Spawn", "Fs", "Env", "UiCells", "Process", "Random", "Debug"}
 
 // Root effects that `zl run` grants only when named in `--allow` (spec §20.2): new authority
 // over the machine, not over the program's own streams and files.
@@ -752,6 +752,9 @@ register_builtins :: proc(c: ^Checker) {
 	builtin(c, "url_decode", {S, B}, con(s, "Option", S))
 	builtin(c, "url_parse", {S}, con(s, "Option", con(s, "UrlData")))
 	builtin(c, "csv_parse", {S}, con(s, "Result", list_of(s, list_of(s, S)), con(s, "CsvError")))
+	// `x.pretty()` (spec §20.5)
+	pv := gv(c)
+	builtin(c, "pretty_value", {pv}, S)
 	// JSON (spec §20.3)
 	builtin(c, "json_parse", {S}, con(s, "Result", con(s, "Json"), con(s, "JsonError")))
 	je := gv(c)

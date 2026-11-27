@@ -1,0 +1,16 @@
+-- expect-stderr: dbg.zl:9: price * 4 = 12
+-- dbg and pretty (spec §20.5): dbg prints where, what and the value to stderr.
+type Order
+    Order(String, List<Int>)
+end
+
+fn main()
+    price = 3
+    total = dbg(price * 4) + 1
+    print(total)
+    data = { name: "Ada Lovelace", languages: ["Analytical Engine notes", "Zlang", "Odin"], scores: Map.new().set("a", 1).set("b", 2), orders: [Order("first-order-with-a-long-name", [1, 2, 3]), Order("second", [])] }
+    print(data.pretty())
+    print([1, 2].pretty())
+    dbg(data.languages, "langs")
+    print("done")
+end
