@@ -1,0 +1,42 @@
+-- A TypeScript-shaped draft: enum, a `: T` result type with a brace body, a C-style for,
+-- if { } inside a loop with an early return (rewritten to escape), a ternary, console.log.
+type Cell
+    Empty
+    X
+    O
+end
+
+type Board = List<List<Cell>>
+
+fn newBoard() -> Board
+    [[Empty, Empty, Empty], [Empty, Empty, Empty], [Empty, Empty, Empty]]
+end
+
+fn winner(b: Board) -> Option<Cell>
+    escape do |done|
+        lines = []
+        for(0..3) do |i|
+            lines = lines.push(b[i])
+            lines = lines.push([b[0][i], b[1][i], b[2][i]])
+        end
+        lines = lines.push([b[0][0], b[1][1], b[2][2]])
+        lines = lines.push([b[0][2], b[1][1], b[2][0]])
+        lines.each do |line|
+            if line[0] != Empty and line[0] == line[1] and line[1] == line[2] then
+                done(Some(line[0]))
+            end
+        end
+        None
+    end
+end
+
+fn main()
+    board = newBoard()
+    moves = [(0, 0), (1, 1), (0, 1), (2, 2), (0, 2)]
+    player = X
+    moves.each do |(r, c)|
+        board[r][c] = player
+        player = if player == X then O else X end
+    end
+    print(winner(board))
+end

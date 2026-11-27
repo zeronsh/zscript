@@ -807,8 +807,11 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 			d := err(c, "Z0201", v.callee.span, "unknown name `%s`: `%s` is `%s` in Zlang's standard library, which is always in scope", root, path, zl)
 			if strings.has_prefix(zl, "Fs.list") do diag.with_help(d, "a whole tree is `Fs.glob(\"root/**/*.txt\")`")
 			diag.with_fix(d, fmt.tprintf("use `%s`", zl), v.callee.span, zl, .Machine)
-			dot := strings.index_byte(zl, '.')
-			v.callee = syntax.new_expr(v.callee.span, syntax.Field_E{object = syntax.new_expr(v.callee.span, syntax.Ident_E{name = zl[:dot]}), name = zl[dot + 1:], name_span = v.callee.span})
+			if dot := strings.index_byte(zl, '.'); dot >= 0 {
+				v.callee = syntax.new_expr(v.callee.span, syntax.Field_E{object = syntax.new_expr(v.callee.span, syntax.Ident_E{name = zl[:dot]}), name = zl[dot + 1:], name_span = v.callee.span})
+			} else {
+				v.callee = syntax.new_expr(v.callee.span, syntax.Ident_E{name = zl}) // `print`, `eprint`
+			}
 			return infer_call(c, e, v, expected)
 		}
 		if id, ok := cv.object.v.(syntax.Ident_E); ok && !is_upper(id.name) && lookup_local(c, id.name) == nil {
@@ -2739,6 +2742,8 @@ foreign_module_call :: proc(c: ^Checker, callee: ^syntax.Expr) -> (zl: string, p
 	case "json.loads", "json.Unmarshal":                                     zl = "Json.parse"
 	case "time.time", "time.Now", "datetime.now", "datetime.datetime.now":   zl = "Clock.now"
 	case "sys.exit", "process.exit", "os.Exit":                              zl = "Process.exit"
+	case "console.log", "console.info", "fmt.Println", "fmt.Print", "sys.stdout.write": zl = "print"
+	case "console.error", "console.warn", "fmt.Fprintln", "sys.stderr.write":         zl = "eprint"
 	case:                                                                    return "", "", false
 	}
 	return zl, path, true

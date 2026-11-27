@@ -6,6 +6,16 @@ import "core:slice"
 import "core:strconv"
 import "core:strings"
 
+// A foreign `return value`: where it is, the value parsed after it, and whether it is a
+// statement of the function body itself (`top`) or inside a nested block.
+Return_Site :: struct {
+	diag:    int,
+	kw:      Span,
+	expr:    ^Expr,
+	top:     bool,
+	guarded: bool, // rewritten by guard_return
+}
+
 Parser :: struct {
 	src:   string,
 	toks:  [dynamic]Token,
@@ -20,6 +30,8 @@ Parser :: struct {
 	in_switch:     int,          // parsing a foreign `switch` body: `case`/`default` end a block
 	fn_body:       bool,         // the next block parsed is a function's body
 	return_diags:  [dynamic]int, // diagnostics (indices) of each foreign `return` met
+	return_sites:  [dynamic]Return_Site, // each `return value`, for the function's rewrite
+	pending_return: int,         // 1 + the diagnostic of a `return` whose value comes next, or 0
 	switch_breaks: [dynamic]Span, // `break`s dropped from that body (the rewrite deletes them)
 	clause_cut:           bool, // that body was ended by the next clause's header (missing `end`)
 }
@@ -135,6 +147,9 @@ parse_item :: proc(p: ^Parser) -> (Item, bool) {
 	case .Ident:
 		if text(p, t) == "test" && peek(p, 1).kind == .LParen {
 			return parse_test(p), true
+		}
+		if text(p, t) == "enum" && peek(p, 1).kind == .Upper {
+			return foreign_enum(p), true
 		}
 		if text(p, t) == "test" && peek(p, 1).kind == .String {
 			// `test "name"` (and `test "name" do`): Zlang writes `test("name") do`
@@ -272,15 +287,45 @@ parse_fn :: proc(p: ^Parser, local: bool) -> ^Fn_Decl {
 	f.name_span = name.span
 	expect(p, .LParen, "after the function name")
 	f.params = parse_params(p, .RParen)
-	expect(p, .RParen, "to close the parameter list")
-	if accept(p, .Arrow) {
+	close_paren := expect(p, .RParen, "to close the parameter list")
+	if at(p, .Colon) {
+		// `fn f(): Board` (TypeScript, Kotlin): the result type follows `->`
+		colon := advance(p)
+		d := diag.error(p.sink, "Z0110", colon.span, "a function's result type follows `->`")
+		diag.with_fix(d, "write ` ->`", Span{close_paren.span.hi, colon.span.hi}, " ->", .Machine)
+		f.ret_ann = parse_type(p)
+		if accept(p, .Bang) do f.eff_ann = parse_row(p)
+	} else if accept(p, .Arrow) {
 		f.ret_ann = parse_type(p)
 		if accept(p, .Bang) do f.eff_ann = parse_row(p)
 	}
 	stray_do(p, "a function")
+	brace_body := at(p, .LBrace) && (peek(p, 1).kind == .Newline || peek(p, 1).kind == .EOF)
+	open_brace: Token
+	brace_diag := -1
+	if brace_body {
+		// `fn f() {` … `}`: the body runs until `end`
+		open_brace = advance(p)
+		d := diag.error(p.sink, "Z0112", open_brace.span, "a function body runs until `end`, not between braces")
+		_ = d
+		brace_diag = len(p.sink.diags) - 1
+	}
 	p.fn_body = true
-	f.body = parse_block(p, {.End})
-	end_tok := expect(p, .End, "to close the `fn`")
+	sites_before := len(p.return_sites)
+	f.body = parse_block(p, brace_body ? {.End, .RBrace} : {.End})
+	early_returns(p, f, sites_before)
+	end_tok: Token
+	if brace_body && at(p, .RBrace) {
+		end_tok = advance(p)
+		lo := open_brace.span.lo
+		for lo > p.base && p.src[lo - p.base - 1] == ' ' do lo -= 1
+		fix := diag.Fix{title = "remove `{` and close the body with `end`", applicability = .Machine}
+		append(&fix.edits, diag.Edit{Span{lo, open_brace.span.hi}, ""})
+		append(&fix.edits, diag.Edit{end_tok.span, "end"})
+		append(&p.sink.diags[brace_diag].fixes, fix)
+	} else {
+		end_tok = expect(p, .End, "to close the `fn`")
+	}
 	f.span = diag.span_join(start.span, end_tok.span)
 	return f
 }
@@ -710,6 +755,7 @@ foreign_statement :: proc(p: ^Parser) -> bool {
 			diag.with_fix(d, "remove `return` (valid when this is the last expression)", Span{t.span.lo, n1.span.lo}, "", .Review)
 		}
 		append(&p.return_diags, len(p.sink.diags) - 1)
+		if n1.kind != .Newline && n1.kind != .End && n1.kind != .EOF do p.pending_return = len(p.sink.diags) // its value is the next statement
 		advance(p)
 		return false
 	case "class", "struct", "interface", "enum", "trait", "impl", "record", "union", "object":
@@ -882,8 +928,17 @@ parse_block_ex :: proc(p: ^Parser, terms: Terminators, arm_mode: bool) -> ^Expr 
 		if peek(p).kind != kind_before do continue // token rewritten during recovery: re-dispatch
 		before := p.pos
 		returns_own := len(p.return_diags) // a `return` that is this statement itself
+		pending := p.pending_return
+		p.pending_return = 0
+		if pending > 0 do returns_before = returns_own - 1 // the `return` was consumed before a re-dispatch
 		s := parse_stmt(p)
 		if s != nil do append(&b.stmts, s)
+		if pending > 0 {
+			if x, isx := s.(^Expr); isx {
+				kw := p.sink.diags[pending - 1].span
+				append(&p.return_sites, Return_Site{diag = pending - 1, kw = kw, expr = x, top = is_fn_body})
+			}
+		}
 		if is_fn_body && s != nil && guard_return(p, s, returns_before, terms, arm_mode) do break
 		if is_fn_body && returns_own == returns_before + 1 && len(p.return_diags) == returns_own && at_block_end(p, terms) {
 			// `return x` as the function's last statement: removing `return` is exact
@@ -1743,6 +1798,7 @@ parse_record :: proc(p: ^Parser) -> ^Expr {
 parse_if :: proc(p: ^Parser) -> ^Expr {
 	start := advance(p)
 	cond := parse_expr(p)
+	if at(p, .LBrace) && (peek(p, 1).kind == .Newline || peek(p, 1).kind == .EOF) do return brace_if(p, start.span, cond)
 	if at(p, .Do) || at(p, .LBrace) {
 		t := peek(p)
 		d := diag.error(p.sink, "Z0110", t.span, "`if` is written `if cond then ... end`")
@@ -1798,6 +1854,7 @@ surplus_chain_end :: proc(p: ^Parser, d: ^diag.Diagnostic, t: Token) -> bool {
 @(private)
 parse_if_rest :: proc(p: ^Parser, start: Span) -> ^Expr {
 	cond := parse_expr(p)
+	if at(p, .LBrace) && (peek(p, 1).kind == .Newline || peek(p, 1).kind == .EOF) do return brace_if(p, start, cond)
 	expect(p, .Then, "after the `if` condition")
 	then_b := parse_block(p, {.Else, .End})
 	else_b: ^Expr
@@ -2873,6 +2930,7 @@ guard_return :: proc(p: ^Parser, s: Stmt, returns_before: int, terms: Terminator
 	}
 	e.span = diag.span_join(e.span, rest.span)
 	di := p.return_diags[returns_before]
+	for &site in p.return_sites do if site.diag == di do site.guarded = true
 	if di < 0 || di >= len(p.sink.diags) || p.sink.diags[di].code != "Z0111" || len(p.sink.diags[di].fixes) == 0 do return true
 	// the fix: drop `return`, the guard's `end` becomes `else`, and the body gets one more `end`
 	close := peek(p)
@@ -2983,4 +3041,192 @@ at_block_end :: proc(p: ^Parser, terms: Terminators) -> bool {
 	i := p.pos
 	for i < len(p.toks) && p.toks[i].kind == .Newline do i += 1
 	return i >= len(p.toks) || p.toks[i].kind == .EOF || p.toks[i].kind in terms
+}
+
+// `enum Cell { Empty, X, O }` (TypeScript, Rust, Java, Swift with `case`): a variant type,
+// parsed as `type Cell  Empty  X  O end` with that machine rewrite. Payloads keep their types,
+// with other languages' names for Zlang's primitives (`f64`, `number`, `string`) mapped.
+@(private)
+foreign_enum :: proc(p: ^Parser) -> ^Type_Decl {
+	kw := advance(p)
+	name := advance(p)
+	td := new(Type_Decl)
+	td.name = text(p, name)
+	ok := true
+	if !at(p, .LBrace) {
+		d := diag.error(p.sink, "Z0111", kw.span, "Zlang has no `enum`: a variant type is `type %s  A  B end`", td.name)
+		_ = d
+		skip_until_end(p)
+		td.span = diag.span_join(kw.span, name.span)
+		return td
+	}
+	open := advance(p)
+	lines := make([dynamic]string, context.temp_allocator)
+	prim :: proc(w: string) -> string {
+		switch w {
+		case "f64", "f32", "double", "float", "number", "Double", "Number": return "Float"
+		case "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "int", "long", "Integer", "Long": return "Int"
+		case "bool", "boolean", "Boolean": return "Bool"
+		case "string", "str", "String": return "String"
+		}
+		return w
+	}
+	for {
+		skip_nl(p)
+		if at(p, .RBrace) || at(p, .EOF) do break
+		if at(p, .Ident) && text(p, peek(p)) == "case" do advance(p) // Swift
+		if !at(p, .Upper) {
+			ok = false
+			skip_line(p)
+			continue
+		}
+		v := advance(p)
+		ctor := Ctor_Decl{name = text(p, v), span = v.span}
+		line := text(p, v)
+		if accept(p, .LParen) {
+			parts := make([dynamic]string, context.temp_allocator)
+			for !at(p, .RParen) && !at(p, .EOF) {
+				if (at(p, .Ident) || at(p, .Upper)) && (peek(p, 1).kind == .Comma || peek(p, 1).kind == .RParen) {
+					t := advance(p)
+					w := prim(text(p, t))
+					te := new(Type_Expr)
+					te^ = Type_Expr{span = t.span, v = Named_T{name = w}}
+					append(&ctor.fields, te)
+					append(&parts, w)
+				} else {
+					te := parse_type(p)
+					append(&ctor.fields, te)
+					append(&parts, p.src[te.span.lo - p.base:te.span.hi - p.base])
+				}
+				if !accept(p, .Comma) do break
+			}
+			expect(p, .RParen, "to close the variant's fields")
+			line = fmt.tprintf("%s(%s)", line, strings.join(parts[:], ", ", context.temp_allocator))
+		}
+		if at(p, .Assign) || at(p, .LBrace) {
+			ok = false // raw values (`= 1`) and struct variants (`{ x: f64 }`) have no rewrite
+			for !at(p, .Comma) && !at(p, .Newline) && !at(p, .RBrace) && !at(p, .EOF) do advance(p)
+		}
+		append(&td.ctors, ctor)
+		append(&lines, line)
+		accept(p, .Comma)
+	}
+	close := expect(p, .RBrace, "to close the `enum`")
+	td.span = diag.span_join(kw.span, close.span)
+	body := strings.join(lines[:], "\n    ", context.temp_allocator)
+	repl := fmt.tprintf("type %s\n    %s\nend", td.name, body)
+	d := diag.error(p.sink, "Z0111", kw.span, "Zlang has no `enum`: a variant type is `type %s` with one constructor per line", td.name)
+	if ok && len(lines) > 0 do diag.with_fix(d, "rewrite as a `type`", Span{kw.span.lo, close.span.hi}, repl, .Machine)
+	_ = open
+	return td
+}
+
+// A function whose `return`s exit from inside nested blocks (`lines.each do |l| … return x …
+// end`): Zlang's early exit is `escape do |done| … done(x) … end`. The body is parsed as
+// that, and the first such `return`'s diagnostic gets the whole rewrite as its fix.
+@(private)
+early_returns :: proc(p: ^Parser, f: ^Fn_Decl, from: int) {
+	sites := p.return_sites[from:]
+	nested := 0
+	for s in sites do if !s.top && !s.guarded do nested += 1
+	if nested == 0 do return
+	// the exit's name: `done`, unless the function already uses that word
+	fn_src := p.src[f.body.span.lo - p.base:min(int(f.body.span.hi - p.base), len(p.src))]
+	name := strings.contains(fn_src, "done") ? "exitWith" : "done"
+	first := -1
+	edits := make([dynamic]diag.Edit, context.temp_allocator)
+	last_stmt: ^Expr
+	if b, isb := f.body.v.(Block_E); isb && len(b.stmts) > 0 {
+		if x, isx := b.stmts[len(b.stmts) - 1].(^Expr); isx do last_stmt = x
+	}
+	for &s in sites {
+		if s.guarded do continue
+		if first < 0 && !s.top do first = s.diag
+		if s.top && s.expr == last_stmt {
+			// the final `return x`: just `x`
+			append(&edits, diag.Edit{Span{s.kw.lo, s.expr.span.lo}, ""})
+			continue
+		}
+		append(&edits, diag.Edit{Span{s.kw.lo, s.expr.span.lo}, fmt.tprintf("%s(", name)})
+		append(&edits, diag.Edit{Span{s.expr.span.hi, s.expr.span.hi}, ")"})
+		inner := new_expr(s.expr.span, s.expr.v)
+		c := Call_E{callee = new_expr(s.kw, Ident_E{name = name})}
+		append(&c.args, inner)
+		s.expr.v = c
+	}
+	// wrap the body: `escape do |done|` before its first statement, `end` before the
+	// function's own close, each on its own line with that line's indentation
+	body_lo := f.body.span.lo
+	if b, isb := f.body.v.(Block_E); isb && len(b.stmts) > 0 {
+		switch x in b.stmts[0] {
+		case ^Expr:    body_lo = x.span.lo
+		case ^Let_S:   body_lo = x.name_span.lo
+		case ^Fn_Decl: body_lo = x.span.lo
+		}
+	}
+	indent_at :: proc(p: ^Parser, at: u32) -> string {
+		ls := at - p.base
+		for ls > 0 && p.src[ls - 1] != '\n' do ls -= 1
+		ind := p.src[ls:at - p.base]
+		for ch in ind do if ch != ' ' && ch != '\t' do return ""
+		return ind
+	}
+	close := peek(p)
+	append(&edits, diag.Edit{Span{body_lo, body_lo}, fmt.tprintf("escape do |%s|\n%s", name, indent_at(p, body_lo))})
+	append(&edits, diag.Edit{Span{close.span.lo, close.span.lo}, fmt.tprintf("end\n%s", indent_at(p, close.span.lo))})
+	lam := Lambda_E{body = f.body, is_block = true}
+	append(&lam.params, Param{name = name, span = f.body.span})
+	call := Call_E{callee = new_expr(f.body.span, Ident_E{name = "escape"})}
+	append(&call.args, new_expr(f.body.span, lam))
+	wrapped := Block_E{}
+	append(&wrapped.stmts, new_expr(f.body.span, call))
+	f.body = new_expr(f.body.span, wrapped)
+	// one fix for the whole rewrite; the other `return`s' own fixes would overlap it
+	for s in sites do if !s.guarded && s.diag >= 0 && s.diag < len(p.sink.diags) do clear(&p.sink.diags[s.diag].fixes)
+	if first >= 0 {
+		fix := diag.Fix{title = fmt.tprintf("exit early with `escape do |%s| … %s(value) … end`", name, name), applicability = .Machine}
+		for e in edits do append(&fix.edits, e)
+		append(&p.sink.diags[first].fixes, fix)
+	}
+}
+
+// `if c {` … `} else if d {` … `} else {` … `}` (C, Java, JavaScript, Rust, Go): parsed as the
+// chain `if c then … else if d then … else … end`, with that machine rewrite (`{` → `then`,
+// `} else` → `else`, the last `}` → `end`).
+@(private)
+brace_if :: proc(p: ^Parser, start: Span, cond: ^Expr) -> ^Expr {
+	open := advance(p)
+	d := diag.error(p.sink, "Z0110", open.span, "`if` is written `if cond then ... end`, without braces")
+	_ = d
+	di := len(p.sink.diags) - 1 // the branches may report more: hold the index
+	fix := diag.Fix{title = "write `then` … `else` … `end`", applicability = .Machine}
+	append(&fix.edits, diag.Edit{open.span, "then"})
+	then_b := parse_block(p, {.RBrace})
+	close := expect(p, .RBrace, "to close the `if` block")
+	else_b: ^Expr
+	end_span := close.span
+	if close.kind == .RBrace && at(p, .Else) {
+		else_kw := advance(p)
+		if at(p, .If) {
+			// `} else if d {`: the chain shares the inner `if`'s closing `end`
+			append(&fix.edits, diag.Edit{Span{close.span.lo, else_kw.span.hi}, "else"})
+			else_b = parse_if_chain(p)
+			end_span = else_b.span
+		} else if at(p, .LBrace) && (peek(p, 1).kind == .Newline || peek(p, 1).kind == .EOF) {
+			b2 := advance(p)
+			append(&fix.edits, diag.Edit{Span{close.span.lo, b2.span.hi}, "else"})
+			else_b = parse_block(p, {.RBrace})
+			c2 := expect(p, .RBrace, "to close the `else` block")
+			if c2.kind == .RBrace do append(&fix.edits, diag.Edit{c2.span, "end"})
+			end_span = c2.span
+		} else {
+			fix.applicability = .Review
+			else_b = parse_block(p, {.End})
+			end_span = expect(p, .End, "to close the `if`").span
+		}
+	} else if close.kind == .RBrace {
+		append(&fix.edits, diag.Edit{close.span, "end"})
+	}
+	if close.kind == .RBrace do append(&p.sink.diags[di].fixes, fix)
+	return new_expr(diag.span_join(start, end_span), If_E{cond = cond, then_b = then_b, else_b = else_b})
 }
