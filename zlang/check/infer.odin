@@ -395,6 +395,12 @@ perform_op :: proc(c: ^Checker, effect, op_name: string, args: []^syntax.Expr, s
 @(private)
 infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> Type_Id {
 	s := &c.s
+	if v.injected {
+		// re-inference (deferred method resolution): undo the receiver rewrite
+		ordered_remove(&v.args, 0)
+		v.injected = false
+	}
+	v.kind = .Unresolved
 	#partial switch &cv in v.callee.v {
 	case syntax.Ident_E:
 		name := cv.name
@@ -537,9 +543,12 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 		if g, ok := c.globals[key]; ok && g.kind == .Fn do target = strings.clone(key)
 	} else if on.kind == .Var {
 		if owners, ok := c.methods[f.name]; ok {
-			if len(owners) == 1 {
+			if hint, ok2 := c.method_hints[f.name_span.lo]; ok2 {
+				target = fmt.aprintf("%s.%s", hint, f.name)
+			} else if len(owners) == 1 {
 				target = fmt.aprintf("%s.%s", owners[0], f.name)
 			} else {
+				append(&c.ambiguous, Ambiguous{receiver = ot, name = f.name, span_lo = f.name_span.lo})
 				// Ambiguous: several types have this method and the receiver's type is not
 				// known yet. (Deferred resolution is planned; until then, ask for a hint.)
 				cands := make([dynamic]string, context.temp_allocator)
@@ -575,6 +584,7 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 	// rewrite into a direct call with the receiver as the first argument
 	obj := f.object
 	inject_at(&v.args, 0, obj)
+	v.injected = true
 	v.kind = g.kind == .Fn ? .Global : .Builtin
 	v.target = target
 	if len(fn.args) == 0 {

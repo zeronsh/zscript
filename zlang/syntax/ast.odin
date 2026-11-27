@@ -109,6 +109,7 @@ Call_E :: struct {
 	target: string, // global fn / ctor / builtin name
 	effect: string, // for .Op
 	op:     string,
+	injected: bool, // (checker) receiver of `x.f(...)` was inserted as the first argument
 }
 
 Param :: struct {

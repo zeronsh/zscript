@@ -88,6 +88,12 @@ Num_C :: struct {
 	file: int,
 }
 
+Ambiguous :: struct {
+	receiver: Type_Id,
+	name:     string,
+	span_lo:  u32,
+}
+
 Hole_Info :: struct {
 	span:       Span,
 	name:       string,
@@ -116,6 +122,8 @@ Checker :: struct {
 	user_file:    int,
 	cur_file:     int,
 	pending_members: [dynamic]Pending_Member,
+	ambiguous:    [dynamic]Ambiguous,
+	method_hints: map[u32]string, // span of `.name` → owner type, learned by an earlier pass
 	modes:        map[string][]bool,          // fn key → which params are first-class
 	needs_first:  map[string]map[string]Needs, // fn/handler key → capabilities its stored callbacks capture
 }
@@ -763,7 +771,48 @@ collect_expr :: proc(e: ^syntax.Expr, refs: ^map[string]bool) {
 }
 
 @(private)
+// Infers one SCC. If a method call was ambiguous because its receiver's type was not known
+// yet, and the pass learned that type later, the SCC is re-inferred with the resolution as
+// a hint (spec §2.7: method constraints are solved once more is known, never by search).
 infer_scc :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int) {
+	clear(&c.method_hints)
+	for _ in 0 ..< 3 {
+		diag_mark := len(c.sink.diags)
+		err_mark := c.sink.error_count
+		hole_mark := len(c.holes)
+		clear(&c.ambiguous)
+		infer_scc_pass(c, nodes, scc)
+		learned := false
+		for a in c.ambiguous {
+			n := node(&c.s, a.receiver)
+			owner := ""
+			#partial switch n.kind {
+			case .Con:
+				owner = n.name
+			case .Record:
+				if owners, ok := c.methods[a.name]; ok {
+					for o in owners {
+						if ti, isr := c.types[o]; isr && ti.is_record && record_fits(&c.s, a.receiver, owner_type(c, o)) do owner = o
+					}
+				}
+			}
+			if owner != "" && !(a.span_lo in c.method_hints) {
+				c.method_hints[a.span_lo] = owner
+				learned = true
+			}
+		}
+		if !learned do break
+		// discard the failed pass: its diagnostics and holes are recomputed
+		resize(&c.sink.diags, diag_mark)
+		c.sink.error_count = err_mark
+		resize(&c.holes, hole_mark)
+		clear(&c.num_cs)
+		clear(&c.pending_members)
+	}
+}
+
+@(private)
+infer_scc_pass :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int) {
 	c.level = 1
 	// provisional monomorphic types for recursion within the component
 	for i in scc {

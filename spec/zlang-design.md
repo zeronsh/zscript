@@ -87,7 +87,7 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 39 | Algebraic subtyping (MLsub / MLstruct) was not considered | **Considered, rejected** | Rows give the same expressiveness for records and errors, keep types canonical for interface hashing, and keep layouts exact for codegen. Width subtyping forces dynamic field lookup or coercions (§3.1). |
 | 40 | Divergence tracking (Koka's `div`) was not considered | **Considered, rejected** | It adds noise to every signature. Compile-time evaluation uses fuel instead, and the optimizer runs its own termination analysis. |
 | 41 | Not addressed: who writes the code | **Added** | Agents are primary authors and reviewers. The toolchain has a JSON diagnostics contract with fixes, recovery from foreign-language idioms, typed holes, interface views and capability diffs (§13). |
-| 42 | `x.f(...)` resolution deferred "to the end of the SCC" (§2.7) | **Kept, bootstrap gap** | The bootstrap resolves methods eagerly. When the receiver's type is unknown and several types define the method, it reports Z0210 with an annotation fix rather than guessing. Deferred resolution remains the design (§17).
+| 42 | `x.f(...)` resolution deferred "to the end of the SCC" (§2.7) | **Kept, implemented as re-inference** | An ambiguous method call on an unknown receiver records the receiver. If the pass learns its type later, the SCC is re-inferred with that resolution as a hint (at most three passes, and the failed pass's diagnostics are discarded). Z0210 remains only when nothing ever determines the receiver. |
 
 ---
 
@@ -1381,7 +1381,7 @@ The standard is "nothing left you wish you'd done differently". This section lis
 | Escape-mode inference rejects a reasonable program | Inferred modes | A real program is rejected despite being correct | Allow explicit mode annotations (`f: block (...) -> ...`) so the user can override. Inference stays the default. |
 | Growth of an e-graph mid-end | Acyclic e-graph (ægraph) | T3 compile time > budget | Fixed-iteration rewriting, as Cranelift does. |
 | The foreign-idiom table misses what agents actually write | Hand-written table covering the most common constructs from about ten languages | Unrecognized-construct parse errors are more than 5% of first-attempt agent diagnostics in transcript sampling | A data-driven table regenerated from transcripts, with each entry tested by a check test |
-| Eager method resolution makes agents annotate | Z0210 asks for an annotation when `.f` is ambiguous on an unknown receiver | Z0210 is among the five most frequent agent diagnostics | Implement deferred resolution (constraints solved at the end of each SCC), as the spec intends |
+| Re-inference for deferred methods costs compile time | Up to three passes per SCC, only when an ambiguity was learned | More than 5% of SCCs in the reference corpus need a second pass, or the pass count shows up in the compile-time profile | Constraint-based deferral: suspend the call's constraints in a worklist instead of re-running the SCC |
 
 ---
 
