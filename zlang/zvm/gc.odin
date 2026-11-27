@@ -204,6 +204,10 @@ trace :: proc(h: ^Header) {
 		for sc in fb.scopes do mark_ptr(sc)
 		mark_ptr(fb.scope)
 		mark_vals(fb.args)
+		mark_ptr(fb.interrupt)
+		mark_ptr(fb.wait_chan)
+		mark_ptr(fb.wait_fiber)
+		mark_ptr(fb.wait_scope)
 	case .Chan:
 		ch := (^Chan_O)(p)
 		for v in ch.items do mark_val(v)
@@ -212,6 +216,10 @@ trace :: proc(h: ^Header) {
 		sc := (^Scope_O)(p)
 		for ch in sc.children do mark_ptr(ch)
 		mark_ptr(sc.waiter)
+		mark_ptr(sc.owner)
+		mark_ptr(sc.guard_caps)
+		mark_ptr(sc.guard)
+		mark_val(sc.error)
 	}
 }
 

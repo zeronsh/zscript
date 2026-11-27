@@ -79,7 +79,7 @@ machine_init :: proc(m: ^Machine, modules: []^syntax.Module, ctor_arity: map[str
 	async := new(Instance)
 	async^ = Instance{effect = "Async", native = true}
 	m.root_caps = push_cap(push_cap(nil, "Console", console), "Async", async)
-	for name in ([]string{"Fs", "Env", "UiCells"}) {
+	for name in ([]string{"Spawn", "Fs", "Env", "UiCells"}) {
 		inst := new(Instance)
 		inst^ = Instance{effect = name, native = true}
 		m.root_caps = push_cap(m.root_caps, name, inst)
@@ -853,8 +853,8 @@ perform_caps :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, effect, op: strin
 		fail(m, "Z0907", e.span, "`%s.%s` performed with no handler in scope", effect, op)
 		return
 	}
-	if inst.native && effect == "Async" {
-		native_async(m, st, e, op, args, k)
+	if inst.native && (effect == "Async" || effect == "Spawn") {
+		native_async(m, st, e, op, args, k, caps)
 		return
 	}
 	if inst.native {
@@ -897,6 +897,7 @@ perform_caps :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, effect, op: strin
 		fail(m, "Z0907", e.span, "`%s.%s` was performed after its handler finished (a control effect escaped its `handle`)", effect, op)
 		return
 	}
+	scopes_unwound(m, k, prompt)
 	if cl.abortive {
 		go(st, cl.body, cenv, prompt.next)
 		return
@@ -944,6 +945,12 @@ copy_env :: proc(m: ^Machine, e: ^Env, serial: u64, memo: ^map[^Env]^Env) -> ^En
 // Thaws a fresh copy of the continuation on top of `k` and delivers `v` to it.
 @(private)
 resume :: proc(m: ^Machine, st: ^State, c: ^Cont_V, v: Value, k: ^Frame) {
+	st.k = thaw(m, c, k)
+	ret(st, v)
+}
+
+// Thaws a fresh copy of the continuation's frames on top of `k`; returns the new top.
+thaw :: proc(m: ^Machine, c: ^Cont_V, k: ^Frame) -> ^Frame {
 	memo := make(map[^Env]^Env)
 	top := k
 	for i := len(c.frames) - 1; i >= 0; i -= 1 {
@@ -956,8 +963,7 @@ resume :: proc(m: ^Machine, st: ^State, c: ^Cont_V, v: Value, k: ^Frame) {
 		n^ = f
 		top = n
 	}
-	st.k = top
-	ret(st, v)
+	return top
 }
 
 // ---------------------------------------------------------------- patterns

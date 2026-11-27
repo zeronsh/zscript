@@ -236,7 +236,8 @@ rewrite_row :: proc(s: ^Store, r: Type_Id, l: string) -> (payload, rest: Type_Id
 	case .Var:
 		beta := new_var(s, n.level)
 		gamma := new_var(s, n.level, true)
-		s.nodes[r].link = row_ext(s, l, beta, gamma)
+		ext := row_ext(s, l, beta, gamma) // may grow s.nodes: never assign through an address taken before
+		s.nodes[r].link = ext
 		return beta, gamma, true
 	case .Error:
 		return s.t_error, s.t_error, true

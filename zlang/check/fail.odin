@@ -126,9 +126,51 @@ Fail_Coverage :: struct {
 	all:   bool,              // a catch-all clause exists
 }
 
+// `handle body() with fn Fail.raise(...)` where `body` is an unannotated parameter: its
+// failures belong to whoever created it (lexical capabilities, §4.2), so this handler never
+// sees them. Declaring the failure as latent in the parameter type moves it here.
+@(private)
+latent_param_fix :: proc(c: ^Checker, d: ^diag.Diagnostic, body: ^syntax.Expr) {
+	if body == nil do return
+	e := body
+	if b, isb := e.v.(syntax.Block_E); isb && len(b.stmts) == 1 {
+		if x, isx := b.stmts[0].(^syntax.Expr); isx do e = x
+	}
+	call, isc := e.v.(syntax.Call_E)
+	if !isc do return
+	id, isid := call.callee.v.(syntax.Ident_E)
+	if !isid do return
+	l := lookup_local(c, id.name)
+	if l == nil || !l.fn_param do return
+	ps := make([dynamic]string, context.temp_allocator)
+	for _ in call.args do append(&ps, "_")
+	ann := fmt.tprintf(": (%s) -> a ! {{Fail<e>}}", strings.join(ps[:], ", ", context.temp_allocator))
+	if len(call.args) == 0 do ann = ": () -> a ! {Fail<e>}"
+	diag.with_help(d, "`%s` is a parameter: failures of the function passed in are handled where that function was created, unless the parameter's type declares them latent", id.name)
+	diag.with_fix(d, fmt.tprintf("declare them: `%s%s`", id.name, ann), Span{l.span.hi, l.span.hi}, ann, .Review)
+}
+
+// The handled code is a call of a function parameter (`handle body() with ...`).
+@(private)
+handles_param_call :: proc(c: ^Checker, body: ^syntax.Expr) -> bool {
+	if body == nil do return false
+	e := body
+	if b, isb := e.v.(syntax.Block_E); isb && len(b.stmts) == 1 {
+		if x, isx := b.stmts[0].(^syntax.Expr); isx do e = x
+	}
+	call, isc := e.v.(syntax.Call_E)
+	if !isc do return false
+	id, isid := call.callee.v.(syntax.Ident_E)
+	if !isid do return false
+	l := lookup_local(c, id.name)
+	// an unannotated parameter is called with no latent effects (its failures are captured
+	// where the function was created), so only a declared `Fail<e>` can gain members here
+	return l != nil && l.is_param && !l.fn_param
+}
+
 // Checks `fn Fail.raise(...)` clauses. `members` are the types the handled code raises
 // (empty for a named handler, whose body is not known at its declaration).
-check_fail_clauses :: proc(c: ^Checker, clauses: []^syntax.Clause, eargs: Type_Id, members: []Member, answer, clause_eff: Type_Id, named: bool) -> Fail_Coverage {
+check_fail_clauses :: proc(c: ^Checker, clauses: []^syntax.Clause, eargs: Type_Id, members: []Member, answer, clause_eff: Type_Id, named: bool, body: ^syntax.Expr = nil) -> Fail_Coverage {
 	s := &c.s
 	cov := Fail_Coverage{heads = make(map[string]bool), types = make(map[string]Type_Id)}
 	rows := make(map[string][dynamic]Row, 4, context.temp_allocator)
@@ -175,6 +217,12 @@ check_fail_clauses :: proc(c: ^Checker, clauses: []^syntax.Clause, eargs: Type_I
 					found = true
 				}
 			}
+			if !found && !named && handles_param_call(c, body) {
+				// the handled code calls a function parameter: its open union gains this type,
+				// so the parameter's type declares it latent (inferred, as if annotated)
+				union_add(c, union_of(c, eargs), t, pat.span)
+				found = true
+			}
 			if !found && !named {
 				n: Namer
 				d := diag.warning(c.sink, "Z0412", pat.span, "this clause handles `%s`, but the handled code never raises it", type_string(s, t, &n))
@@ -183,6 +231,7 @@ check_fail_clauses :: proc(c: ^Checker, clauses: []^syntax.Clause, eargs: Type_I
 					for m in members do append(&names, type_string(s, m.ty, &n))
 					diag.with_note(d, "the handled code raises: %s", strings.join(names[:], ", ", context.temp_allocator))
 				}
+				latent_param_fix(c, d, body)
 			}
 			r := make([]^SPat, 1, context.temp_allocator)
 			if _, isc := pat.v.(syntax.Ctor_P); isc do r[0] = lower_pat(c, pat)

@@ -212,27 +212,31 @@ end
 Rules worth knowing:
 
 - Effects are **lexical**. A lambda uses the handlers that are in scope where it was *written*, never the ones in scope where it is called. A helper that installs its own handler therefore can't intercept your callback's effects by accident.
-- `main` and tests may perform only `Console`. Every other effect needs a `handle`.
+- `main` and tests may perform only the runtime's root effects: `Console`, `Async` (with `Spawn` for fibers that cannot fail), and, when granted, `Fs` and `Env`. Every other effect, including `Fail`, needs a `handle`.
+- To handle a callback's failures, declare them latent in the parameter's type: `fn report(body: () -> a ! {Fail<e>})`. Without the annotation, the callback's failures belong to the code that created it.
 - `print(x)` is `Console.print(show(x))`.
 
 ## Concurrency
 
-Plain calls never need `await`: a function that sleeps or waits simply suspends. Concurrency is explicit, and every fiber belongs to a scope.
+Plain calls never need `await`: a function that sleeps or waits simply suspends. Fibers run inside an `Async.scope`, which returns only when all of them have finished. If a fiber fails, the scope cancels the others and re-raises the failure with its exact type.
 
 ```
-f = Async.spawn do fetch(url) end       -- start a fiber
-r = f.join()                            -- wait for its result
-results = Async.all([=> load(1), => load(2)])
+total = Async.scope do                  -- the supervisor
+    a = Async.spawn do fetch(1) end     -- may fail with HttpError
+    b = Async.spawn do fetch(2) end
+    a.join() + b.join()                 -- join never fails: the scope re-raises
+end                                     -- total : Int, and the caller sees Fail<HttpError>
+results = Async.all([=> load(1), => load(2)])        -- first failure cancels the rest
 page = Async.retry(attempts: 3) do fetch(url) end    -- keeps fetch's exact error types
-fastest = Async.race([=> primary(), => backup()])
-maybe = Async.timeout(500, => slowCall())             -- Some(result) or None
-total = Async.scope do                  -- returns only after its fibers finish
-    ch = Channel.new()
-    _ = Async.spawn do ch.send(42) end
-    ch.receive()
-end
+fastest = Async.race([=> primary(), => backup()])    -- first to finish wins
+maybe = Async.timeout(500, => slowCall())            -- Some(result) or None
 Async.sleep(100)   Async.now()   Async.yield()   f.cancel()   f.status()
 ```
+
+- A fiber that **cannot** fail may be spawned anywhere. One that may fail needs a scope (Z0431): put `Async.scope do ... end` around the code that spawns it, or handle the failure inside the fiber.
+- A helper that spawns fibers shows it in its signature: `fn startAll() -> Unit ! {Spawn<HttpError>}`. Call it inside a scope.
+- Leaving a scope early (`escape`, or a failure) cancels its fibers. Nothing outlives its scope.
+- Channels: `ch = Channel.new()`, `ch.send(x)` (never blocks), `ch.receive()` (waits).
 
 Scheduling is deterministic. `sleep` uses a virtual clock (pass `zl run --real-time` to really sleep), so concurrent tests are reproducible. When every fiber is blocked, the program stops with a deadlock defect (Z0915) that points at a waiting fiber.
 

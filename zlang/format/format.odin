@@ -93,6 +93,9 @@ format_source :: proc(src: string) -> (string, bool) {
 				if len(stack) > 0 do indent = stack[len(stack) - 1].indent
 			case .Else:
 				if len(stack) > 0 do indent = stack[len(stack) - 1].indent
+			case .With:
+				// `with` after a multi-line `handle` body lines up with `handle`
+				if len(stack) > 0 && stack[len(stack) - 1].kind == .Handle do indent = stack[len(stack) - 1].indent
 			case .RParen, .RBracket, .RBrace:
 				if len(stack) > 0 && stack[len(stack) - 1].kind == .Bracket do indent = stack[len(stack) - 1].indent
 			case:

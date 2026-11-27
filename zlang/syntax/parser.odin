@@ -15,6 +15,8 @@ Parser :: struct {
 	foreign_braces: int, // `{` opened by a skipped foreign construct, awaiting its `}`
 	chain_end:      Span, // the `end` that closed the last `else if` chain
 	open_brace_blocks: int, // foreign `{` blocks diagnosed and not yet closed
+	next_block_is_clause: bool, // the next block parsed is a handler clause's body
+	clause_cut:           bool, // that body was ended by the next clause's header (missing `end`)
 }
 
 parse_module :: proc(src: string, sink: ^diag.Sink, file: int) -> Module {
@@ -222,6 +224,7 @@ parse_fn :: proc(p: ^Parser, local: bool) -> ^Fn_Decl {
 		f.ret_ann = parse_type(p)
 		if accept(p, .Bang) do f.eff_ann = parse_row(p)
 	}
+	stray_do(p, "a function")
 	f.body = parse_block(p, {.End})
 	end_tok := expect(p, .End, "to close the `fn`")
 	f.span = diag.span_join(start.span, end_tok.span)
@@ -436,10 +439,61 @@ parse_clause :: proc(p: ^Parser, default_effect: string) -> ^Clause {
 		r := expect(p, .Ident, "for the continuation name (conventionally `resume`)")
 		c.resume = text(p, r)
 	}
+	stray_do(p, "a handler clause")
+	p.next_block_is_clause = true
 	c.body = parse_block(p, {.End})
+	// a one-line clause followed by an `end` left of the clause's `fn`: that `end` closes the
+	// `handle`, so the clause itself is missing one (layout only guides the diagnosis)
+	if !p.clause_cut && at(p, .End) && same_line(p, start.span.lo, c.body.span.lo) && column(p, peek(p).span.lo) < column(p, start.span.lo) {
+		missing_clause_end(p, "the `end` below closes the `handle`")
+	}
+	if p.clause_cut {
+		// recovered: the next clause started before this one's `end` (reported already)
+		p.clause_cut = false
+		c.span = diag.span_join(start.span, c.body.span)
+		return c
+	}
 	e := expect(p, .End, "to close the clause")
 	c.span = diag.span_join(start.span, e.span)
 	return c
+}
+
+// `fn f(x) do` (Ruby/Elixir habit): the body follows the header directly.
+@(private)
+stray_do :: proc(p: ^Parser, what: string) {
+	if !at(p, .Do) || peek(p, 1).kind != .Newline do return
+	t := advance(p)
+	lo := t.span.lo
+	for lo > p.base && p.src[lo - p.base - 1] == ' ' do lo -= 1
+	d := diag.error(p.sink, "Z0124", t.span, "`do` does not belong here: the body of %s follows its header directly", what)
+	diag.with_help(d, "`do` starts a block passed to a call (`xs.each do |x| ... end`); write `fn f(x)` then the body")
+	diag.with_fix(d, "remove `do`", Span{lo, t.span.hi}, "")
+}
+
+@(private)
+missing_clause_end :: proc(p: ^Parser, why: string) {
+	i := p.pos - 1
+	for i > 0 && p.toks[i].kind == .Newline do i -= 1
+	at_ := p.toks[max(i, 0)].span.hi
+	d := diag.error(p.sink, "Z0123", Span{at_, at_}, "this handler clause is missing its `end` (%s)", why)
+	diag.with_help(d, "every clause is closed by `end`, even on one line: `fn Fail.raise(e) \"failed\" end`")
+	diag.with_fix(d, "add `end`", Span{at_, at_}, " end")
+	p.clause_cut = true
+}
+
+@(private)
+column :: proc(p: ^Parser, off: u32) -> int {
+	o := int(off - p.base)
+	c := 0
+	for o - c - 1 >= 0 && o - c - 1 < len(p.src) && p.src[o - c - 1] != '\n' do c += 1
+	return c
+}
+
+@(private)
+same_line :: proc(p: ^Parser, a, b: u32) -> bool {
+	lo, hi := int(min(a, b) - p.base), int(max(a, b) - p.base)
+	if hi > len(p.src) do return false
+	return !strings.contains(p.src[lo:hi], "\n")
 }
 
 // ---------------------------------------------------------------- foreign idioms
@@ -615,10 +669,17 @@ line_is_arm :: proc(p: ^Parser) -> bool {
 parse_block_ex :: proc(p: ^Parser, terms: Terminators, arm_mode: bool) -> ^Expr {
 	b := Block_E{}
 	start := peek(p).span
+	is_clause_body := p.next_block_is_clause
+	p.next_block_is_clause = false
 	for {
 		skip_nl(p)
 		k := peek(p).kind
 		if k == .EOF || k in terms do break
+		if is_clause_body && k == .Fn && peek(p, 1).kind == .Upper && peek(p, 2).kind == .Dot && len(b.stmts) > 0 {
+			// `fn Fail.raise(e) "msg"` then the next clause: the first one is missing its `end`
+			missing_clause_end(p, "the next clause starts on the following line")
+			break
+		}
 		if arm_mode && line_is_arm(p) do break
 		kind_before := peek(p).kind
 		if foreign_statement(p) do continue
@@ -1186,7 +1247,8 @@ parse_match :: proc(p: ^Parser) -> ^Expr {
 @(private)
 parse_handle :: proc(p: ^Parser) -> ^Expr {
 	start := advance(p)
-	body := parse_expr(p)
+	// `handle expr with` on one line, or a multi-line body: `handle` NEWLINE stmts `with`
+	body := at(p, .Newline) ? parse_block(p, {.With}) : parse_expr(p)
 	expect(p, .With, "after the handled expression (`handle expr with ... end`)")
 	h := Handle_E{body = body}
 	for {
@@ -1427,7 +1489,8 @@ parse_type :: proc(p: ^Parser) -> ^Type_Expr {
 		if accept(p, .Lt) {
 			for !at(p, .Gt) && !at(p, .EOF) {
 				append(&n.args, parse_type(p))
-				if !accept(p, .Comma) do break
+				// `Fail<A | B>` lists the members of an error union (the form `zl sig` prints)
+				if !accept(p, .Comma) && !accept(p, .Pipe) do break
 			}
 			end_span = expect(p, .Gt, "to close the type arguments").span
 		}

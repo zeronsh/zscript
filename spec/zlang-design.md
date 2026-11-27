@@ -97,6 +97,8 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 49 | Host I/O descriptors (§12.2) | **Staged** | Root effects `Fs`, `Env` and `UiCells` are native handlers gated by `--allow`. Native operations return `Result`, and prelude wrappers (`readFile`) turn errors into typed `Fail<IoError>`. Embedding hosts register further effects through `zl_register_effect`, with arguments checked at the typed boundary (Z0940). |
 | 50 | Interim memory management | **Bootstrap deviation** | The VM uses a precise mark-sweep collector at safepoints until Perceus lands (§17). Collection is exact: roots are registers, frames, capability chains, continuations, fibers and cached values, verified under AddressSanitizer with collection at every safepoint. |
 | 51 | UI components named in PascalCase vs lexical capitalization (§2.1, §7) | **Reconciled** | Top-level functions may be capitalized. Capitalization only disambiguates patterns, and functions never appear in patterns. |
+| 52 | `Fiber<T, E>`, with `join()` re-raising the child's failure; spawning into an ambient scope (§6.2, Draft 0.2) | **Changed** | Typing the fail-fast rule exposed a soundness hole: a scope re-raises a child's failure that its block never joined, so the block's type must already contain it. The scope is now a lexical capability `Spawn<E>`. `Async.spawn` performs it, the scope's `E` collects every child's errors, `join` never fails, and the root's `Spawn` has an empty `E` (Z0431). The owner is interrupted by raising through the scope's own `Fail` capability, so no new runtime unwinding mechanism is needed. Prior art: Trio nurseries, Kotlin `coroutineScope`, Effekt capabilities. |
+| 53 | Printed types are documentation only | **Strengthened** | Everything `zl sig` prints parses as an annotation: `Fail<A \| B>` is accepted syntax. A named function passed where a block with latent effects is expected means the block `(x) => f(x)`. A typed `Fail` clause around a call of a parameter declared `Fail<e>` extends that union instead of warning. Agents can copy what the tools show. |
 
 ---
 
@@ -355,7 +357,7 @@ typeBody    ::= ( ctorDecl | fieldDecl | fnSig )*            -- variants | recor
 effectDecl  ::= 'effect' Name typeParams? opSig* 'end'
 handlerDecl ::= 'handler' Name ('(' params ')')? ':' type block? clause* 'end'
 clause      ::= 'fn' opRef '(' patterns? ')' ('with' name)? block 'end'
-handleExpr  ::= 'handle' expr 'with' (handlerRef | name '=' expr | clause)* 'end'
+handleExpr  ::= 'handle' (expr | NEWLINE block) 'with' (handlerRef | name '=' expr | clause)* 'end'
 matchExpr   ::= 'match' expr 'with' (pattern ('if' expr)? 'then' block)* 'end'
 ifExpr      ::= 'if' expr 'then' block ('else' block)? 'end'
 doBlock     ::= 'do' ('|' params '|')? block 'end'
@@ -729,12 +731,16 @@ Async.scope do
 end
 ```
 
-Follows Trio's nursery model:
+Follows Trio's nursery model, with the nursery passed as a **lexical capability** rather than a value:
 
-- Every fiber belongs to a scope. A scope can't complete while unsupervised children are still running.
-- Cancelling a scope cancels its children. Under the default fail-fast supervision, a child's unhandled failure cancels its siblings and re-raises in the parent as a typed error, with the error row merged.
-- Detached work needs an explicit, longer-lived scope value. No fiber is ever unowned.
-- `fiber.join()`, `fiber.cancel()` and `fiber.status()` are available. `Fiber<T, E>` tracks the result type and the error row. `Async.spawn`'s block parameter declares `Fail<E>` as *latent* (§4.2, rule 3), so failures inside the block go into the fiber's result and `join()` re-raises them in the joiner's context. The scoped `Fail` capability is never captured by the escaping fiber.
+- `Async.scope`'s block receives a `Spawn<E>` capability (a latent effect of its parameter, §4.2 rule 3). `Async.spawn` performs it, so a fiber belongs to the *lexically* enclosing scope, and a helper that starts fibers says so in its signature (`! {Spawn<HttpError>}`). There is no ambient "current scope" to get wrong.
+- `Async.spawn(body: () -> a ! {Fail<e>}) -> Fiber<a> ! {Spawn<e>}`: the block's `Fail<e>` is latent, and the scope's `E` absorbs `e`. The scope's own row therefore lists the union of every child's failures, merged precisely (`Fail<Oops | Nope>`), and nothing is erased to a top type.
+- **Fail-fast supervision.** When a child fails, the scope records the first failure, cancels every other fiber in it, and *interrupts its owner*: the owner fiber is unwound to the scope by raising the failure through the scope's own `Fail` capability at its current suspension point, which is the same abortive unwind as any `Fail` (§9.3). The scope then re-raises the failure to its caller. If the block itself fails, the children are cancelled the same way.
+- `fiber.join() -> a` **never fails**. A failed child never returns to a joiner, because its scope is already unwinding, and joining it from outside its scope is a defect (Z0914). `Fiber<a>` therefore needs no error parameter, and `Async.all`, `race` and `timeout` are ordinary prelude functions over `Async.scope` with exact error types.
+- A scope can't complete while its fibers run. Leaving it early (an abortive operation such as `escape`, or an outer failure, unwinding past it) cancels its fibers. No fiber outlives its scope.
+- The program root also provides `Spawn`, but only for fibers that **cannot** fail: its `E` is the empty union. A fallible fiber outside any scope is a compile error (Z0431), not a lost exception. Starting a fiber through a `Spawn` capability that outlived its scope is a defect (Z0916).
+- Detached work needs an explicit, longer-lived scope: open the scope around both the spawner and the work.
+- `fiber.cancel()` and `fiber.status()` (`"running"`, `"done"`, `"cancelled"` or `"failed"`) are available.
 
 **Cancellation** is delivered at suspension points and at explicit `Async.check()` calls, as an abortive unwind that runs cleanups. While cleanup code runs, cancellation is masked.
 
@@ -1357,7 +1363,7 @@ These are **targets**, not measurements. Each will be evaluated on named referen
 | Errors | `Fail<T[set]>` with set subtraction; defects kept separate |
 | Multi-shot safety | Control-flow linearity qualifiers, inferred |
 | Async | Root-control `Suspend`; no coloring |
-| Concurrency | Structured (nurseries), cooperative cancellation |
+| Concurrency | Structured: Trio nurseries as a lexical `Spawn<E>` capability; typed fail-fast supervision (first failure cancels the scope and is re-raised with the merged error row); cooperative cancellation at suspension points |
 | Parallelism | One worker per core, `Send` inferred, atomic RC only once shared |
 | Memory | Perceus RC with borrowing and reuse, mutable value semantics, type-directed cycle collection, scope arenas, no tracing GC |
 | Maps | Persistent sorted maps (AVL), structural key order, value semantics |

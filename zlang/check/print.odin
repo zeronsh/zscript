@@ -45,6 +45,18 @@ write_row :: proc(b: ^strings.Builder, s: ^Store, r: Type_Id, n: ^Namer, braces:
 	first := true
 	for s.nodes[r].kind == .Row_Ext {
 		nd := s.nodes[r]
+		if !is_record && empty_union_label(s, nd.a) {
+			// `Fail` raising nothing, `Spawn` of fibers that cannot fail: `Spawn`, not `Spawn<?>`
+			if nd.name == "Fail" {
+				r = resolve(s, nd.b)
+				continue
+			}
+			if !first do strings.write_string(b, ", ")
+			first = false
+			strings.write_string(b, nd.name)
+			r = resolve(s, nd.b)
+			continue
+		}
 		if !first do strings.write_string(b, ", ")
 		first = false
 		if is_record {
@@ -88,6 +100,16 @@ write_row :: proc(b: ^strings.Builder, s: ^Store, r: Type_Id, n: ^Namer, braces:
 		strings.write_string(b, var_name(n, s, r))
 	}
 	if braces do strings.write_string(b, is_record ? (first ? "}" : " }") : "}")
+}
+
+// A union-of-errors payload with no members whose tail is closed or generic.
+@(private)
+empty_union_label :: proc(s: ^Store, payload: Type_Id) -> bool {
+	p := node(s, payload)
+	if p.kind != .Con || len(p.args) != 1 do return false
+	a := node(s, p.args[0])
+	if !a.is_row && a.kind != .Row_Empty do return false
+	return row_is_empty(s, p.args[0])
 }
 
 row_is_empty :: proc(s: ^Store, r: Type_Id) -> bool {

@@ -33,7 +33,6 @@ end
 --- Concurrency (spec §6), provided by the runtime's scheduler (available everywhere).
 --- Fibers are cheap; scheduling is deterministic; `sleep` uses a virtual clock in tests.
 effect Async
-    spawn(body: () -> a) -> Fiber<a>
     join(fiber: Fiber<a>) -> a
     yield() -> Unit
     sleep(ms: Int) -> Unit
@@ -43,8 +42,19 @@ effect Async
     channel() -> Channel<a>
     send(channel: Channel<a>, item: a) -> Unit
     receive(channel: Channel<a>) -> a
-    open() -> Int
-    close(scope: Int) -> Unit
+    open() -> Scope<e>
+    guard(scope: Scope<e>) -> Unit
+    spawnIn(scope: Scope<e>, body: () -> a) -> Fiber<a>
+    abandon(scope: Scope<e>, error: Error<e>) -> Never
+    fault(scope: Scope<e>, error: Error<e>) -> Error<e>
+    close(scope: Scope<e>) -> Unit
+end
+
+--- Starting fibers whose failures `E` a supervisor re-raises (spec §6.2). `Async.scope`
+--- provides it to its block; the program's root provides it only for fibers that cannot fail.
+--- Start fibers with `Async.spawn`.
+effect Spawn<E>
+    start(body: () -> a ! {Fail<E>}) -> Fiber<a>
 end
 
 --- Files, provided by the host (grant with `--allow Fs`). Prefer the wrappers below,
@@ -452,7 +462,7 @@ fn Fiber.cancel(f)
     Async.cancel(f)
 end
 
---- "running", "done" or "cancelled".
+--- "running", "done", "cancelled" or "failed".
 fn Fiber.status(f)
     Async.status(f)
 end
@@ -472,12 +482,38 @@ fn Channel.receive(ch)
     Async.receive(ch)
 end
 
---- Runs `body`; returns only after every fiber it spawned has finished (structured concurrency).
-fn Async.scope(body: () -> a) -> a
+--- Starts `body` as a fiber. If it fails, its supervising `Async.scope` cancels the other
+--- fibers and re-raises the failure, so `fiber.join()` itself never fails.
+fn Async.spawn(body: () -> a ! {Fail<e>}) -> Fiber<a> ! {Spawn<e>}
+    Spawn.start(body)
+end
+
+--- Runs `body` as a supervision scope (structured concurrency, spec §6.2): it returns only
+--- after every fiber started in it has finished. If `body` or any of those fibers fails, the
+--- others are cancelled and the failure is re-raised here with its precise type.
+fn Async.scope(body: () -> a ! {Spawn<e>, Fail<e>}) -> a ! {Async, Fail<e>}
     s = Async.open()
-    result = body()
-    Async.close(s)
-    result
+    handle
+        Async.guard(s)
+        result = body()
+        Async.close(s)
+        result
+    with
+        fn Spawn.start(child)
+            Async.spawnIn(s, => supervised(s, child))
+        end
+        fn Fail.raise(err)
+            fail(Async.fault(s, err))
+        end
+    end
+end
+
+fn supervised(s: Scope<e>, child: () -> a ! {Fail<e>}) -> a ! {Async}
+    handle child() with
+        fn Fail.raise(err)
+            Async.abandon(s, err)
+        end
+    end
 end
 
 --- Runs `body`, retrying while it fails, at most `opts.attempts` times in total; the last
@@ -494,19 +530,22 @@ fn retryGo(n, body: () -> a ! {Fail<e>}) -> a ! {Fail<e>}
     end
 end
 
---- Runs the thunks concurrently; returns the first result and cancels the rest.
-fn Async.race(bodies: List<() -> a>) -> a
-    results = Channel.new()
-    fibers = bodies.map(b => Async.spawn(=> results.send(b())))
-    winner = results.receive()
-    fibers.each do |f|
-        f.cancel()
+--- Runs the thunks concurrently; the first to finish wins and the rest are cancelled. If
+--- one fails before any finishes, the failure is re-raised.
+fn Async.race(bodies: List<() -> a ! {Fail<e>}>) -> a ! {Async, Fail<e>}
+    Async.scope do
+        results = Channel.new()
+        fibers = bodies.map(b => Async.spawn(=> results.send(b())))
+        winner = results.receive()
+        fibers.each do |f|
+            f.cancel()
+        end
+        winner
     end
-    winner
 end
 
 --- `Some(result)` if `body` finishes within `ms` milliseconds, else `None`.
-fn Async.timeout(ms: Int, body: () -> a) -> Option<a>
+fn Async.timeout(ms: Int, body: () -> a ! {Fail<e>}) -> Option<a> ! {Async, Fail<e>}
     Async.race([=> Some(body()), => sleepThenNone(ms)])
 end
 
@@ -515,9 +554,12 @@ fn sleepThenNone(ms)
     None
 end
 
---- Runs every thunk concurrently and returns their results in order.
-fn Async.all(bodies: List<() -> a>) -> List<a>
-    bodies.map(b => Async.spawn(b)).map(f => f.join())
+--- Runs every thunk concurrently and returns their results in order. The first failure
+--- cancels the rest and is re-raised.
+fn Async.all(bodies: List<() -> a ! {Fail<e>}>) -> List<a> ! {Async, Fail<e>}
+    Async.scope do
+        bodies.map(b => Async.spawn(b)).map(f => f.join())
+    end
 end
 
 -- ------------------------------------------------------------------ files

@@ -1,0 +1,112 @@
+-- Structured concurrency with typed, fail-fast supervision (spec §6.2).
+
+type Oops
+    Oops(String)
+end
+
+type Nope
+    Nope(Int)
+end
+
+fn worker(name, ms, failing)
+    Async.sleep(ms)
+    if failing then fail(Oops(name)) end
+    print("{name} done")
+    ms
+end
+
+fn tick(name, ms)
+    Async.sleep(ms)
+    print("{name} done")
+end
+
+fn report(body: () -> String ! {Fail<Oops | Nope>})
+    handle body() with
+        fn Fail.raise(Oops(m)) "failed: {m}" end
+        fn Fail.raise(Nope(n)) "nope: {n}" end
+    end
+end
+
+-- a child's failure cancels its siblings and is re-raised by the scope
+fn failFast()
+    Async.scope do
+        a = Async.spawn(=> worker("a", 10, false))
+        b = Async.spawn(=> worker("b", 20, true))
+        c = Async.spawn(=> worker("c", 30, false))
+        "sum {a.join() + b.join() + c.join()}"
+    end
+end
+
+-- the scope's own body failing cancels its children
+fn bodyFails()
+    Async.scope do
+        Async.spawn(=> worker("slow", 50, false))
+        Async.sleep(5)
+        fail(Nope(7))
+    end
+end
+
+-- errors of different types from different fibers merge into the scope's type
+fn mixed(n)
+    Async.scope do
+        Async.spawn do
+            Async.sleep(n)
+            fail(Nope(n))
+        end
+        Async.spawn(=> worker("m", 2 * n, true))
+        "unreachable"
+    end
+end
+
+-- an inner scope's failure passes through the outer one, cancelling it too
+fn nested()
+    Async.scope do
+        Async.spawn(=> worker("outer", 40, false))
+        Async.scope do
+            Async.spawn(=> worker("inner", 10, true))
+            Async.sleep(100)
+        end
+        "unreachable"
+    end
+end
+
+-- leaving a scope early (here with `escape`) cancels its fibers
+fn leaveEarly()
+    escape do |out|
+        Async.scope do
+            Async.spawn(=> tick("left behind", 30))
+            out("left early")
+        end
+    end
+end
+
+-- with nothing failing, a scope waits for every fiber
+fn allGood()
+    Async.scope do
+        Async.spawn(=> tick("x", 5))
+        Async.spawn(=> tick("y", 1))
+        "all good"
+    end
+end
+
+fn main()
+    print(report(failFast))
+    print(report(bodyFails))
+    print(report(=> mixed(3)))
+    print(report(nested))
+    print(leaveEarly())
+    print(allGood())
+    print(report(=> Async.all([=> worker("p", 3, false), => worker("q", 1, true)]).len().show()))
+    print(report(=> Async.race([=> worker("fast", 1, false).show(), => worker("loser", 9, false).show()])))
+    print(report(=> Async.race([=> worker("broken", 1, true).show(), => worker("never", 9, false).show()])))
+    print(report(=> Async.timeout(4, => worker("late", 8, false)).show()))
+    outcome = handle
+        Async.sleep(1)
+        failFast()
+    with
+        fn Fail.raise(e) "a multi-line handle body failed with {e}" end
+    end
+    print(outcome)
+    Async.sleep(100)
+    print("end at {Async.now()}")
+end

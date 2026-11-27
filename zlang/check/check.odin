@@ -73,6 +73,7 @@ Local :: struct {
 	used:      bool,
 	is_param:  bool,
 	is_resume: bool,
+	fn_param:  bool, // an unannotated parameter of a `fn` declaration (latent effects need a type)
 	span:      Span,
 }
 
@@ -133,7 +134,9 @@ Checker :: struct {
 	needs_first:  map[string]map[string]Needs, // fn/handler key → capabilities its stored callbacks capture
 }
 
-ROOT_EFFECTS := []string{"Console", "Async", "Fs", "Env", "UiCells"}
+SPAWN_EFFECT :: "Spawn"
+
+ROOT_EFFECTS := []string{"Console", "Async", "Spawn", "Fs", "Env", "UiCells"}
 
 // ---------------------------------------------------------------- errors
 
@@ -253,8 +256,11 @@ type_from_ann :: proc(c: ^Checker, te: ^syntax.Type_Expr, tvars: ^map[string]Typ
 			return con(s, t.name)
 		case "Never":
 			return new_var(s, c.level)
-		case "Error":
-			return con(s, "Error", new_var(s, c.level, true)) // a caught error of some union (only `show` and `fail` apply)
+		case "Error", "Scope":
+			// `Error<e>`: a caught error of union `e` (only `show` and `fail` apply);
+			// `Scope<e>`: a supervision scope whose fibers may fail with `e`
+			if len(t.args) > 0 do return con(s, t.name, union_of_anns(c, t.args[:], tvars))
+			return con(s, t.name, new_var(s, c.level, true))
 		case "Fiber", "Channel":
 			if len(args) != 1 {
 				err(c, "Z0207", te.span, "`%s` takes one type argument: `%s<T>`", t.name, t.name)
@@ -323,35 +329,75 @@ row_from_ann :: proc(c: ^Checker, r: ^syntax.Row_T, tvars: ^map[string]Type_Id) 
 			// `Fail<A, B>`: a union of error types; `Fail<e>` names an open union
 			u := s.t_empty_row
 			if len(n.args) == 0 do u = new_var(s, c.level, true)
-			if len(n.args) == 1 {
-				if tv, isv := n.args[0].v.(syntax.Var_T); isv {
-					if existing, ok := tvars[tv.name]; ok {
-						u = existing
-					} else {
-						u = new_var(s, c.level, true)
-						tvars[tv.name] = u
-					}
-					row = row_ext(s, n.name, con(s, "$args", u), row)
-					continue
-				}
-			}
-			for j := len(n.args) - 1; j >= 0; j -= 1 {
-				t := type_from_ann(c, n.args[j], tvars)
-				h, ok := type_head(c, t)
-				if !ok do h = "?"
-				u = row_ext(s, h, t, u)
-			}
+			if len(n.args) > 0 do u = union_of_anns(c, n.args[:], tvars)
 			row = row_ext(s, n.name, con(s, "$args", u), row)
 			continue
 		}
 		args := make([]Type_Id, len(ei.param_vars))
 		for j in 0 ..< len(args) {
-			if j < len(n.args) do args[j] = type_from_ann(c, n.args[j], tvars)
-			else do args[j] = new_var(s, c.level)
+			is_union := s.nodes[ei.param_vars[j]].is_row // e.g. `Spawn<E>`, used as `Fail<E>` by its operations
+			if is_union && len(n.args) > j && len(ei.param_vars) == 1 {
+				args[j] = union_of_anns(c, n.args[:], tvars)
+			} else if j < len(n.args) {
+				args[j] = type_from_ann(c, n.args[j], tvars)
+			} else {
+				args[j] = new_var(s, c.level, is_union)
+			}
 		}
 		row = row_ext(s, n.name, con_slice(s, "$args", args), row)
 	}
 	return row
+}
+
+// `Fail<A, B>`: a closed union of the listed error types; `Fail<e>`: an open one.
+@(private)
+union_of_anns :: proc(c: ^Checker, args: []^syntax.Type_Expr, tvars: ^map[string]Type_Id) -> Type_Id {
+	s := &c.s
+	if len(args) == 1 {
+		if _, isv := union_var_name(args[0], tvars); isv do return union_ann(c, args[0], tvars)
+	}
+	u := s.t_empty_row
+	for j := len(args) - 1; j >= 0; j -= 1 {
+		t := type_from_ann(c, args[j], tvars)
+		h, ok := type_head(c, t)
+		if !ok do h = "?"
+		u = row_ext(s, h, t, u)
+	}
+	return u
+}
+
+// A type variable (`e`) or a declared type parameter (`E` in `effect Spawn<E>`).
+@(private)
+union_var_name :: proc(te: ^syntax.Type_Expr, tvars: ^map[string]Type_Id) -> (string, bool) {
+	#partial switch t in te.v {
+	case syntax.Var_T:
+		return t.name, true
+	case syntax.Named_T:
+		if len(t.args) == 0 && t.name in tvars do return t.name, true
+	}
+	return "", false
+}
+
+// The union of error types named by a `Fail<…>`, `Error<…>` or `Scope<…>` argument. A type
+// variable becomes a row variable (an open union); `A | B` lists members.
+@(private)
+union_ann :: proc(c: ^Checker, te: ^syntax.Type_Expr, tvars: ^map[string]Type_Id) -> Type_Id {
+	s := &c.s
+	if name, isv := union_var_name(te, tvars); isv {
+		if existing, ok := tvars[name]; ok {
+			// first seen elsewhere (`Scope<e>` before `Fail<e>`, or an effect parameter): a union
+			r := resolve(s, existing)
+			if s.nodes[r].kind == .Var do s.nodes[r].is_row = true
+			return existing
+		}
+		u := new_var(s, c.level, true)
+		tvars[name] = u
+		return u
+	}
+	t := type_from_ann(c, te, tvars)
+	h, ok := type_head(c, t)
+	if !ok do h = "?"
+	return row_ext(s, h, t, s.t_empty_row)
 }
 
 // ---------------------------------------------------------------- declarations
@@ -667,7 +713,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 		infer(c, t.body)
 		pop_scope(c, mark)
 		solve_num_constraints(c)
-		check_root_row(c, c.eff, t.span, fmt.tprintf("test \"%s\"", t.name))
+		check_root_row(c, c.eff, t.span, fmt.tprintf("test \"%s\"", t.name), t.body)
 		c.level = 0
 	}
 
@@ -686,7 +732,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 			if len(fnode.args) != 0 {
 				err(c, "Z0402", g.fn_decl.name_span, "`main` takes no parameters")
 			}
-			check_root_row(c, fnode.b, g.fn_decl.name_span, "`main`")
+			check_root_row(c, fnode.b, g.fn_decl.name_span, "`main`", g.fn_decl.body)
 		}
 	}
 	report_holes(c)
@@ -694,14 +740,34 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 
 // Reports every effect in `row` that the runtime root does not provide.
 @(private)
-check_root_row :: proc(c: ^Checker, row: Type_Id, span: Span, who: string) {
+check_root_row :: proc(c: ^Checker, row: Type_Id, span: Span, who: string, body: ^syntax.Expr = nil) {
 	r := resolve(&c.s, row)
+	// point at the call that brings the effect in, when it can be found
+	at :: proc(c: ^Checker, body: ^syntax.Expr, label: string, fallback: Span) -> Span {
+		if sp, ok := effect_origin(c, body, label); ok do return sp
+		return fallback
+	}
 	for c.s.nodes[r].kind == .Row_Ext {
 		nd := c.s.nodes[r]
-		if !slice.contains(c.root_effects, nd.name) {
+		if nd.name == UNION_EFFECT {
+			// `Fail` with an empty union raises nothing: close it
+			if pn := node(&c.s, nd.a); pn.kind == .Con && len(pn.args) == 1 && unify(&c.s, pn.args[0], c.s.t_empty_row) {
+				r = resolve(&c.s, nd.b)
+				continue
+			}
+		}
+		if nd.name == SPAWN_EFFECT && slice.contains(c.root_effects, nd.name) {
+			// the program's root scope supervises fibers that cannot fail: nothing could re-raise it
+			if pn := node(&c.s, nd.a); pn.kind == .Con && len(pn.args) == 1 && !unify(&c.s, pn.args[0], c.s.t_empty_row) {
+				n: Namer
+				errs := type_string(&c.s, con(&c.s, "Error", pn.args[0]), &n)
+				d := err(c, "Z0431", at(c, body, nd.name, span), "%s starts a fiber that may fail (`%s`), but no `Async.scope` supervises it", who, errs[len("Error<"):len(errs) - 1])
+				diag.with_help(d, "start it inside `Async.scope do ... end`: the scope cancels the other fibers and re-raises the failure; or handle the failure inside the fiber")
+			}
+		} else if !slice.contains(c.root_effects, nd.name) {
 			n: Namer
 			eff_s := type_string(&c.s, row_ext(&c.s, nd.name, nd.a, c.s.t_empty_row), &n)
-			d := err(c, "Z0401", span, "%s performs %s, but nothing handles it", who, eff_s)
+			d := err(c, "Z0401", at(c, body, nd.name, span), "%s performs %s, but nothing handles it", who, eff_s)
 			switch nd.name {
 			case "Fail":
 				diag.with_help(d, "handle the failure: `handle work() with fn Fail.raise(e) ... end end`")
@@ -1125,7 +1191,7 @@ infer_fn :: proc(c: ^Checker, f: ^syntax.Fn_Decl, fty: Type_Id) {
 	for &p, i in f.params {
 		if p.ann != nil do expect_type(c, fnode.args[i], type_from_ann(c, p.ann, &tvars), p.ann.span, fmt.tprintf("parameter `%s`", p.name))
 		p.ty = fnode.args[i]
-		declare_local(c, p.name, fnode.args[i], p.span, true)
+		if l := declare_local(c, p.name, fnode.args[i], p.span, true); l != nil && p.ann == nil do l.fn_param = true
 	}
 	_, owner_is_effect := c.effects[f.owner]
 	if f.owner != "" && !owner_is_effect && len(f.params) > 0 && f.params[0].ann == nil {
@@ -1203,4 +1269,101 @@ report_holes :: proc(c: ^Checker) {
 		if len(calls) > 0 do diag.with_note(d, "functions returning a fitting type: %s", strings.join(calls[:], "; ", context.temp_allocator))
 		if len(others) > 0 do diag.with_note(d, "other values in scope: %s", strings.join(others[:], ", ", context.temp_allocator))
 	}
+}
+
+// ---------------------------------------------------------------- effect origins
+
+// The first call in `e` (in evaluation order) whose effects include `label`: where an
+// unhandled effect enters `main` or a test, so the diagnostic can point at it. Calls inside a
+// `handle` that handles `label` are searched only when nothing outside is found.
+effect_origin :: proc(c: ^Checker, e: ^syntax.Expr, label: string) -> (Span, bool) {
+	if sp, ok := origin_walk(c, e, label, true); ok do return sp, true
+	return origin_walk(c, e, label, false)
+}
+
+@(private)
+origin_walk :: proc(c: ^Checker, e: ^syntax.Expr, label: string, skip_handled: bool) -> (Span, bool) {
+	if e == nil do return {}, false
+	walk :: proc(c: ^Checker, xs: []^syntax.Expr, label: string, skip: bool) -> (Span, bool) {
+		for x in xs do if sp, ok := origin_walk(c, x, label, skip); ok do return sp, true
+		return {}, false
+	}
+	switch &v in e.v {
+	case syntax.Ident_E:
+		// a named function used as a value captures its effects here
+		if v.res == .Global_Fn {
+			if g, ok := c.globals[v.key]; ok && has_label(c, g.ty, label) do return e.span, true
+		}
+	case syntax.Int_E, syntax.Float_E, syntax.Str_E, syntax.Bool_E, syntax.Unit_E, syntax.Hole_E:
+	case syntax.Interp_E:
+		return walk(c, v.parts[:], label, skip_handled)
+	case syntax.List_E:
+		return walk(c, v.elems[:], label, skip_handled)
+	case syntax.Record_E:
+		if sp, ok := origin_walk(c, v.spread, label, skip_handled); ok do return sp, true
+		for f in v.fields do if sp, ok := origin_walk(c, f.value, label, skip_handled); ok do return sp, true
+	case syntax.Field_E:
+		return origin_walk(c, v.object, label, skip_handled)
+	case syntax.Index_E:
+		if sp, ok := origin_walk(c, v.object, label, skip_handled); ok do return sp, true
+		return origin_walk(c, v.index, label, skip_handled)
+	case syntax.Call_E:
+		if sp, ok := walk(c, v.args[:], label, skip_handled); ok do return sp, true
+		if _, plain := v.callee.v.(syntax.Ident_E); !plain {
+			if sp, ok := origin_walk(c, v.callee, label, skip_handled); ok do return sp, true
+		}
+		#partial switch v.kind {
+		case .Global:
+			if g, ok := c.globals[v.target]; ok && has_label(c, g.ty, label) do return e.span, true
+		case .Op:
+			if v.effect == label do return e.span, true
+		}
+	case syntax.Lambda_E:
+		return origin_walk(c, v.body, label, skip_handled)
+	case syntax.Binary_E:
+		if sp, ok := origin_walk(c, v.lhs, label, skip_handled); ok do return sp, true
+		return origin_walk(c, v.rhs, label, skip_handled)
+	case syntax.Unary_E:
+		return origin_walk(c, v.operand, label, skip_handled)
+	case syntax.If_E:
+		if sp, ok := origin_walk(c, v.cond, label, skip_handled); ok do return sp, true
+		if sp, ok := origin_walk(c, v.then_b, label, skip_handled); ok do return sp, true
+		return origin_walk(c, v.else_b, label, skip_handled)
+	case syntax.Match_E:
+		if sp, ok := origin_walk(c, v.scrutinee, label, skip_handled); ok do return sp, true
+		for a in v.arms do if sp, ok := origin_walk(c, a.body, label, skip_handled); ok do return sp, true
+	case syntax.Block_E:
+		for st in v.stmts {
+			switch s in st {
+			case ^syntax.Expr:
+				if sp, ok := origin_walk(c, s, label, skip_handled); ok do return sp, true
+			case ^syntax.Let_S:
+				if sp, ok := origin_walk(c, s.value, label, skip_handled); ok do return sp, true
+			case ^syntax.Fn_Decl:
+			}
+		}
+	case syntax.Handle_E:
+		handles := false
+		for item in v.items {
+			switch h in item {
+			case ^syntax.Clause:
+				if h.effect == label do handles = true
+				if sp, ok := origin_walk(c, h.body, label, skip_handled); ok do return sp, true
+			case syntax.Handler_Ref:
+				if hi, ok := c.handlers[h.name]; ok && hi.decl != nil {
+					if n, isn := hi.decl.effect.v.(syntax.Named_T); isn && n.name == label do handles = true
+				}
+			}
+		}
+		if !(handles && skip_handled) do return origin_walk(c, v.body, label, skip_handled)
+	}
+	return {}, false
+}
+
+@(private)
+has_label :: proc(c: ^Checker, fty: Type_Id, label: string) -> bool {
+	fnode := node(&c.s, fty)
+	if fnode.kind != .Fun do return false
+	for l in row_labels(&c.s, fnode.b) do if l == label do return true
+	return false
 }

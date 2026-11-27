@@ -1,0 +1,19 @@
+-- expect-codes: Z0431 Z0123
+type Oops
+    Oops(Int)
+end
+
+fn risky(n)
+    if n > 2 then fail(Oops(n)) end
+    n
+end
+
+-- a fiber that may fail needs a supervising `Async.scope` (Z0431)
+fn main()
+    f = Async.spawn(=> risky(3))
+    print(f.join())
+    print(handle risky(1) with
+        fn Fail.raise(Oops(n)) n
+        fn Fail.raise(e) 0 end
+    end)
+end

@@ -1,0 +1,16 @@
+-- expect-exit: 3
+-- expect-defect: Z0916
+-- A `Spawn` capability captured in a closure outlives its scope: starting a fiber through
+-- it after the scope finished is a defect, never a fiber without a supervisor.
+fn main()
+    later = Ref.new(None)
+    Async.scope do
+        later.set(Some(=> Async.spawn(=> print("never runs"))))
+        print("in scope")
+    end
+    match later.get() with
+        Some(start) then start().status()
+        None then "none"
+    end
+    print("unreachable")
+end

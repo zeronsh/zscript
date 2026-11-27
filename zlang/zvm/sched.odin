@@ -17,6 +17,7 @@ Fiber_State :: enum u8 {
 	Waiting,
 	Done,
 	Cancelled,
+	Failed, // its failure was handed to its supervising scope
 }
 
 Fiber :: struct {
@@ -35,11 +36,25 @@ Fiber :: struct {
 	pending:    string,            // defect to raise when it next runs
 	blocked_at: diag.Span,         // where it last suspended (for deadlock reports)
 	blocked_in: int,               // file of blocked_at
+	interrupt:  ^Scope_O,          // a supervised child failed: raise its error here when next run
+	wait_chan:  ^Chan_O,           // what a Waiting fiber waits on (so an interrupt can unhook it)
+	wait_fiber: ^Fiber,
+	wait_scope: ^Scope_O,
 }
 
+// A supervision scope (spec §6.2), opened by `Async.scope` in its owner fiber. `guard_caps`
+// are the capabilities of the scope's own `handle`: a child's failure is raised in the owner
+// through them, which unwinds the owner to the scope like any abortive operation.
 Scope_O :: struct {
-	children: [dynamic]^Fiber,
-	waiter:   ^Fiber,
+	children:   [dynamic]^Fiber,
+	waiter:     ^Fiber,
+	owner:      ^Fiber,
+	guard_caps: ^Caps,
+	guard:      ^Inst, // the scope's `Fail` instance (its prompt marks the scope on the stack)
+	error:      Val,
+	failed:     bool,
+	closed:     bool,
+	id:         i64,
 }
 
 Chan_O :: struct {
@@ -54,7 +69,9 @@ Sched :: struct {
 	queue:       [dynamic]^Fiber,
 	timers:      [dynamic]^Fiber,
 	live:        [dynamic]^Fiber,
-	scopes:      [dynamic]^Scope_O,
+	scopes:      [dynamic]^Scope_O, // open scopes by slot; a Scope<e> value is slot | generation << 32
+	scope_gen:   [dynamic]u32,
+	free_scopes: [dynamic]int,
 	clock:       i64,
 	real_time:   bool,
 	host_driven: bool, // embedding: never sleep; report idle and let the host call back
@@ -130,7 +147,8 @@ suspend :: proc(vm: ^VM, state: Fiber_State) -> bool {
 
 @(private)
 make_ready :: proc(vm: ^VM, fb: ^Fiber, v: Val) {
-	if fb.state == .Done || fb.state == .Cancelled do return
+	if fb.state == .Done || fb.state == .Cancelled || fb.state == .Failed do return
+	fb.wait_chan, fb.wait_fiber, fb.wait_scope = nil, nil, nil
 	fb.resume_val = v
 	fb.state = .Ready
 	append(&vm.sched.queue, fb)
@@ -195,8 +213,9 @@ start_fiber :: proc(vm: ^VM, fb: ^Fiber) {
 	s := &vm.sched
 	s.current = fb
 	if fb.pending != "" {
+		// reported where the fiber waited (its `join`)
 		fb.state = .Running
-		fail(vm, "Z0914", "%s", fb.pending)
+		vm.defect = Defect{code = "Z0914", message = fb.pending, span = fb.blocked_at, file = fb.blocked_in}
 		return
 	}
 	if fb.cont == nil {
@@ -211,6 +230,14 @@ start_fiber :: proc(vm: ^VM, fb: ^Fiber) {
 	fb.cont = nil
 	fb.state = .Running
 	resume(vm, k, fb.resume_val, -1)
+	if sc := fb.interrupt; sc != nil {
+		// a supervised child failed: unwind this owner to its scope by raising the failure
+		// through the scope's own `Fail` (spec §6.2: cancellation is an abortive unwind)
+		fb.interrupt = nil
+		top := &vm.frames[len(vm.frames) - 1]
+		args := [1]Val{sc.error}
+		perform(vm, sc.guard_caps, "Fail", "raise", args[:], top.wait)
+	}
 }
 
 // The running fiber's root frame returned `v`.
@@ -228,18 +255,142 @@ fiber_finished :: proc(vm: ^VM, v: Val) -> (done: bool, result: Val) {
 			break
 		}
 	}
-	if sc := fb.scope; sc != nil && sc.waiter != nil && scope_finished(sc) {
-		w := sc.waiter
-		sc.waiter = nil
-		make_ready(vm, w, UNIT)
-	}
+	wake_scope_waiter(vm, fb.scope)
 	return dispatch(vm)
 }
 
 @(private)
+ended :: #force_inline proc(fb: ^Fiber) -> bool {
+	return fb.state == .Done || fb.state == .Cancelled || fb.state == .Failed
+}
+
+@(private)
 scope_finished :: proc(sc: ^Scope_O) -> bool {
-	for ch in sc.children do if ch.state != .Done && ch.state != .Cancelled do return false
+	for ch in sc.children do if !ended(ch) do return false
 	return true
+}
+
+@(private)
+wake_scope_waiter :: proc(vm: ^VM, sc: ^Scope_O) {
+	if sc == nil || sc.waiter == nil || !scope_finished(sc) do return
+	w := sc.waiter
+	sc.waiter = nil
+	release_scope(vm, sc)
+	make_ready(vm, w, UNIT)
+}
+
+@(private)
+remove_fiber :: proc(list: ^[dynamic]^Fiber, fb: ^Fiber) {
+	for x, i in list {
+		if x == fb {
+			ordered_remove(list, i)
+			return
+		}
+	}
+}
+
+// Ends `fb` without running it further: its joiners get a defect, the scopes it owns are
+// cancelled with all their fibers, and its own scope may now be finished.
+@(private)
+cancel_fiber :: proc(vm: ^VM, fb: ^Fiber, state: Fiber_State = .Cancelled) {
+	if ended(fb) do return
+	unhook(vm, fb)
+	fb.state = state
+	fb.interrupt = nil
+	why := state == .Failed ? "failed (its scope re-raised the failure)" : "was cancelled"
+	for w in fb.waiters {
+		w.pending = fmt.aprintf("joined fiber %d, which %s", fb.id, why)
+		make_ready(vm, w, UNIT)
+	}
+	clear(&fb.waiters)
+	fb.cont = nil
+	remove_fiber(&vm.sched.live, fb)
+	for i := len(fb.scopes) - 1; i >= 0; i -= 1 do cancel_scope(vm, fb.scopes[i])
+	clear(&fb.scopes)
+	wake_scope_waiter(vm, fb.scope)
+}
+
+// Cancels every fiber of `sc` and closes it.
+@(private)
+cancel_scope :: proc(vm: ^VM, sc: ^Scope_O, except: ^Fiber = nil) {
+	for ch in sc.children do if ch != except do cancel_fiber(vm, ch)
+	if except == nil {
+		sc.waiter = nil
+		release_scope(vm, sc)
+	}
+}
+
+// The scope is finished: stale `Scope<e>` values no longer reach it.
+@(private)
+release_scope :: proc(vm: ^VM, sc: ^Scope_O) {
+	if sc.closed do return
+	sc.closed = true
+	s := &vm.sched
+	if o := sc.owner; o != nil {
+		for x, i in o.scopes {
+			if x == sc {
+				ordered_remove(&o.scopes, i)
+				break
+			}
+		}
+	}
+	slot := int(sc.id & 0xffff_ffff)
+	s.scopes[slot] = nil
+	s.scope_gen[slot] += 1
+	append(&s.free_scopes, slot)
+}
+
+// Removes a waiting fiber from whatever it waits on.
+@(private)
+unhook :: proc(vm: ^VM, fb: ^Fiber) {
+	if ch := fb.wait_chan; ch != nil do remove_fiber(&ch.waiters, fb)
+	if f := fb.wait_fiber; f != nil do remove_fiber(&f.waiters, fb)
+	if sc := fb.wait_scope; sc != nil && sc.waiter == fb do sc.waiter = nil
+	remove_fiber(&vm.sched.timers, fb)
+	remove_fiber(&vm.sched.queue, fb)
+	fb.wait_chan, fb.wait_fiber, fb.wait_scope = nil, nil, nil
+}
+
+// A child of `sc` failed: its owner stops what it is doing and unwinds to the scope.
+@(private)
+interrupt_owner :: proc(vm: ^VM, sc: ^Scope_O) {
+	o := sc.owner
+	if o == nil || ended(o) || o == vm.sched.current do return
+	unhook(vm, o)
+	o.pending = "" // the scope's failure supersedes a join on a sibling it cancelled
+	o.interrupt = sc
+	o.resume_val = UNIT
+	o.state = .Ready
+	append(&vm.sched.queue, o)
+}
+
+@(private)
+scope_arg :: proc(vm: ^VM, v: Val) -> ^Scope_O {
+	s := &vm.sched
+	slot := int(v.i & 0xffff_ffff)
+	gen := u32(v.i >> 32)
+	if slot < 0 || slot >= len(s.scopes) || s.scope_gen[slot] != gen do return nil
+	return s.scopes[slot]
+}
+
+// An abortive operation is about to discard frames[pi..]: supervision scopes whose `handle`
+// is among them end here, so their fibers are cancelled (nothing outlives its scope).
+scopes_unwound :: proc(vm: ^VM, pi: int) {
+	cur := vm.sched.current
+	if cur == nil || len(cur.scopes) == 0 do return
+	for i := len(cur.scopes) - 1; i >= 0; i -= 1 {
+		if i >= len(cur.scopes) do continue
+		sc := cur.scopes[i]
+		if sc.guard == nil do continue
+		for fi in pi + 1 ..< len(vm.frames) {
+			hit := false
+			for x in vm.frames[fi].prompt do if x == sc.guard do hit = true
+			if hit {
+				cancel_scope(vm, sc)
+				break
+			}
+		}
+	}
 }
 
 @(private)
@@ -247,29 +398,38 @@ fiber_status :: proc(fb: ^Fiber) -> string {
 	switch fb.state {
 	case .Done:      return "done"
 	case .Cancelled: return "cancelled"
+	case .Failed:    return "failed"
 	case .New, .Ready, .Running, .Waiting:
 	}
 	return "running"
 }
 
 // Native implementation of `Async.op(args)`; the result goes to register `dest`.
-native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int) -> bool {
+native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -> bool {
 	s := &vm.sched
-	trace_effect(vm, "Async", op, args)
+	trace_effect(vm, op == "start" ? "Spawn" : "Async", op, args)
 	set :: proc(vm: ^VM, dest: int, v: Val) -> bool {
 		f := &vm.frames[len(vm.frames) - 1]
 		vm.regs[f.base + dest] = v
 		return true
 	}
 	switch op {
-	case "spawn":
+	case "start":
+		// the root `Spawn`: a fiber that cannot fail (the checker guarantees it), in no scope
 		fb := new_fiber(vm, as_clo(args[0]))
 		fb.state = .New
-		if cur := s.current; cur != nil && len(cur.scopes) > 0 {
-			sc := cur.scopes[len(cur.scopes) - 1]
-			append(&sc.children, fb)
-			fb.scope = sc
+		append(&s.queue, fb)
+		return set(vm, dest, vptr(.Fiber, fb))
+	case "spawnIn":
+		sc := scope_arg(vm, args[0])
+		if sc == nil || sc.failed {
+			fail(vm, "Z0916", "a fiber was started in a scope that has already finished (a `Spawn` capability outlived its `Async.scope`)")
+			return false
 		}
+		fb := new_fiber(vm, as_clo(args[1]))
+		fb.state = .New
+		append(&sc.children, fb)
+		fb.scope = sc
 		append(&s.queue, fb)
 		return set(vm, dest, vptr(.Fiber, fb))
 	case "join":
@@ -277,8 +437,8 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int) -> bool {
 		switch fb.state {
 		case .Done:
 			return set(vm, dest, fb.result)
-		case .Cancelled:
-			fail(vm, "Z0914", "joined fiber %d, which was cancelled", fb.id)
+		case .Cancelled, .Failed:
+			fail(vm, "Z0914", "joined fiber %d, which %s", fb.id, fb.state == .Failed ? "failed (its scope re-raised the failure)" : "was cancelled")
 			return false
 		case .New, .Ready, .Running, .Waiting:
 		}
@@ -287,6 +447,7 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int) -> bool {
 			return false
 		}
 		append(&fb.waiters, s.current)
+		s.current.wait_fiber = fb
 		return suspend(vm, .Waiting)
 	case "yield":
 		cur := s.current
@@ -301,37 +462,15 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int) -> bool {
 		return set(vm, dest, vint(s.clock))
 	case "cancel":
 		fb := (^Fiber)(args[0].p)
-		if fb.state == .Done || fb.state == .Cancelled do return set(vm, dest, UNIT)
+		if ended(fb) do return set(vm, dest, UNIT)
 		if fb == s.current {
 			// self-cancellation ends the fiber now
-			r := root_index(vm)
-			resize(&vm.frames, r)
-			fb.state = .Cancelled
-			for w in fb.waiters {
-				w.pending = fmt.aprintf("joined fiber %d, which was cancelled", fb.id)
-				make_ready(vm, w, UNIT)
-			}
+			resize(&vm.frames, root_index(vm))
+			cancel_fiber(vm, fb)
 			done, _ := dispatch(vm)
 			return !done && vm.defect == nil
 		}
-		fb.state = .Cancelled
-		for w in fb.waiters {
-			w.pending = fmt.aprintf("joined fiber %d, which was cancelled", fb.id)
-			make_ready(vm, w, UNIT)
-		}
-		clear(&fb.waiters)
-		fb.cont = nil
-		for x, i in s.live {
-			if x == fb {
-				ordered_remove(&s.live, i)
-				break
-			}
-		}
-		if sc := fb.scope; sc != nil && sc.waiter != nil && scope_finished(sc) {
-			w := sc.waiter
-			sc.waiter = nil
-			make_ready(vm, w, UNIT)
-		}
+		cancel_fiber(vm, fb)
 		return set(vm, dest, UNIT)
 	case "status":
 		return set(vm, dest, vstr(fiber_status((^Fiber)(args[0].p))))
@@ -342,6 +481,7 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int) -> bool {
 		return set(vm, dest, vptr(.Chan, ch))
 	case "send":
 		ch := (^Chan_O)(args[0].p)
+		for len(ch.waiters) > 0 && ch.waiters[0].state != .Waiting do ordered_remove(&ch.waiters, 0)
 		if len(ch.waiters) > 0 {
 			w := ch.waiters[0]
 			ordered_remove(&ch.waiters, 0)
@@ -362,19 +502,63 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int) -> bool {
 			return set(vm, dest, v)
 		}
 		append(&ch.waiters, s.current)
+		s.current.wait_chan = ch
 		return suspend(vm, .Waiting)
 	case "open":
 		sc := gc_new(Scope_O, .Scope)
 		sc.children = make([dynamic]^Fiber, runtime.heap_allocator())
-		append(&s.current.scopes, sc)
-		append(&s.scopes, sc)
-		return set(vm, dest, vint(i64(len(s.scopes) - 1)))
-	case "close":
-		sc := s.scopes[args[0].i]
+		sc.owner = s.current
+		slot: int
+		if n := len(s.free_scopes); n > 0 {
+			slot = pop(&s.free_scopes)
+			s.scopes[slot] = sc
+		} else {
+			slot = len(s.scopes)
+			append(&s.scopes, sc)
+			append(&s.scope_gen, 0)
+		}
+		sc.id = i64(slot) | i64(s.scope_gen[slot]) << 32
+		if s.current != nil do append(&s.current.scopes, sc)
+		return set(vm, dest, vint(sc.id))
+	case "guard":
+		sc := scope_arg(vm, args[0])
+		if sc != nil {
+			sc.guard_caps = caps
+			sc.guard = lookup_cap(caps, "Fail")
+		}
+		return set(vm, dest, UNIT)
+	case "abandon":
+		// a supervised fiber failed: first failure wins; cancel its siblings, interrupt the owner
+		sc := scope_arg(vm, args[0])
 		cur := s.current
-		if n := len(cur.scopes); n > 0 && cur.scopes[n - 1] == sc do pop(&cur.scopes)
-		if scope_finished(sc) do return set(vm, dest, UNIT)
-		sc.waiter = cur
+		if sc != nil && !sc.failed {
+			sc.failed = true
+			sc.error = args[1]
+			cancel_scope(vm, sc, cur)
+			interrupt_owner(vm, sc)
+		}
+		resize(&vm.frames, root_index(vm))
+		cancel_fiber(vm, cur, .Failed)
+		done, _ := dispatch(vm)
+		return !done && vm.defect == nil
+	case "fault":
+		// the owner reached the scope's `Fail` clause: cancel everything, report the first failure
+		sc := scope_arg(vm, args[0])
+		if sc == nil do return set(vm, dest, args[1])
+		if !sc.failed {
+			sc.failed = true
+			sc.error = args[1]
+		}
+		cancel_scope(vm, sc)
+		return set(vm, dest, sc.error)
+	case "close":
+		sc := scope_arg(vm, args[0])
+		if sc == nil || scope_finished(sc) {
+			if sc != nil do release_scope(vm, sc)
+			return set(vm, dest, UNIT)
+		}
+		sc.waiter = s.current
+		s.current.wait_scope = sc
 		return suspend(vm, .Waiting)
 	}
 	fail(vm, "Z0911", "internal: unknown Async operation `%s`", op)

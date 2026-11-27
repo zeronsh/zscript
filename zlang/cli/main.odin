@@ -339,7 +339,13 @@ cmd_run :: proc(args: []string, json: bool, fuel: i64) -> int {
 		g := s.checker.globals["main"]
 		fnode := check.node(&s.checker.s, g.ty)
 		denied := make([dynamic]string, context.temp_allocator)
-		for l in check.row_labels(&s.checker.s, fnode.b) do if !slice.contains(allow_list[:], l) do append(&denied, l)
+		for l in check.row_labels(&s.checker.s, fnode.b) {
+			// starting fibers is part of the `Async` authority
+			if l == "Spawn" && slice.contains(allow_list[:], "Async") do continue
+			if l == "Fail" do continue // a checked `main` raises nothing (an empty union remains)
+			name := l == "Spawn" ? "Async" : l
+			if !slice.contains(allow_list[:], l) && !slice.contains(denied[:], name) do append(&denied, name)
+		}
 		if len(denied) > 0 {
 			msg := fmt.tprintf("`main` needs %s, which `--allow %s` does not grant", strings.join(denied[:], ", ", context.temp_allocator), strings.join(allow_list[:], ",", context.temp_allocator))
 			if json {

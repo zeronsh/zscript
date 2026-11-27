@@ -270,7 +270,7 @@ mark_sched :: proc(s: ^Sched) {
 	for fb in s.live do mark_ptr(fb)
 	for fb in s.queue do mark_ptr(fb)
 	for fb in s.timers do mark_ptr(fb)
-	for sc in s.scopes do mark_ptr(sc)
+	for sc in s.scopes do if sc != nil do mark_ptr(sc)
 }
 
 STACK_REGS :: 1 << 20 // 16 MiB of registers; exceeding it is a defect, never corruption
@@ -288,7 +288,7 @@ vm_init :: proc(vm: ^VM, p: ^Program) {
 	async := gc_new(Inst, .Inst)
 	async^ = Inst{effect = "Async", native = true}
 	vm.root_caps = push_cap(push_cap(nil, "Console", console), "Async", async)
-	for name in ([]string{"Fs", "Env", "UiCells"}) {
+	for name in ([]string{"Spawn", "Fs", "Env", "UiCells"}) {
 		inst := gc_new(Inst, .Inst)
 		inst^ = Inst{effect = name, native = true}
 		vm.root_caps = push_cap(vm.root_caps, name, inst)
@@ -314,9 +314,19 @@ fail :: proc(vm: ^VM, code: string, format: string, args: ..any) {
 	span: diag.Span
 	file := 0
 	if n := len(vm.frames); n > 0 {
-		f := &vm.frames[n - 1]
+		// report at the innermost frame of user code: a defect inside a prelude function
+		// (file 0) is the caller's mistake, so point at the call
+		fi := n - 1
+		for i := n - 1; i >= 0; i -= 1 {
+			if vm.frames[i].proto.file != 0 {
+				fi = i
+				break
+			}
+		}
+		f := &vm.frames[fi]
 		pc := max(f.pc - 1, 0)
-		if pc < len(f.proto.spans) do span = f.proto.spans[pc]
+		if fi == n - 1 && pc < len(f.proto.spans) do span = f.proto.spans[pc]
+		else if fi < n - 1 && f.pc - 1 >= 0 && f.pc - 1 < len(f.proto.spans) do span = f.proto.spans[f.pc - 1]
 		file = f.proto.file
 	}
 	vm.defect = Defect{code = code, message = fmt.aprintf(format, ..args), span = span, file = file}
@@ -951,7 +961,7 @@ perform :: proc(vm: ^VM, caps: ^Caps, effect, op: string, args: []Val, dest: int
 		fail(vm, "Z0907", "`%s.%s` performed with no handler in scope", effect, op)
 		return false
 	}
-	if inst.native && effect == "Async" do return native_async(vm, op, args, dest)
+	if inst.native && (effect == "Async" || effect == "Spawn") do return native_async(vm, op, args, dest, caps)
 	if inst.host != nil {
 		trace_effect(vm, effect, op, args)
 		hargs := make([]Host_Value, len(args), context.temp_allocator)
@@ -993,6 +1003,7 @@ perform :: proc(vm: ^VM, caps: ^Caps, effect, op: string, args: []Val, dest: int
 			fail(vm, "Z0907", "`%s.%s` was performed after its handler finished (a control effect escaped its `handle`)", effect, op)
 			return false
 		}
+		scopes_unwound(vm, pi)
 		prompt_dest := vm.frames[pi].dest
 		prompt_stop := vm.frames[pi].stop
 		full := args

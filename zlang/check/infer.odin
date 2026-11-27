@@ -38,11 +38,18 @@ infer_inner :: proc(c: ^Checker, e: ^syntax.Expr, expected: Type_Id) -> Type_Id 
 		append(&c.holes, h)
 		return t
 	case syntax.Ident_E:
+		if expected != 0 && eta_expand_latent(c, e, expected) do return infer_lambda(c, e, &e.v.(syntax.Lambda_E), expected)
 		return infer_ident(c, e, &v)
 	case syntax.List_E:
+		// the expected element type flows into the elements (a list of blocks gets its
+		// blocks' latent effects from the parameter type, like a single block argument)
 		elem := new_var(s, c.level)
+		elem_expected: Type_Id
+		if expected != 0 {
+			if en := node(s, expected); en.kind == .Con && en.name == "List" && len(en.args) == 1 do elem_expected = en.args[0]
+		}
 		for x in v.elems {
-			xt := infer(c, x)
+			xt := infer(c, x, elem_expected)
 			expect_type(c, xt, elem, x.span, "a list element (all elements must have the same type)")
 		}
 		return list_of(s, elem)
@@ -383,7 +390,7 @@ perform_op :: proc(c: ^Checker, effect, op_name: string, args: []^syntax.Expr, s
 	m := make(map[Type_Id]Type_Id, 4, context.temp_allocator)
 	eargs := make([]Type_Id, len(ei.param_vars))
 	for p, i in ei.param_vars {
-		eargs[i] = new_var(s, c.level)
+		eargs[i] = new_var(s, c.level, s.nodes[p].is_row) // a union parameter (`Spawn<E>`) stays a union
 		m[p] = eargs[i]
 	}
 	params := make([]Type_Id, len(op.params))
@@ -672,6 +679,38 @@ record_fits :: proc(s: ^Store, recv, want: Type_Id) -> bool {
 }
 
 // ---------------------------------------------------------------- lambdas
+
+// A named function passed where the expected function type declares latent effects
+// (`report(work)` with `report(body: () -> a ! {Fail<e>})`) means the same as the block
+// `(x) => work(x)`: the callee supplies those effects. Rewrites the reference into that block.
+@(private)
+eta_expand_latent :: proc(c: ^Checker, e: ^syntax.Expr, expected: Type_Id) -> bool {
+	s := &c.s
+	id := e.v.(syntax.Ident_E)
+	if lookup_local(c, id.name) != nil do return false
+	exp := node(s, expected)
+	if exp.kind != .Fun || len(row_labels(s, exp.b)) == 0 do return false
+	_, g, ok := resolve_global(c, id.name)
+	if !ok || g.kind != .Fn do return false
+	fnode := node(s, g.ty)
+	if fnode.kind != .Fun || len(fnode.args) != len(exp.args) do return false
+	callee := new(syntax.Expr)
+	callee^ = syntax.Expr{span = e.span, v = syntax.Ident_E{name = id.name}}
+	call := syntax.Call_E{callee = callee}
+	lam := syntax.Lambda_E{}
+	for i in 0 ..< len(exp.args) {
+		name := fmt.aprintf("$eta%d", i)
+		append(&lam.params, syntax.Param{name = name, span = e.span})
+		arg := new(syntax.Expr)
+		arg^ = syntax.Expr{span = e.span, v = syntax.Ident_E{name = name}}
+		append(&call.args, arg)
+	}
+	body := new(syntax.Expr)
+	body^ = syntax.Expr{span = e.span, v = call}
+	lam.body = body
+	e.v = lam
+	return true
+}
 
 @(private)
 infer_lambda :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Lambda_E, expected: Type_Id) -> Type_Id {
@@ -997,7 +1036,7 @@ fresh_eargs :: proc(c: ^Checker, effect: string) -> Type_Id {
 	if effect == UNION_EFFECT do return con(&c.s, "$args", new_var(&c.s, c.level, true))
 	ei := c.effects[effect]
 	args := make([]Type_Id, len(ei.param_vars))
-	for i in 0 ..< len(args) do args[i] = new_var(&c.s, c.level)
+	for i in 0 ..< len(args) do args[i] = new_var(&c.s, c.level, c.s.nodes[ei.param_vars[i]].is_row)
 	return con_slice(&c.s, "$args", args)
 }
 
@@ -1274,7 +1313,7 @@ infer_handle :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Handle_E) -> Type_
 				if t, ok := cov.types[m.head]; ok do expect_type(c, m.ty, t, e.span, fmt.tprintf("the error type handled by `%s`", inst.handler))
 			}
 		} else {
-			cov = check_fail_clauses(c, fail_clauses[:], inst.eargs, members[:], answer, outer, false)
+			cov = check_fail_clauses(c, fail_clauses[:], inst.eargs, members[:], answer, outer, false, v.body)
 		}
 		forward_fail(c, members[:], cov, outer, e.span)
 	}

@@ -78,6 +78,22 @@ element (xs[i] = v). Field and index assignment rebuild the value (value semanti
     ui.column(items, gap: 12, fill: true)     -- means ui.column(items, { gap: 12, fill: true })`},
 	{"Z0121", "(retired) tuples unsupported", `Retired: tuples are supported: (a, b), patterns (x, y), types (Int, String).`},
 	{"Z0122", "spread position", `The spread comes first: { ...base, field: value }.`},
+	{"Z0123", "handler clause missing end", `Every handler clause is closed by end, including one-line clauses:
+
+    handle load() with
+        fn Fail.raise(NotFound(id)) "missing {id}" end
+        fn Fail.raise(e) "failed: {e}" end
+    end`},
+	{"Z0124", "do after a function header", `A function or clause body follows its header directly; do only starts a block
+argument to a call:
+
+    fn double(x)
+        x * 2
+    end
+
+    xs.each do |x|
+        print(x)
+    end`},
 	{"Z0201", "unknown name", `The name is not a local variable, parameter, or top-level function/value.
 Check spelling; locals must be assigned before use. Printing is print(x).`},
 	{"Z0202", "unknown or misused capitalized name", `Capitalized names are types, constructors, effects and handlers.
@@ -180,6 +196,18 @@ error. Share changing state through a Ref:
 	{"Z0430", "capability not granted", `zl run --allow A,B runs a program only if every root effect main performs is in
 the list. The check is static (effects are exact), so nothing executes when it fails.
 Grant the effect or remove the code that needs it; zl sig shows which functions use it.`},
+	{"Z0431", "fallible fiber without a supervisor", `A fiber whose block may fail needs an Async.scope: when the fiber fails, the scope
+cancels the other fibers started in it and re-raises the failure with its precise
+type (spec §6.2). The program's root has no one to re-raise to.
+
+    Async.scope do
+        a = Async.spawn do fetch(1) end
+        b = Async.spawn do fetch(2) end
+        a.join() + b.join()
+    end
+
+Or handle the failure inside the fiber:
+    Async.spawn do handle fetch(1) with fn Fail.raise(e) 0 end end end`},
 	{"Z0940", "host call refused (embedding)", `zl_call checks arguments against the function's inferred parameter types before
 running anything: the host boundary is typed (spec §12.2). Pass the right zl_value tag,
 or check the signature with zl sig.`},
@@ -211,8 +239,13 @@ after its handle expression finished, e.g. from a stored callback.`},
 grow the stack; make the recursive call the last thing the function does, or loop
 with for/while/each.`},
 	{"Z0913", "self-dependent top-level value", `A top-level value refers to itself while being computed. Compute it in a function.`},
-	{"Z0914", "joined a cancelled fiber (defect)", `fiber.join() on a cancelled fiber has no result. Check fiber.status() first, or
-don't cancel fibers you still need.`},
+	{"Z0914", "joined a cancelled or failed fiber (defect)", `fiber.join() on a cancelled fiber has no result. Check fiber.status() first, or
+don't cancel fibers you still need. A fiber that failed handed its failure to its
+Async.scope, which re-raises it; joining it from outside that scope is this defect.`},
+	{"Z0916", "fiber started in a finished scope (defect)", `Async.spawn inside a scope's block uses that scope's Spawn capability. A closure
+that captured it and runs after the scope returned has no supervisor left, so
+starting a fiber through it is a defect. Spawn from code that runs inside the scope,
+or open a longer-lived scope around both.`},
 	{"Z0915", "deadlock (defect)", `Every fiber is waiting (join, receive, or a scope) and nothing can wake any of
 them. The report points at one waiting fiber. Typical causes: receiving from a
 channel nobody sends to, or two fibers joining each other.`},
