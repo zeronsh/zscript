@@ -1,9 +1,12 @@
 package native
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
 import "core:strings"
 import "core:sync"
+import "core:sync/chan"
+import "core:thread"
 import "core:sys/posix"
 
 // TCP sockets for `Net` (spec §20.2). Every socket is non-blocking: connect, accept, read and
@@ -12,8 +15,9 @@ import "core:sys/posix"
 // Sockets and listeners are resources: closing one (its owner's scope ending) closes the
 // descriptor. Ids carry a generation, like children's, so a stale id finds nothing.
 //
-// Name resolution uses getaddrinfo, which blocks the thread (spec §20.2 puts it on a helper
-// pool; see docs/status.md).
+// Name resolution (getaddrinfo, which blocks) runs on a pool of two helper threads, and the
+// waiting fiber is woken through a pipe the poller watches (libuv's division, spec §20.2). A
+// numeric address needs no lookup and connects at once.
 
 Net_Err :: enum u8 {
 	None,
@@ -41,6 +45,9 @@ Sock_Slot :: struct {
 	last_err:   string,
 	closed:     bool,
 	gen:        int,
+	resolving:  ^Resolve_Job, // the name lookup this connect waits for
+	host:       string,
+	port:       int,
 	tls:        rawptr, // the TLS session, once started
 	hs_write:   bool,   // the handshake waits for the socket to be writable
 	last_write: bool,   // the last Would_Block waits for writability
@@ -117,8 +124,79 @@ start_connect :: proc(s: ^Sock_Slot) -> (in_progress: bool, ok: bool) {
 	return false, false
 }
 
-// Resolves `host` and starts connecting; finish with net_connect_finish.
+// A name lookup on a helper thread; `wake` becomes readable when it is done.
+Resolve_Job :: struct {
+	host:       string,
+	port:       int,
+	addrs:      [dynamic]Addr,
+	err:        Net_Err,
+	msg:        string,
+	wake_r, wake_w: posix.FD,
+	// 0 running, 1 done, 2 abandoned (its socket closed first): whoever comes second frees it
+	state:      i32,
+}
+
+@(private)
+free_job :: proc(job: ^Resolve_Job) {
+	posix.close(job.wake_r)
+	posix.close(job.wake_w)
+	delete(job.addrs)
+	free(job, runtime.heap_allocator())
+}
+
+@(private)
+resolve_queue: chan.Chan(^Resolve_Job)
+@(private)
+resolve_once: sync.Once
+
+@(private)
+resolve_worker :: proc() {
+	for {
+		job, ok := chan.recv(resolve_queue)
+		if !ok do return
+		job.addrs, job.err, job.msg = resolve(job.host, job.port, false)
+		if _, ok := intrinsics.atomic_compare_exchange_strong(&job.state, 0, 1); ok {
+			b: u8 = 1
+			posix.write(job.wake_w, &b, 1)
+		} else {
+			free_job(job) // nobody waits for it any more
+		}
+		free_all(context.temp_allocator)
+	}
+}
+
+@(private)
+is_numeric_host :: proc(host: string) -> bool {
+	buf: [16]u8
+	h := strings.clone_to_cstring(host, context.temp_allocator)
+	return int(posix.inet_pton(.INET, h, raw_data(buf[:]))) == 1 || int(posix.inet_pton(.INET6, h, raw_data(buf[:]))) == 1
+}
+
+// Starts connecting to `host:port`: a numeric address at once, a name after its lookup on a
+// helper thread. Finish with net_connect_finish, which waits for both.
 net_connect_start :: proc(host: string, port: int) -> (id: int, err: Net_Err, msg: string) {
+	if !is_numeric_host(host) {
+		sync.once_do(&resolve_once, proc() {
+			resolve_queue, _ = chan.create(chan.Chan(^Resolve_Job), 64, runtime.heap_allocator())
+			for _ in 0 ..< 2 do thread.create_and_start(resolve_worker, self_cleanup = true)
+		})
+		job := new(Resolve_Job, runtime.heap_allocator())
+		job.host = strings.clone(host, runtime.heap_allocator())
+		job.port = port
+		fds: [2]posix.FD
+		if posix.pipe(&fds) != .OK do return -1, .Failed, "could not create a pipe"
+		for fd in fds do set_nonblocking(fd)
+		job.wake_r, job.wake_w = fds[0], fds[1]
+		sync.mutex_lock(&sock_lock)
+		id = new_sock(-1, false)
+		s := sock_slot(id)
+		s.resolving = job
+		s.connecting = true
+		s.host, s.port = job.host, port
+		sync.mutex_unlock(&sock_lock)
+		chan.send(resolve_queue, job)
+		return id, .None, ""
+	}
 	addrs, rerr, rmsg := resolve(host, port, false)
 	if rerr != .None {
 		delete(addrs)
@@ -148,6 +226,31 @@ net_connect_finish :: proc(id: int) -> (st: Io_Status, fd: int, err: Net_Err, ms
 	defer sync.mutex_unlock(&sock_lock)
 	s := sock_slot(id)
 	if s == nil do return .Closed, -1, .Failed, "the socket is closed"
+	if job := s.resolving; job != nil {
+		// the lookup's thread writes to the pipe when it is done
+		b: u8
+		if posix.read(job.wake_r, &b, 1) != 1 {
+			s.last_write = false
+			return .Would_Block, int(job.wake_r), .None, ""
+		}
+		s.resolving = nil
+		if job.err != .None {
+			msg = fmt.aprintf("%s: %s", job.host, job.msg)
+			e := job.err
+			free_job(job)
+			return .Closed, -1, e, msg
+		}
+		delete(s.pending)
+		s.pending = job.addrs
+		job.addrs = nil
+		free_job(job)
+		in_progress, ok := start_connect(s)
+		if !ok {
+			refused := strings.contains(s.last_err, "refused")
+			return .Closed, -1, refused ? .Refused : .Failed, fmt.aprintf("%s:%d: %s", s.host, s.port, s.last_err)
+		}
+		s.connecting = in_progress
+	}
 	for s.connecting {
 		p := posix.pollfd{fd = s.fd, events = {.OUT}}
 		s.last_write = true
@@ -322,6 +425,11 @@ sock_waits_writable :: proc(id: int) -> bool {
 
 @(private)
 close_slot :: proc(s: ^Sock_Slot) {
+	if job := s.resolving; job != nil {
+		s.resolving = nil
+		// still resolving: the worker frees the job; already done: free it here
+		if _, ok := intrinsics.atomic_compare_exchange_strong(&job.state, 0, 2); !ok do free_job(job)
+	}
 	if s.tls != nil do tls_free(s.tls)
 	if s.fd >= 0 do posix.close(s.fd)
 	delete(s.r.buf)

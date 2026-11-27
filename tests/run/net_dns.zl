@@ -1,0 +1,33 @@
+-- run-args: --allow +Net
+-- Name lookups run on helper threads (spec §20.2), so fibers keep running while one resolves;
+-- a failed lookup is `DnsFailed`; a fiber cancelled mid-lookup leaves nothing behind.
+fn tryConnect(host: String, port: Int) -> String ! {Net, Async}
+    handle
+        _s = Net.connect(host, port)
+        "connected"
+    with
+        fn Fail.raise(DnsFailed(_m)) "no such host" end
+        fn Fail.raise(e) "other {e}" end
+    end
+end
+
+fn main()
+    l = Net.listen("127.0.0.1", 0)
+    port = l.port()
+    bad = Ref.new("")
+    good = Ref.new("")
+    Async.scope do
+        Async.spawn do bad.set(tryConnect("no-such-host.invalid", 80)) end
+        Async.spawn do good.set(tryConnect("localhost", port)) end
+        _conn = l.accept()
+        ()
+    end
+    print(bad.get())
+    print(good.get())
+    -- cancelled while resolving: the lookup finishes on its thread and is dropped
+    Async.scope do
+        f = Async.spawn do print(tryConnect("also-not-a-host.invalid", 80)) end
+        f.cancel()
+    end
+    print("done")
+end
