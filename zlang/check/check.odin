@@ -731,6 +731,21 @@ register_builtins :: proc(c: ^Checker) {
 	builtin(c, "int_op2", {I, I, I}, I)
 	builtin(c, "int_to_string", {I, I}, S)
 	builtin(c, "int_parse", {S, I}, con(s, "Option", I))
+	// byte strings (spec §20.3): `Bytes` wraps a string that may hold any bytes
+	builtin(c, "bytes_len", {S}, I)
+	builtin(c, "bytes_get", {S, I}, I)
+	builtin(c, "bytes_slice", {S, I, I}, S)
+	builtin(c, "bytes_of_list", {list_of(s, I)}, S)
+	builtin(c, "bytes_to_list", {S}, list_of(s, I))
+	builtin(c, "utf8_valid", {S}, B)
+	builtin(c, "bytes_hex", {S}, S)
+	builtin(c, "bytes_unhex", {S}, con(s, "Option", S))
+	builtin(c, "base64_enc", {S, B}, S)
+	builtin(c, "base64_dec", {S, B}, con(s, "Option", S))
+	builtin(c, "bytes_read_int", {S, I, I, B, B}, I)
+	builtin(c, "int_to_bytes", {I, I, B}, S)
+	builtin(c, "bytes_read_f64", {S, I, B}, F)
+	builtin(c, "f64_to_bytes", {F, B}, S)
 	builtin(c, "str_len", {S}, I)
 	builtin(c, "str_slice", {S, I, I}, S)
 	builtin(c, "str_split", {S, S}, list_of(s, S))
@@ -1032,6 +1047,8 @@ resolve_global :: proc(c: ^Checker, name: string) -> (string, Global, bool) {
 		if g, ok := c.globals[key]; ok do return strings.clone(key), g, true
 	}
 	if g, ok := c.globals[name]; ok {
+		// the prelude's `_names` are its private helpers
+		if g.file == 0 && c.cur_file != 0 && strings.has_prefix(name, "_") do return "", {}, false
 		// another module's private names are not visible unqualified
 		qualified := strings.contains(name, ".")
 		if !qualified && g.file != c.cur_file && g.kind != .Builtin && c.file_prefix[g.file] != "" do return "", {}, false

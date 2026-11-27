@@ -443,6 +443,8 @@ time (Z0127); prefer them:
     fn main()
         if ok then 0 else 1 end
     end`},
+	{"Z0926", "byte out of range (defect)", `Bytes.fromList takes values 0 to 255. Mask a larger value first:
+    Bytes.fromList(xs.map(x => x & 0xff))`},
 	{"Z0921", "file used after close (defect)", `The checker proves that a File is used only while its owner holds it and is
 closed exactly once (spec §6.5). This defect is the run-time backstop for what
 that proof does not cover yet: a file captured by a first-class closure or a

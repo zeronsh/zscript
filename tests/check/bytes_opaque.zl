@@ -1,0 +1,7 @@
+-- expect-codes: Z0452 Z0201
+-- Bytes is opaque: no forging a String with arbitrary bytes, no access to prelude helpers.
+fn main()
+    b = BytesData("x")
+    print(_raw("y".toBytes()))
+    print(b)
+end

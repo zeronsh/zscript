@@ -81,6 +81,8 @@ effect Fs
     exists(path: String) -> Bool
     tryList(dir: String) -> Result<List<String>, IoError>
     tryAppend(path: String, text: String) -> Result<Unit, IoError>
+    tryReadBytes(path: String) -> Result<Bytes, IoError>
+    tryWriteBytes(path: String, data: Bytes) -> Result<Unit, IoError>
     tryStat(path: String) -> Result<StatData, IoError>
     tryMkdir(path: String, all: Bool) -> Result<Unit, IoError>
     tryRemove(path: String, all: Bool) -> Result<Unit, IoError>
@@ -197,6 +199,178 @@ end
 fn List.choose(xs: List<a>) -> Option<a> ! {Random}
     if xs.isEmpty() then None else Some(xs[Random.int(0, xs.len())]) end
 end
+
+--- An immutable sequence of bytes (spec §20.3): file contents, network data, digests.
+--- `b[i]` is a byte from 0 to 255, slices share storage, and `b.toString()` checks UTF-8.
+--- Shown as hex: `Bytes(48 69)`.
+type Bytes
+    BytesData(String)
+end
+
+Bytes.empty = BytesData("")
+
+fn _raw(b: Bytes) -> String
+    match b with
+        BytesData(s) then s
+    end
+end
+
+--- The number of bytes.
+fn Bytes.len(b) -> Int
+    bytes_len(_raw(b))
+end
+
+fn Bytes.isEmpty(b) -> Bool
+    bytes_len(_raw(b)) == 0
+end
+
+--- The byte at `i` (0 to 255); out of range is defect Z0903. `b[i]` means the same.
+fn Bytes.at(b, i: Int) -> Int
+    bytes_get(_raw(b), i)
+end
+
+--- The bytes from `lo` up to (not including) `hi`, sharing storage.
+fn Bytes.slice(b, lo: Int, hi: Int) -> Bytes
+    BytesData(bytes_slice(_raw(b), lo, hi))
+end
+
+--- The bytes of `a` followed by those of `b`.
+fn Bytes.concat(a, b: Bytes) -> Bytes
+    BytesData(_raw(a) ++ _raw(b))
+end
+
+--- Bytes from a list of values 0 to 255 (others are defect Z0926).
+fn Bytes.fromList(xs: List<Int>) -> Bytes
+    BytesData(bytes_of_list(xs))
+end
+
+fn Bytes.toList(b) -> List<Int>
+    bytes_to_list(_raw(b))
+end
+
+--- The text these bytes encode as UTF-8, or `Fail<Utf8Error>`.
+fn Bytes.toString(b) -> String ! {Fail<Utf8Error>}
+    s = _raw(b)
+    if utf8_valid(s) then s else fail(InvalidUtf8) end
+end
+
+--- The UTF-8 encoding of a string.
+fn String.toBytes(s) -> Bytes
+    BytesData(s)
+end
+
+--- Lowercase hex: `"4869"`.
+fn Bytes.toHex(b) -> String
+    bytes_hex(_raw(b))
+end
+
+--- Bytes from hex digits (either case), or `None`.
+fn Bytes.fromHex(s: String) -> Option<Bytes>
+    bytes_unhex(s).map(r => BytesData(r))
+end
+
+fn Bytes.show(b) -> String
+    "Bytes(" ++ hexGroups(_raw(b), 0) ++ ")"
+end
+
+fn hexGroups(s: String, i: Int) -> String
+    if i >= bytes_len(s) then
+        ""
+    else
+        sep = if i == 0 then "" else " " end
+        sep ++ bytes_hex(bytes_slice(s, i, i + 1)) ++ hexGroups(s, i + 1)
+    end
+end
+
+--- Integers and floats at a byte offset, little- (`le`) or big-endian (`be`); `u` unsigned,
+--- `i` signed. Reading past the end is defect Z0903.
+fn Bytes.u8(b, off: Int) -> Int bytes_read_int(_raw(b), off, 1, true, false) end
+
+fn Bytes.i8(b, off: Int) -> Int bytes_read_int(_raw(b), off, 1, true, true) end
+
+fn Bytes.u16le(b, off: Int) -> Int bytes_read_int(_raw(b), off, 2, true, false) end
+
+fn Bytes.u16be(b, off: Int) -> Int bytes_read_int(_raw(b), off, 2, false, false) end
+
+fn Bytes.i16le(b, off: Int) -> Int bytes_read_int(_raw(b), off, 2, true, true) end
+
+fn Bytes.i16be(b, off: Int) -> Int bytes_read_int(_raw(b), off, 2, false, true) end
+
+fn Bytes.u32le(b, off: Int) -> Int bytes_read_int(_raw(b), off, 4, true, false) end
+
+fn Bytes.u32be(b, off: Int) -> Int bytes_read_int(_raw(b), off, 4, false, false) end
+
+fn Bytes.i32le(b, off: Int) -> Int bytes_read_int(_raw(b), off, 4, true, true) end
+
+fn Bytes.i32be(b, off: Int) -> Int bytes_read_int(_raw(b), off, 4, false, true) end
+
+fn Bytes.i64le(b, off: Int) -> Int bytes_read_int(_raw(b), off, 8, true, true) end
+
+fn Bytes.i64be(b, off: Int) -> Int bytes_read_int(_raw(b), off, 8, false, true) end
+
+fn Bytes.f64le(b, off: Int) -> Float bytes_read_f64(_raw(b), off, true) end
+
+fn Bytes.f64be(b, off: Int) -> Float bytes_read_f64(_raw(b), off, false) end
+
+--- Builds bytes piece by piece: `Bytes.build do |w| w.u32le(n) w.bytes(payload) end`.
+fn Bytes.build(body: (ByteWriter) -> Unit) -> Bytes
+    parts = Ref.new([])
+    body(ByteWriter(parts))
+    BytesData(parts.get().join(""))
+end
+
+--- What `Bytes.build` hands its block.
+type ByteWriter
+    ByteWriter(Ref<List<String>>)
+end
+
+fn _put(w: ByteWriter, s: String) -> Unit
+    match w with
+        ByteWriter(parts) then parts.set(parts.get().push(s))
+    end
+end
+
+fn ByteWriter.u8(w, n: Int) -> Unit _put(w, int_to_bytes(n, 1, true)) end
+
+fn ByteWriter.u16le(w, n: Int) -> Unit _put(w, int_to_bytes(n, 2, true)) end
+
+fn ByteWriter.u16be(w, n: Int) -> Unit _put(w, int_to_bytes(n, 2, false)) end
+
+fn ByteWriter.u32le(w, n: Int) -> Unit _put(w, int_to_bytes(n, 4, true)) end
+
+fn ByteWriter.u32be(w, n: Int) -> Unit _put(w, int_to_bytes(n, 4, false)) end
+
+fn ByteWriter.i64le(w, n: Int) -> Unit _put(w, int_to_bytes(n, 8, true)) end
+
+fn ByteWriter.i64be(w, n: Int) -> Unit _put(w, int_to_bytes(n, 8, false)) end
+
+fn ByteWriter.f64le(w, x: Float) -> Unit _put(w, f64_to_bytes(x, true)) end
+
+fn ByteWriter.f64be(w, x: Float) -> Unit _put(w, f64_to_bytes(x, false)) end
+
+fn ByteWriter.bytes(w, b: Bytes) -> Unit _put(w, _raw(b)) end
+
+fn ByteWriter.text(w, s: String) -> Unit _put(w, s) end
+
+--- Why bytes are not text.
+type Utf8Error
+    InvalidUtf8
+end
+
+--- RFC 4648 Base64: `Base64.encode(b)` with padding, `Base64.encodeUrl(b)` URL-safe without.
+fn Base64.encode(b: Bytes) -> String base64_enc(_raw(b), false) end
+
+fn Base64.encodeUrl(b: Bytes) -> String base64_enc(_raw(b), true) end
+--- Decodes either alphabet (padding optional, line breaks ignored), or `None`.
+fn Base64.decode(s: String) -> Option<Bytes>
+    url = s.contains("-") or s.contains("_")
+    base64_dec(s, url).map(r => BytesData(r))
+end
+
+--- Hex text: `Hex.encode(b)` and `Hex.decode(s)`.
+fn Hex.encode(b: Bytes) -> String bytes_hex(_raw(b)) end
+
+fn Hex.decode(s: String) -> Option<Bytes> Bytes.fromHex(s) end
 
 --- What a path names.
 type FileKind
@@ -802,6 +976,19 @@ fn writeFile(path, text)
         Ok(_) then ()
         Err(e) then fail(e)
     end
+end
+
+--- A file's bytes, or `Fail<IoError>`.
+fn readBytes(path: String) -> Bytes ! {Fs, Fail<IoError>}
+    match Fs.tryReadBytes(path) with
+        Ok(b) then b
+        Err(e) then fail(e)
+    end
+end
+
+--- Writes (replaces) a file with bytes, or `Fail<IoError>`.
+fn writeBytes(path: String, data: Bytes) -> Unit ! {Fs, Fail<IoError>}
+    check(Fs.tryWriteBytes(path, data))
 end
 
 --- Appends text to a file, creating it if needed, or `Fail<IoError>`.

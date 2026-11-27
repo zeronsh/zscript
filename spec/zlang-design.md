@@ -128,6 +128,7 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 79 | Named arguments are a structural record (§3.3) | **Strengthened** | When a function's last parameter has a declared record type, named arguments build that record with its field defaults, and the argument may be omitted when every field has a default or is an `Option`. Options APIs (`Process.run(cmd, args, cwd: dir)`) then need no builder types or overloads (Python's keyword arguments, Swift's default arguments), and the signature still shows one parameter of one type. |
 | 80 | Each handle type had its own read and write methods; HTTP bodies and channels were all-or-nothing | **Specified (§20.2)** | `Reader` (`read`, `readLine`) and `Writer` (`write`) abilities over every byte handle, with helpers written once (`eachLine`, `readAll`, `pipeTo`, `writeText`). Using a held handle needs only `Async` and `Fail<IoError>`, because the handle is the capability (§12.4). `Http.stream` returns a resource that implements `Reader`; bodies are `Full(Bytes)` or `Streamed(writer block)`. Channels gain `bounded`, `close`, `next` and `each`. There is deliberately no `Stream<T>` combinator library: blocks already compose with control flow, cleanup and resources. |
 | 81 | One global namespace shared by the prelude and programs | **Changed (§12.1)** | A program's top-level function or value shadows a prelude one of the same name; prelude code still resolves to its own. Without this, every function added to the prelude (or a private helper such as `check`) could break programs with Z0206. |
+| 82 | `Bytes` (register 62) staged without an API | **Implemented (§20.3)** | An opaque prelude type over the engines' string storage, which holds any bytes: indexing (`b[i]`), shared slices, typed little- and big-endian accessors, `Bytes.build`, hex, Base64 (both alphabets), and `readBytes`/`writeBytes`. Only `toString` validates UTF-8. The constructor is unusable outside the prelude (Z0452), and the prelude's `_`-prefixed helpers are private, so no program can turn arbitrary bytes into a `String`. |
 
 ---
 
@@ -1234,6 +1235,7 @@ export({ describe })
 ```
 
 - `import` and `export` are compiler-recognized functions, not keywords.
+- **The prelude's `_names` are private.** A prelude declaration whose name starts with `_` is visible only inside the prelude, so helpers that expose a representation (`_raw` on `Bytes`) can't be used to forge values.
 - **The program's names shadow the prelude's.** A top-level function or value with the same name as a prelude one hides it in the program's code; the prelude's own code keeps using its own. Adding a function to the prelude therefore never breaks an existing program (Rust's and Haskell's preludes behave this way), and the prelude's private helpers can't collide with anything.
 - **Top-level bindings must be pure.** Their effect row must be empty, so module loading can't perform effects. The rule is enforced by types.
 - **Build-time evaluation.** Pure top-level values are evaluated at compile time with a fuel limit, and their heap is serialized into the image (Smalltalk images, V8 and Dart snapshots). Startup is an mmap.

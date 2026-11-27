@@ -19,6 +19,14 @@ builtin_arity :: proc(name: string) -> int {
 		return 2
 	case "float_op2", "int_op2":
 		return 3
+	case "bytes_len", "bytes_to_list", "utf8_valid", "bytes_hex", "bytes_unhex", "bytes_of_list":
+		return 1
+	case "bytes_get", "base64_enc", "base64_dec", "f64_to_bytes":
+		return 2
+	case "bytes_slice", "int_to_bytes", "bytes_read_f64":
+		return 3
+	case "bytes_read_int":
+		return 5
 	case "list_set", "list_slice", "str_slice", "str_replace":
 		return 3
 	case "str_to_int", "str_to_float":
@@ -61,6 +69,57 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 	case "resource_close":
 		close_resources(args[0])
 		return Unit_V{}, true
+	case "bytes_len":
+		return i64(len(args[0].(string))), true
+	case "bytes_get":
+		n, ok := native.bytes_get(args[0].(string), args[1].(i64))
+		if !ok {fail(m, "Z0903", span, "byte index %d out of bounds (length %d)", args[1].(i64), len(args[0].(string))); return nil, false}
+		return n, true
+	case "bytes_slice":
+		r, ok := native.bytes_slice(args[0].(string), args[1].(i64), args[2].(i64))
+		if !ok {fail(m, "Z0903", span, "byte slice %d..%d out of bounds (length %d)", args[1].(i64), args[2].(i64), len(args[0].(string))); return nil, false}
+		return r, true
+	case "bytes_of_list":
+		l := args[0].(^List_V)
+		xs := make([]i64, len(l.items))
+		for x, i in l.items do xs[i] = x.(i64)
+		r, ok := native.bytes_of_list(xs)
+		if !ok {fail(m, "Z0926", span, "a byte must be 0 to 255"); return nil, false}
+		return r, true
+	case "bytes_to_list":
+		str := args[0].(string)
+		l := new(List_V)
+		items := make([]Value, len(str))
+		for i in 0 ..< len(str) do items[i] = i64(str[i])
+		l.items = items
+		return l, true
+	case "utf8_valid":
+		return native.utf8_valid(args[0].(string)), true
+	case "bytes_hex":
+		return native.bytes_hex(args[0].(string)), true
+	case "bytes_unhex":
+		r, ok := native.bytes_unhex(args[0].(string))
+		if !ok do return ctor("Option.None"), true
+		return ctor("Option.Some", r), true
+	case "base64_enc":
+		return native.base64_encode(args[0].(string), args[1].(bool)), true
+	case "base64_dec":
+		r, ok := native.base64_decode(args[0].(string), args[1].(bool))
+		if !ok do return ctor("Option.None"), true
+		return ctor("Option.Some", r), true
+	case "bytes_read_int":
+		n, ok := native.bytes_read_int(args[0].(string), args[1].(i64), args[2].(i64), args[3].(bool), args[4].(bool))
+		if !ok {fail(m, "Z0903", span, "reading %d bytes at %d is out of bounds (length %d)", args[2].(i64), args[1].(i64), len(args[0].(string))); return nil, false}
+		return n, true
+	case "int_to_bytes":
+		r, _ := native.int_to_bytes(args[0].(i64), args[1].(i64), args[2].(bool))
+		return r, true
+	case "bytes_read_f64":
+		x, ok := native.bytes_read_f64(args[0].(string), args[1].(i64), args[2].(bool))
+		if !ok {fail(m, "Z0903", span, "reading 8 bytes at %d is out of bounds (length %d)", args[1].(i64), len(args[0].(string))); return nil, false}
+		return x, true
+	case "f64_to_bytes":
+		return native.f64_to_bytes(args[0].(f64), args[1].(bool)), true
 	case "float_op":      return native.float_op(args[0].(f64), args[1].(i64)), true
 	case "float_op2":     return native.float_op2(args[0].(f64), args[1].(f64), args[2].(i64)), true
 	case "int_op":        return native.int_op(args[0].(i64), args[1].(i64)), true

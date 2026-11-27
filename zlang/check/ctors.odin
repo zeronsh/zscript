@@ -48,9 +48,10 @@ resolve_ctor :: proc(c: ^Checker, name: string, span: Span, expected: Type_Id = 
 	if found && c.cur_file != 0 {
 		// a native resource's constructor wraps a host handle: only the prelude builds or
 		// opens one, so user code can't forge or inspect handles (spec §12.4)
-		if ci := c.ctors[key]; is_resource_type(c, ci.type_name) {
+		if ci := c.ctors[key]; is_resource_type(c, ci.type_name) || is_opaque_type(c, ci.type_name) {
 			d := err(c, "Z0452", span, "`%s` values come from the runtime; `%s` can't be built or taken apart here", ci.type_name, ci.name)
-			diag.with_help(d, "open one with `%s.open(path)` or `%s.create(path)`", ci.type_name, ci.type_name)
+			if ci.type_name == "Bytes" do diag.with_help(d, "make one with `text.toBytes()`, `Bytes.fromList([...])`, `Bytes.fromHex(s)` or `readBytes(path)`")
+			else do diag.with_help(d, "open one with `%s.open(path)` or `%s.create(path)`", ci.type_name, ci.type_name)
 		}
 	}
 	return
@@ -135,4 +136,18 @@ unknown_qualified_ctor :: proc(c: ^Checker, span: Span, name: string) -> Type_Id
 		diag.with_help(d, "its constructors are: %s", strings.join(ti.ctors[:], ", ", context.temp_allocator))
 	}
 	return c.s.t_error
+}
+
+// Prelude types whose representation is private: `Bytes` holds raw bytes in a string, so
+// building or matching `BytesData` would let a program forge an invalid `String`.
+OPAQUE_TYPES := [?]string{"Bytes"}
+
+is_opaque_type :: proc(c: ^Checker, name: string) -> bool {
+	for o in OPAQUE_TYPES {
+		if o != name do continue
+		ti, ok := c.types[name]
+		if !ok || len(ti.ctors) == 0 do return false
+		return c.ctors[fmt.tprintf("%s.%s", name, ti.ctors[0])].file == 0
+	}
+	return false
 }

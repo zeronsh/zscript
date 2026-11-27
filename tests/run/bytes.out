@@ -1,0 +1,19 @@
+Bytes(48 69 20 e2 82 ac)
+6 72 172
+Hi
+[226, 130]
+invalid utf-8
+aGVsbG8gd29ybGQ=
+-_8
+Some("hello world")
+Some([251, 255])
+5a6c
+Some("Zl")
+None
+16
+cafe 1000000 2.5 ok
+-1
+true
+12
+true
+true

@@ -87,8 +87,8 @@ What a standalone or embedded script can use today, against §20. Every row not 
 | `Regex` (§20.3) | Not yet. |
 | `Set`, `Deque`, list ergonomics (§20.3) | Partial: `List` and `Map`; some list methods. |
 | Frontier append for strings and lists (§20.3) | Not yet: `++` copies. |
-| `Bytes` (§20.3) | Not yet (register 62). |
-| `Json`, `Base64`, `Hex`, `Url`, `Csv`, `Crypto` (§20.3) | Not yet. |
+| `Bytes` (§20.3) | Implemented (register 82): `b[i]`, `len`, `slice`, `concat`, `fromList`/`toList`, `toString` (UTF-8 checked, `Utf8Error`), `String.toBytes`, `toHex`/`fromHex`, `u8`…`i64be`/`f64le` accessors, `Bytes.build` with a `ByteWriter`, `readBytes`/`writeBytes`; opaque (Z0452), shown as hex. |
+| `Json`, `Base64`, `Hex`, `Url`, `Csv`, `Crypto` (§20.3) | Partial: `Base64` (standard and URL-safe) and `Hex`. Not yet: `Json`, `Url`, `Csv`, `Crypto`. |
 | `Args.parse` (§20.3) | Not yet: `Env.args()` gives the raw list. |
 | Shared host handles, retained callbacks, rich `ZVal` (§20.4) | Not yet: scalars and strings cross the C ABI. |
 | `Eval` and `zl repl` (§20.4) | Not yet. |

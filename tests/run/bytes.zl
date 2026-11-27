@@ -1,0 +1,32 @@
+-- Bytes, Base64 and Hex (spec §20.3), identical in both engines.
+fn main()
+    b = "Hi €".toBytes()
+    print(b)
+    print("{b.len()} {b[0]} {b[b.len() - 1]}")
+    print(b.slice(0, 2).toString())
+    print(Bytes.fromList([0xe2, 0x82]).toList())
+    handle print(Bytes.fromList([0xff]).toString()) with
+        fn Fail.raise(InvalidUtf8) print("invalid utf-8") end
+    end
+    print(Base64.encode("hello world".toBytes()))
+    print(Base64.encodeUrl(Bytes.fromList([0xfb, 0xff])))
+    print(Base64.decode("aGVsbG8gd29ybGQ=").map(x => x.toString()))
+    print(Base64.decode("-_8").map(x => x.toList()))
+    print(Hex.encode("Zl".toBytes()))
+    print(Hex.decode("5a6c").map(x => x.toString()))
+    print(Hex.decode("5g"))
+    packet = Bytes.build do |w|
+        w.u16be(0xcafe)
+        w.u32le(1000000)
+        w.f64le(2.5)
+        w.text("ok")
+    end
+    print(packet.len())
+    print("{packet.u16be(0):x} {packet.u32le(2)} {packet.f64le(6)} {packet.slice(14, 16).toString()}")
+    print(Bytes.fromList([0xff, 0xff]).i16le(0))
+    print(Bytes.empty.isEmpty())
+    print(b.concat(b).len())
+    print(b == "Hi €".toBytes())
+    writeBytes("/tmp/zl_bytes_test.bin", packet)
+    print(readBytes("/tmp/zl_bytes_test.bin") == packet)
+end

@@ -54,6 +54,16 @@ native_io :: proc(effect, op: string, args: []Value) -> (Value, bool) {
 			return ctor("Result.Ok", Unit_V{}), true
 		case "exists":
 			return os.exists(args[0].(string)), true
+		case "tryReadBytes":
+			path := args[0].(string)
+			data, err := os.read_entire_file(path, context.allocator)
+			if err != nil do return ctor("Result.Err", io_error(err, path)), true
+			return ctor("Result.Ok", ctor("Bytes.BytesData", string(data))), true
+		case "tryWriteBytes":
+			path := args[0].(string)
+			err := os.write_entire_file(path, transmute([]u8)args[1].(^Ctor_V).args[0].(string))
+			if err != nil do return ctor("Result.Err", io_error(err, path)), true
+			return ctor("Result.Ok", Unit_V{}), true
 		case "tryAppend":
 			k, m := native.fs_append(args[0].(string), args[1].(string))
 			return unit_result(k, m, args[0].(string)), true

@@ -59,6 +59,14 @@ infer_inner :: proc(c: ^Checker, e: ^syntax.Expr, expected: Type_Id) -> Type_Id 
 		return infer_field(c, e, &v)
 	case syntax.Index_E:
 		ot := infer(c, v.object)
+		if on := node(s, ot); on.kind == .Con && on.name == "Bytes" {
+			// `b[i]`: a byte, 0 to 255 (spec §20.3)
+			call := syntax.Call_E{callee = syntax.new_expr(e.span, syntax.Ident_E{name = "Bytes.at"})}
+			append(&call.args, v.object)
+			append(&call.args, v.index)
+			e.v = call
+			return infer_call(c, e, &e.v.(syntax.Call_E), expected)
+		}
 		elem := new_var(s, c.level)
 		expect_type(c, ot, list_of(s, elem), v.object.span, "indexing (only lists can be indexed)")
 		it := infer(c, v.index)
