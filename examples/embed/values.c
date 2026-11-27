@@ -13,7 +13,8 @@ static const char *script =
     "fn inventory() -> Map<String, Int>\n    Map.new().set(\"apples\", 3).set(\"pears\", 5)\nend\n"
     "fn order() -> Item\n    { name: \"plum\", qty: 7 }\nend\n"
     "fn checksum(b: Bytes) -> Int\n    b.toList().fold(0, (a, x) => a + x)\nend\n"
-    "fn shout(b: Bytes) -> Bytes\n    b.concat(\"!\".toBytes())\nend\n";
+    "fn shout(b: Bytes) -> Bytes\n    b.concat(\"!\".toBytes())\nend\n"
+    "fn adder(n: Int) -> (Int) -> Int\n    x => x + n\nend\n";
 
 int main(void) {
     zl_vm *vm = zl_create();
@@ -90,6 +91,17 @@ int main(void) {
     (void)as_list;
     rc = zl_call(vm, "describe", &wrong, 1, &r);
     printf("refused: %d %s\n", rc, zl_last_defect(vm));
+    /* a callback: a Zlang function value, kept by the host and called later */
+    zl_value ten = zl_int(10);
+    zl_call(vm, "adder", &ten, 1, &r);
+    zl_value add10 = zl_retain(vm, r);
+    zl_call(vm, "order", NULL, 0, &r); /* another call in between */
+    zl_value five = zl_int(5);
+    rc = zl_call_value(vm, add10, &five, 1, &r);
+    printf("callback: %d %lld\n", rc, (long long)r.i);
+    rc = zl_call_value(vm, add10, NULL, 0, &r);
+    printf("callback with no arguments: %d %s\n", rc, zl_last_defect(vm));
+    zl_release(vm, add10);
     zl_destroy(vm);
     return 0;
 }

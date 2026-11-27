@@ -86,6 +86,25 @@ run_fn_args :: proc(vm: ^VM, key: string, args: []Val) -> (Val, bool) {
 		fail(vm, "Z0910", "`%s` takes %d argument(s), %d given", key, pr.nparams, len(args))
 		return UNIT, false
 	}
+	return run_sync(vm, pr, nil, args)
+}
+
+// Calls a function value (a closure the host was handed, spec §20.4) to completion.
+run_value_args :: proc(vm: ^VM, f: Val, args: []Val) -> (Val, bool) {
+	if f.tag != .Clo {
+		fail(vm, "Z0940", "this value is not a function")
+		return UNIT, false
+	}
+	clo := as_clo(f)
+	if len(args) != clo.proto.nparams {
+		fail(vm, "Z0940", "this function takes %d argument(s), %d given", clo.proto.nparams, len(args))
+		return UNIT, false
+	}
+	return run_sync(vm, clo.proto, clo, args)
+}
+
+@(private)
+run_sync :: proc(vm: ^VM, pr: ^Proto, clo: ^Clo_O, args: []Val) -> (Val, bool) {
 	// a synchronous call runs on its own scheduler; host-driven fibers wait meanwhile
 	append(&vm.saved_scheds, vm.sched)
 	defer {
@@ -101,7 +120,8 @@ run_fn_args :: proc(vm: ^VM, key: string, args: []Val) -> (Val, bool) {
 	fb.state = .Running
 	s.main = fb
 	s.current = fb
-	if !push_frame(vm, pr, nil, args, -1, vm.root_caps) do return UNIT, false
+	caps := clo != nil ? closure_caps(clo, vm.root_caps) : vm.root_caps
+	if !push_frame(vm, pr, clo, args, -1, caps) do return UNIT, false
 	vm.frames[len(vm.frames) - 1].fiber_root = true
 	run(vm)
 	return s.main_result, vm.defect == nil

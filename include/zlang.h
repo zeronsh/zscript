@@ -74,6 +74,9 @@ zl_value    zl_bytes(zl_vm *vm, const uint8_t *data, int64_t n);
 zl_value    zl_map(zl_vm *vm, const zl_value *keys, const zl_value *vals, int32_t n);
 int32_t     zl_map_get(zl_vm *vm, zl_value map, zl_value key, zl_value *out);  /* 1 = found */
 zl_value    zl_map_entries(zl_vm *vm, zl_value map);  /* a list of { _0: key, _1: value } */
+/* Calls a function value the host was handed (a callback): 0 = ok, 1 = defect, 2 = not a
+   function or the wrong number of arguments. Retain it to call it after later calls. */
+int32_t     zl_call_value(zl_vm *vm, zl_value fn, const zl_value *args, int32_t nargs, zl_value *result);
 zl_value    zl_retain(zl_vm *vm, zl_value v);
 void        zl_release(zl_vm *vm, zl_value v);
 

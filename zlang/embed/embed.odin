@@ -420,3 +420,36 @@ zl_release :: proc "c" (z: ^ZL, v: zvm.Host_Value) {
 	context = runtime.default_context()
 	if v.ref != 0 do zvm.host_release(z.vm, v.ref)
 }
+
+// Calls a function value the host was handed (a callback, spec §20.4): 0 = ok (result filled),
+// 1 = defect, 2 = not a function or the wrong number of arguments. Retain the function's handle
+// (zl_retain) to call it after later calls into the VM.
+@(export, link_name = "zl_call_value")
+zl_call_value :: proc "c" (z: ^ZL, f: zvm.Host_Value, args: [^]zvm.Host_Value, nargs: i32, result: ^zvm.Host_Value) -> i32 {
+	context = runtime.default_context()
+	if z.vm == nil do return 1
+	fv, ok := zvm.host_lookup(z.vm, f.ref)
+	if !ok || fv.tag != .Clo {
+		z.defect = strings.clone_to_cstring(`{"code":"Z0940","message":"not a function value (or its handle is no longer valid: retain it with zl_retain)"}`)
+		return 2
+	}
+	vals := make([]zvm.Val, nargs, context.temp_allocator)
+	for i in 0 ..< int(nargs) do vals[i] = zvm.from_host_vm(z.vm, args[i])
+	zvm.host_release_temps(z.vm)
+	strings.builder_reset(&z.vm.out)
+	v, rok := zvm.run_value_args(z.vm, fv, vals)
+	out := strings.to_string(z.vm.out)
+	if z.print_fn != nil && len(out) > 0 do z.print_fn(z.print_ctx, strings.clone_to_cstring(out, context.temp_allocator))
+	if !rok {
+		d := z.vm.defect.?
+		z.defect = strings.clone_to_cstring(fmt.tprintf(`{{"code":%q,"message":%q}}`, d.code, d.message))
+		return d.code == "Z0940" ? 2 : 1
+	}
+	z.defect = nil
+	if result != nil {
+		h := zvm.to_host_vm(z.vm, v)
+		if h.s != nil && h.tag != .Bytes do h.s = strings.clone_to_cstring(string(h.s))
+		result^ = h
+	}
+	return 0
+}
