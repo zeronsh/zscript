@@ -1,0 +1,51 @@
+-- Effects as generators (spec §4): a handler collects what `Emit.emit` yields; `with resume` runs
+-- the rest twice (a choice) or stops the computation with a value by not resuming.
+effect Emit
+    emit(x: Int) -> Unit
+end
+
+fn fib(limit: Int) ! {Emit}
+    a = 0
+    b = 1
+    while(=> a < limit) do
+        Emit.emit(a)
+        next = a + b
+        a = b
+        b = next
+    end
+end
+
+fn collect(body: () -> Unit ! {Emit}) -> List<Int>
+    out = Ref.new([])
+    handle body() with
+        fn Emit.emit(x) out.set(out.get().push(x)) end
+    end
+    out.get()
+end
+
+effect Choose
+    pick() -> Bool
+end
+
+fn coin() ! {Choose}
+    if Choose.pick() then "heads" else "tails" end
+end
+
+fn main()
+    print(collect(=> fib(50)))
+    outcomes = handle [coin()] with
+        fn Choose.pick() with resume
+            resume(true) ++ resume(false)
+        end
+    end
+    print(outcomes)
+    firstBig = handle
+        fib(1000)
+        None
+    with
+        fn Emit.emit(x) with resume
+            if x > 100 then Some(x) else resume(()) end
+        end
+    end
+    print(firstBig)
+end

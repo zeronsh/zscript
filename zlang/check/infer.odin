@@ -51,7 +51,7 @@ infer_inner :: proc(c: ^Checker, e: ^syntax.Expr, expected: Type_Id) -> Type_Id 
 		return s.t_string
 	case syntax.Hole_E:
 		t := expected != 0 ? expected : new_var(s, c.level)
-		h := Hole_Info{span = e.span, name = v.name, ty = t, eff = c.eff, file = c.cur_file}
+		h := Hole_Info{span = e.span, name = v.name, ty = t, eff = c.eff, file = c.cur_file, clause = c.plain_clause}
 		for l in c.locals do append(&h.in_scope, l)
 		append(&c.holes, h)
 		return t
@@ -2673,7 +2673,10 @@ check_clause :: proc(c: ^Checker, cl: ^syntax.Clause, effect: string, eargs: Typ
 	}
 	saved := c.eff
 	c.eff = clause_eff
+	saved_clause := c.plain_clause
+	c.plain_clause = cl.resume == "" && !op.never ? fmt.tprintf("%s.%s", effect, cl.op) : ""
 	bt := infer(c, cl.body, result_ty)
+	c.plain_clause = saved_clause
 	what := cl.resume != "" || op.never ? "this clause (its value becomes the result of `handle`)" : fmt.tprintf("this clause (its value is returned to the caller of `%s.%s`)", effect, cl.op)
 	expect_type(c, bt, result_ty, last_expr_span(cl.body), what)
 	c.eff = saved

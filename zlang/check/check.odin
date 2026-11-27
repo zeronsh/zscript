@@ -171,9 +171,11 @@ Hole_Info :: struct {
 	eff:        Type_Id,
 	in_scope:   [dynamic]Local,
 	file:       int,
+	clause:     string, // inside a plain operation clause: `Effect.op` (its value returns there)
 }
 
 Checker :: struct {
+	plain_clause: string, // inferring a plain operation clause's body: `Effect.op`
 	in_default:   string, // inferring the default of this record field (`Settings.fontSize`)
 	abilities:      map[string]Ability_Info,
 	ability_methods: map[string]string, // method name → its ability
@@ -1968,6 +1970,10 @@ report_holes :: proc(c: ^Checker) {
 		labels := row_labels(&c.s, h.eff)
 		if len(labels) > 0 {
 			diag.with_note(d, "effects available here: %s", strings.join(labels[:], ", ", context.temp_allocator))
+		}
+		if h.clause != "" {
+			// a plain clause answers the operation; ending the whole `handle` is another kind
+			diag.with_note(d, "this clause's value is what `%s` returns to its caller; to end the whole `handle` with a value instead, write the clause `with resume` and leave `resume` uncalled where it should stop", h.clause)
 		}
 		fits: [dynamic]string
 		others: [dynamic]string

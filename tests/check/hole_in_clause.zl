@@ -1,0 +1,16 @@
+-- expect-codes: Z0501
+-- A hole in a plain operation clause says that the clause answers the operation, and how to
+-- end the whole `handle` instead (`with resume`, not resumed).
+effect Emit
+    emit(x: Int) -> Unit
+end
+
+fn main()
+    r = handle
+        Emit.emit(1)
+        None
+    with
+        fn Emit.emit(x) if x > 0 then ? else () end end
+    end
+    print(r)
+end
