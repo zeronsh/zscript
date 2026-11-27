@@ -183,6 +183,8 @@ Checker :: struct {
 	rec_fields:   [dynamic]string, // exhaustiveness: the field universe of the current match
 	or_alt:       bool, // checking a later alternative of an or-pattern: its binders reuse the first's
 	refine:       string, // a match arm's pattern may rebind this name (the scrutinee's) once
+	discarding:   map[^syntax.Expr]bool, // block bodies whose value their callee drops (mark_discarding)
+	latent_now:   []string, // the latent effect labels of the block being inferred
 	modules:      []^syntax.Module,
 	s:            Store,
 	sink:         ^diag.Sink,

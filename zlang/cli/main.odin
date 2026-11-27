@@ -1031,29 +1031,51 @@ cmd_fix :: proc(args: []string, json: bool) -> int {
 			lo, hi: int,
 			text:   string,
 		}
+		// A fix is applied whole or not at all: one whose edits overlap an edit already
+		// chosen waits for the next pass (applying part of a multi-edit fix, such as a `for`
+		// rewrite's header without its closing `end`, would break the program).
 		edits := make([dynamic]Edit, context.temp_allocator)
+		overlaps :: proc(chosen: []Edit, e: Edit) -> bool {
+			for c in chosen {
+				if e.lo < c.hi && c.lo < e.hi do return true
+				// two inserts at one point: their order is ambiguous unless they are the same
+				// text (two guard rewrites each closing the function body with `end`)
+				if e.lo == c.lo && e.lo == e.hi && c.lo == c.hi && e.text == c.text do continue
+				if e.lo == c.lo && (e.lo == e.hi || c.lo == c.hi) do return true
+				if e.lo == e.hi && c.lo < e.lo && e.lo < c.hi do return true
+				if c.lo == c.hi && e.lo < c.lo && c.lo < e.hi do return true
+			}
+			return false
+		}
 		for &d in s.sink.diags {
 			if d.file != s.user do continue
 			for f in d.fixes {
 				if f.applicability != .Machine do continue
-				for e in f.edits do append(&edits, Edit{int(e.span.lo), int(e.span.hi), e.replace})
+				fe := make([dynamic]Edit, context.temp_allocator)
+				for e in f.edits do append(&fe, Edit{int(e.span.lo), int(e.span.hi), e.replace})
+				clash := false
+				for e in fe {
+					if overlaps(edits[:], e) do clash = true
+					if overlaps(fe[:0], e) do clash = true
+				}
+				if !clash {
+					for e in fe do append(&edits, e)
+					applied += 1
+				}
 				break
 			}
 		}
 		if len(edits) == 0 do break
-		// apply from the end, skipping overlaps (the next pass picks them up)
+		// apply from the end (the chosen edits don't overlap)
 		slice.sort_by(edits[:], proc(a, b: Edit) -> bool {return a.lo > b.lo})
 		text := s.sink.sources[s.user].text
-		limit := len(text) + 1
 		b := strings.builder_make()
 		parts := make([dynamic]string, context.temp_allocator)
 		cursor := len(text)
 		for e in edits {
-			if e.hi > limit || e.hi > cursor do continue
+			if e.hi > cursor || e.hi > len(text) do continue
 			append(&parts, text[e.hi:cursor], e.text)
 			cursor = e.lo
-			limit = e.lo
-			applied += 1
 		}
 		append(&parts, text[:cursor])
 		for i := len(parts) - 1; i >= 0; i -= 1 do strings.write_string(&b, parts[i])

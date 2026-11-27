@@ -1,0 +1,4 @@
+tests/fix/tree/one.txt          5 bytes  1 lines
+tests/fix/tree/a/two.txt        8 bytes  2 lines
+tests/fix/tree/a/b/four.txt    11 bytes  1 lines
+total: 24

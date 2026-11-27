@@ -1,0 +1,5 @@
+-- expect-codes: Z0102 Z0110 Z0111 Z0115
+-- A recovery that held a pointer to its diagnostic across parsing the body wrote into freed
+-- memory once the body reported more (heap corruption in release builds only); found by
+-- reducing a crash of tests/fix/walk.zl.
+>for e in s if.p elif("

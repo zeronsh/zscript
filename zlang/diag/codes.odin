@@ -281,6 +281,12 @@ the others must be given:
     s = Settings(theme: "dark")         -- the same, with named arguments`},
 	{"Z0307", "non-exhaustive match", `Every possible value must match some arm. Add the missing case reported in
 the message, or end with a catch-all ` + "`_ then ...`" + ` arm.`},
+	{"Z0312", "update dropped", `Values are immutable: xs.push(x), m.set(k, v) and s.upper() return a new value and leave
+the variable as it was. A statement that drops that value changes nothing, so it is an error.
+A variable changes by assignment:
+
+    xs = xs.push(4)
+    counts[word] = n        -- the same as counts = counts.set(word, n)`},
 	{"Z0308", "unreachable arm", `An earlier arm already matches everything this arm would.`},
 	{"Z0311", "or-pattern alternatives bind different names", `In ` + "`A | B then body`" + `, the body runs after whichever alternative matched, so every
 alternative must bind the same names, at the same types:

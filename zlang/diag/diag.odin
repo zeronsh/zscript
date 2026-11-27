@@ -194,8 +194,9 @@ render_human :: proc(s: ^Sink, b: ^strings.Builder) {
 		fmt.sbprintf(b, "  --> %s:%d:%d\n", src.path, lc.line, lc.col)
 		text := line_text(src, lc.line)
 		fmt.sbprintf(b, "%5d | %s\n", lc.line, text)
-		width := int(d.span.hi - d.span.lo)
-		end_lc := line_col(src, d.span.hi)
+		// spans are unsigned: an inverted one (hi < lo) must not wrap to a huge width
+		width := d.span.hi >= d.span.lo ? int(d.span.hi) - int(d.span.lo) : 1
+		end_lc := line_col(src, max(d.span.hi, d.span.lo))
 		if end_lc.line != lc.line do width = len(text) - (lc.col - 1)
 		if width < 1 do width = 1
 		strings.write_string(b, "      | ")

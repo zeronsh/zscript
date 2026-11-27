@@ -88,15 +88,26 @@ infer_inner :: proc(c: ^Checker, e: ^syntax.Expr, expected: Type_Id) -> Type_Id 
 			e.v = call
 			return infer_call(c, e, &e.v.(syntax.Call_E), expected)
 		}
+		if on := node(s, ot); on.kind == .Record {
+			// `pair[1]` on a tuple: its fields are written by number, `pair.1`
+			if lit, isint := v.index.v.(syntax.Int_E); isint {
+				labels := row_labels(s, on.a)
+				if is_tuple_labels(labels[:]) && lit.value >= 0 && int(lit.value) < len(labels) {
+					d := err(c, "Z0301", v.index.span, "a tuple's fields are written by number: `.%d`, not `[%d]`", lit.value, lit.value)
+					diag.with_fix(d, fmt.tprintf("write `.%d`", lit.value), Span{v.object.span.hi, e.span.hi}, fmt.tprintf(".%d", lit.value), .Machine)
+					e.v = syntax.Field_E{object = v.object, name = fmt.aprintf("_%d", lit.value), name_span = v.index.span}
+					return infer(c, e, expected)
+				}
+			}
+		}
 		if on := node(s, ot); on.kind == .Con && on.name == "Json" {
-			n: Namer
+			it := infer(c, v.index) // first: it may report, and `d` must stay valid
 			d := err(c, "Z0301", v.object.span, "a `Json` value can't be indexed: it may not be an object or an array")
 			txt := expr_text(c, v.index)
 			diag.with_help(d, "read a field with `j.get(%s)` (an `Option<Json>`), an element with `j.at(i)`; or decode the whole value into a record type: `body: NewUser = Json.decode(text)`", txt)
-			if it := infer(c, v.index); node(s, it).kind == .Con && node(s, it).name == "String" {
+			if node(s, it).kind == .Con && node(s, it).name == "String" {
 				diag.with_fix(d, fmt.tprintf("write `.get(%s)`", txt), Span{v.object.span.hi, e.span.hi}, fmt.tprintf(".get(%s)", txt), .Review)
 			}
-			_ = n
 			return s.t_error
 		}
 		elem := new_var(s, c.level)
@@ -126,6 +137,7 @@ infer_inner :: proc(c: ^Checker, e: ^syntax.Expr, expected: Type_Id) -> Type_Id 
 		ct := infer(c, v.cond)
 		expect_type(c, ct, s.t_bool, v.cond.span, "an `if` condition")
 		if v.else_b == nil {
+			c.discarding[v.then_b] = true // its value is dropped: `()` is required
 			tt := infer(c, v.then_b)
 			if !unify(s, tt, s.t_unit) {
 				n: Namer
@@ -141,7 +153,7 @@ infer_inner :: proc(c: ^Checker, e: ^syntax.Expr, expected: Type_Id) -> Type_Id 
 	case syntax.Match_E:
 		return infer_match(c, e, &v, expected)
 	case syntax.Block_E:
-		return infer_block(c, &v, expected)
+		return infer_block(c, &v, expected, e in c.discarding)
 	case syntax.Handle_E:
 		return infer_handle(c, e, &v)
 	}
@@ -178,6 +190,11 @@ unknown_name :: proc(c: ^Checker, span: Span, name: string) -> Type_Id {
 		cands := make([dynamic]string, context.temp_allocator)
 		for k in c.ctor_names do append(&cands, k)
 		d := err(c, "Z0202", span, "unknown constructor `%s`", name)
+		if name == "True" || name == "False" {
+			// Python's booleans
+			diag.with_fix(d, fmt.tprintf("write `%s`", name == "True" ? "true" : "false"), span, name == "True" ? "true" : "false", .Machine)
+			return c.s.t_error
+		}
 		if sug := diag.suggest(name, cands[:]); sug != "" {
 			diag.with_fix(d, fmt.tprintf("did you mean `%s`?", sug), span, sug, .Review)
 		} else {
@@ -461,17 +478,49 @@ require_row :: proc(c: ^Checker, row: Type_Id, span: Span, what: string) {
 		}
 		r = resolve(s, nd.b)
 	}
-	if s.nodes[r].kind == .Var do unify(s, r, c.eff)
+	if s.nodes[r].kind == .Var {
+		// the callee's open rest joins what this code may perform: inside a block, that is
+		// what the block captured, not the labels its caller supplies (latent). Joining those
+		// too would hand a recursive function, still monomorphic, its own call site's
+		// `Break`/`Continue` (`fn walk … xs.each do |x| walk(x) end`).
+		unify(s, r, len(c.latent_now) > 0 ? strip_labels(s, c.eff, c.latent_now) : c.eff)
+	}
+}
+
+// `row` without the first occurrence of each label in `drop`, sharing its tail.
+@(private)
+strip_labels :: proc(s: ^Store, row: Type_Id, drop: []string) -> Type_Id {
+	Entry :: struct {
+		name: string,
+		a:    Type_Id,
+	}
+	keep := make([dynamic]Entry, context.temp_allocator)
+	skipped := make(map[string]bool, 4, context.temp_allocator)
+	r := resolve(s, row)
+	for s.nodes[r].kind == .Row_Ext {
+		nd := s.nodes[r]
+		if slice.contains(drop, nd.name) && !skipped[nd.name] {
+			skipped[nd.name] = true
+		} else {
+			append(&keep, Entry{nd.name, nd.a})
+		}
+		r = resolve(s, nd.b)
+	}
+	out := r
+	for i := len(keep) - 1; i >= 0; i -= 1 do out = row_ext(s, keep[i].name, keep[i].a, out)
+	return out
 }
 
 @(private)
-check_args :: proc(c: ^Checker, params: []Type_Id, args: []^syntax.Expr, span: Span, what: string) {
+check_args :: proc(c: ^Checker, params: []Type_Id, args: []^syntax.Expr, span: Span, what: string, result: Type_Id = 0) {
 	if len(params) != len(args) {
 		d := err(c, "Z0303", span, "%s takes %d argument(s), but %d were given", what, len(params), len(args))
 		_ = d
 		for a in args do infer(c, a)
 		return
 	}
+	if result != 0 do mark_discarding(c, params, result, args)
+	adapt_tuple_blocks(c, params, args)
 	for a, i in args {
 		at := infer(c, a, params[i])
 		expect_type(c, at, params[i], a.span, fmt.tprintf("argument %d of %s", i + 1, what))
@@ -718,7 +767,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 			cv.res = g.kind == .Fn ? .Global_Fn : .Builtin
 			v.callee.ty = t
 			elaborate_options(c, fn.args, &v.args, e.span)
-			check_args(c, fn.args, v.args[:], e.span, fmt.tprintf("`%s`", name))
+			check_args(c, fn.args, v.args[:], e.span, fmt.tprintf("`%s`", name), fn.a)
 			if key == "format_value" && len(v.args) == 2 {
 				if lit, ok := v.args[1].v.(syntax.Str_E); ok {
 					append(&c.format_checks, Format_Check{ty = v.args[0].ty, spec = lit.value, span = v.args[1].span, value = v.args[0].span, file = c.cur_file})
@@ -752,6 +801,16 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 			return fn.a
 		}
 	case syntax.Field_E:
+		if zl, path, ok := foreign_module_call(c, v.callee); ok {
+			// `os.path.join(a, b)`, `fs.readFileSync(p)`: another language's standard library
+			root := path[:strings.index_byte(path, '.')]
+			d := err(c, "Z0201", v.callee.span, "unknown name `%s`: `%s` is `%s` in Zlang's standard library, which is always in scope", root, path, zl)
+			if strings.has_prefix(zl, "Fs.list") do diag.with_help(d, "a whole tree is `Fs.glob(\"root/**/*.txt\")`")
+			diag.with_fix(d, fmt.tprintf("use `%s`", zl), v.callee.span, zl, .Machine)
+			dot := strings.index_byte(zl, '.')
+			v.callee = syntax.new_expr(v.callee.span, syntax.Field_E{object = syntax.new_expr(v.callee.span, syntax.Ident_E{name = zl[:dot]}), name = zl[dot + 1:], name_span = v.callee.span})
+			return infer_call(c, e, v, expected)
+		}
 		if id, ok := cv.object.v.(syntax.Ident_E); ok && !is_upper(id.name) && lookup_local(c, id.name) == nil {
 			if key, is_mod := module_member(c, id.name, cv.name, cv.name_span); is_mod {
 				if key == "" {
@@ -822,7 +881,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 				derived := key == "Json.decode" || key == "Args.parse"
 				if derived do derive_prepare(c, key, v, e.span)
 				elaborate_options(c, fn.args, &v.args, e.span)
-				check_args(c, fn.args, v.args[:], e.span, fmt.tprintf("`%s`", key))
+				check_args(c, fn.args, v.args[:], e.span, fmt.tprintf("`%s`", key), fn.a)
 				if derived do derive_record(c, key, v, fn.a, e.span)
 				require_row(c, fn.b, e.span, fmt.tprintf("the effects of `%s`", key))
 				if key == "Parallel.map" && len(v.args) == 2 do check_send(c, v.args[1])
@@ -1017,6 +1076,39 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 		target = "String.words"
 		f.name = "words"
 	}
+	// `xs.sort(key: f, reverse: true)` (Python's keyword arguments): `sortBy(f)`
+	if target == "List.sort" && len(v.args) == 1 {
+		if rec, isr := v.args[0].v.(syntax.Record_E); isr && rec.spread == nil {
+			key: ^syntax.Expr
+			reverse := false
+			for fi in rec.fields {
+				if fi.name == "key" do key = fi.value
+				if fi.name == "reverse" {
+					// anything but a literal `false` may reverse (`True`, a variable): keep it
+					reverse = true
+					if b, isb := fi.value.v.(syntax.Bool_E); isb do reverse = b.value
+				}
+			}
+			if key != nil {
+				repl := fmt.tprintf("sortBy(%s)%s", expr_text(c, key), reverse ? ".reverse()" : "")
+				d := err(c, "Z0303", f.name_span, "`sort` takes no key: sorting by one is `%s`", repl)
+				if reverse do diag.with_help(d, "`.reverse()` after a stable sort puts equal keys in reverse order too (Python's `reverse=True` keeps their order); for descending numbers `sortBy(x => 0 - key(x))` keeps it")
+				diag.with_fix(d, fmt.tprintf("write `%s`", repl), Span{f.name_span.lo, e.span.hi}, repl, reverse ? .Review : .Machine)
+				target = "List.sortBy"
+				f.name = "sortBy"
+				clear(&v.args)
+				append(&v.args, key)
+				if reverse {
+					// check it as `sortBy(key).reverse()`
+					inner := syntax.Call_E{callee = syntax.new_expr(f.name_span, syntax.Field_E{object = f.object, name = "sortBy", name_span = f.name_span})}
+					append(&inner.args, key)
+					outer := syntax.Call_E{callee = syntax.new_expr(e.span, syntax.Field_E{object = syntax.new_expr(e.span, inner), name = "reverse", name_span = f.name_span})}
+					e.v = outer
+					return infer(c, e), true
+				}
+			}
+		}
+	}
 	// `xs.sortBy((a, b) => …)`: a comparator where a key function goes
 	if target == "List.sortBy" && len(v.args) == 1 {
 		if lam, isl := v.args[0].v.(syntax.Lambda_E); isl && len(lam.params) == 2 {
@@ -1073,6 +1165,8 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 		err(c, "Z0303", e.span, "`.%s` takes %d argument(s), but %d were given", f.name, len(fn.args) - 1, len(rest))
 		for a in rest do infer(c, a)
 	} else {
+		mark_discarding(c, fn.args[:], fn.a, v.args[:])
+		adapt_tuple_blocks(c, fn.args[:], v.args[:])
 		for a, i in rest {
 			at := infer(c, a, fn.args[i + 1])
 			expect_type(c, at, fn.args[i + 1], a.span, fmt.tprintf("argument %d of `.%s`", i + 1, f.name))
@@ -1545,7 +1639,9 @@ infer_lambda :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Lambda_E, expected
 	mark := push_scope(c)
 	for p, i in v.params do declare_local(c, p.name, params[i], p.span, true)
 	saved := c.eff
+	saved_latent := c.latent_now
 	c.eff = body_eff
+	c.latent_now = v.latent[:]
 	// the rest of a scope that owns a resource runs inline, exactly once: its operations are
 	// the enclosing function's, and each one reports where it is written
 	if v.once && len(v.latent) == 0 do c.eff = saved
@@ -1554,6 +1650,7 @@ infer_lambda :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Lambda_E, expected
 	bt := infer(c, v.body, exp_fn != nil ? exp_fn.a : 0)
 	expect_type(c, bt, ret, last_expr_span(v.body), "the result of this function")
 	c.eff = saved
+	c.latent_now = saved_latent
 	pop_scope(c, mark)
 	clear(&v.captured)
 	for l in row_labels(s, cap_row) do append(&v.captured, strings.clone(l))
@@ -1613,7 +1710,7 @@ infer_binary :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Binary_E) -> Type_
 // ---------------------------------------------------------------- blocks
 
 @(private)
-infer_block :: proc(c: ^Checker, v: ^syntax.Block_E, expected: Type_Id) -> Type_Id {
+infer_block :: proc(c: ^Checker, v: ^syntax.Block_E, expected: Type_Id, discarded := false) -> Type_Id {
 	s := &c.s
 	mark := push_scope(c)
 	result := s.t_unit
@@ -1621,7 +1718,10 @@ infer_block :: proc(c: ^Checker, v: ^syntax.Block_E, expected: Type_Id) -> Type_
 		last := i == len(v.stmts) - 1
 		switch x in st {
 		case ^syntax.Expr:
+			dropped := !last || discarded || (expected != 0 && node(s, expected).kind == .Con && node(s, expected).name == "Unit")
+			if dropped do mark_branches_discarding(c, x)
 			t := infer(c, x, last ? expected : 0)
+			if dropped && discarded_update(c, x, t) do t = s.t_unit // reported; read as the update
 			if last do result = t
 		case ^syntax.Let_S:
 			if l := lookup_local(c, x.name); l != nil && !l.is_scheme && x.name != "_" {
@@ -2413,6 +2513,7 @@ foreign_method :: proc(c: ^Checker, owner, name: string) -> (string, bool) {
 	case "put", "insert", "setItem":                    cands = {"set", "insert"}
 	case "delete", "erase", "del", "discard":           cands = {"remove"}
 	case "keySet", "allKeys":                           cands = {"keys"}
+	case "extend", "addAll", "pushAll", "appendAll", "concatenate": cands = {"concat"}
 	case "allValues":                                   cands = {"values"}
 	case "getOrDefault", "getOr", "get_or":             cands = {"getOr", "get"}
 	case "match", "exec", "search", "firstMatch", "matchEntire", "find_first":
@@ -2464,4 +2565,181 @@ foreign_type :: proc(name: string) -> (string, bool) {
 		return "Regex", true
 	}
 	return "", false
+}
+
+// `xs.push(x)` as a statement: values are immutable, so a method of a variable that returns a
+// new value of the variable's own type (`push`, `set`, `upper`, `replace`) does nothing when
+// its result is dropped. The intent is the update `xs = xs.push(x)` (Python's, JavaScript's
+// and Java's methods mutate in place, Zlang's variables are updated by assignment).
+@(private)
+discarded_update :: proc(c: ^Checker, e: ^syntax.Expr, t: Type_Id) -> bool {
+	call, isc := e.v.(syntax.Call_E)
+	if !isc do return false
+	f, isf := call.callee.v.(syntax.Field_E)
+	if !isf do return false
+	// the chain's root: `stats.sortBy(k).reverse()` updates `stats` as much as one call does
+	root := f.object
+	for {
+		rc, isrc := root.v.(syntax.Call_E)
+		if !isrc do break
+		rf, isrf := rc.callee.v.(syntax.Field_E)
+		if !isrf do break
+		root = rf.object
+	}
+	id, isid := root.v.(syntax.Ident_E)
+	if !isid || id.res != .Local do return false
+	l := lookup_local(c, id.name)
+	if l == nil do return false
+	s := &c.s
+	rn := node(s, t)
+	if rn.kind == .Var || rn.kind == .Error do return false
+	if rn.kind == .Con && (rn.name == "Unit" || rn.name == "Never") do return false
+	n: Namer
+	if type_string(s, t, &n) != type_string(s, l.ty, &n) do return false
+	call_text := expr_text(c, e)
+	d := err(c, "Z0312", e.span, "`%s` returns a new `%s` and this drops it, so `%s` is unchanged", f.name, type_string(s, t, &n), id.name)
+	diag.with_help(d, "values are immutable; a variable changes by assignment: `%s = %s`", id.name, call_text)
+	diag.with_fix(d, fmt.tprintf("assign it: `%s = %s`", id.name, call_text), Span{e.span.lo, e.span.lo}, fmt.tprintf("%s = ", id.name), .Machine)
+	return true
+}
+
+// A statement whose value is dropped drops its branches' values too: an `if`'s branches
+// (through `else if` chains) and a `match`'s arms are checked for dropped updates.
+@(private)
+mark_branches_discarding :: proc(c: ^Checker, e: ^syntax.Expr) {
+	if e == nil do return
+	#partial switch v in e.v {
+	case syntax.If_E:
+		c.discarding[v.then_b] = true
+		if v.else_b != nil {
+			if _, isif := v.else_b.v.(syntax.If_E); isif do mark_branches_discarding(c, v.else_b)
+			else do c.discarding[v.else_b] = true
+		}
+	case syntax.Match_E:
+		for a in v.arms do c.discarding[a.body] = true
+	}
+}
+
+// Marks the bodies of block arguments whose value the callee drops: a block whose return type
+// is a type variable that occurs nowhere else in the signature (`each`'s `body: (a) -> r`;
+// not `map`'s `(a) -> b`, which is in its result). Their last statement is checked like any
+// other statement for a dropped update (Z0312).
+@(private)
+mark_discarding :: proc(c: ^Checker, params: []Type_Id, result: Type_Id, args: []^syntax.Expr) {
+	s := &c.s
+	for a, i in args {
+		lam, isl := a.v.(syntax.Lambda_E)
+		if !isl || i >= len(params) do continue
+		pn := node(s, params[i])
+		if pn.kind != .Fun do continue
+		ret := resolve(s, pn.a)
+		if s.nodes[ret].kind != .Var do continue
+		if occurs_type(s, ret, result) do continue
+		elsewhere := false
+		for p, j in params {
+			if j != i && occurs_type(s, ret, p) do elsewhere = true
+		}
+		for p in pn.args do if occurs_type(s, ret, p) do elsewhere = true
+		if elsewhere do continue
+		if _, isb := lam.body.v.(syntax.Block_E); isb do c.discarding[lam.body] = true
+	}
+}
+
+// `pairs.each do |k, v| … end` where each element is one tuple: the block takes the tuple
+// and unpacks it, `do |(k, v)|` (machine fix), and is checked as that.
+@(private)
+adapt_tuple_blocks :: proc(c: ^Checker, params: []Type_Id, args: []^syntax.Expr) {
+	s := &c.s
+	for a, i in args {
+		lam, isl := &a.v.(syntax.Lambda_E)
+		if !isl || len(lam.params) < 2 || i >= len(params) do continue
+		pn := node(s, params[i])
+		if pn.kind != .Fun || len(pn.args) != 1 do continue
+		tn := node(s, pn.args[0])
+		if tn.kind != .Record do continue
+		labels := row_labels(s, tn.a)
+		if len(labels) != len(lam.params) || !is_tuple_labels(labels[:]) do continue
+		names := make([dynamic]string, context.temp_allocator)
+		for prm in lam.params do append(&names, prm.name)
+		first, last := lam.params[0].span, lam.params[len(lam.params) - 1].span
+		joined := strings.join(names[:], ", ", context.temp_allocator)
+		d := err(c, "Z0301", Span{first.lo, last.hi}, "each element here is one tuple, so the block takes one parameter: `|(%s)|` unpacks it", joined)
+		diag.with_fix(d, fmt.tprintf("write `(%s)`", joined), Span{first.lo, last.hi}, fmt.tprintf("(%s)", joined), .Machine)
+		// check it as the fixed form
+		hidden := fmt.aprintf("$tuple%d", first.lo)
+		stmts: [dynamic]syntax.Stmt
+		for prm, k in lam.params {
+			let := new(syntax.Let_S)
+			field := syntax.new_expr(prm.span, syntax.Field_E{object = syntax.new_expr(prm.span, syntax.Ident_E{name = hidden}), name = fmt.aprintf("_%d", k), name_span = prm.span})
+			let^ = syntax.Let_S{name = prm.name, name_span = prm.span, value = field, span = prm.span}
+			append(&stmts, let)
+		}
+		if b, isb := &lam.body.v.(syntax.Block_E); isb {
+			for st in b.stmts do append(&stmts, st)
+			b.stmts = stmts
+		} else {
+			append(&stmts, lam.body)
+			lam.body = syntax.new_expr(lam.body.span, syntax.Block_E{stmts = stmts})
+		}
+		clear(&lam.params)
+		append(&lam.params, syntax.Param{name = hidden, span = first})
+	}
+}
+
+// `os.path.join` and the like: a call through another language's standard-library module
+// (an unknown lowercase name, not a local or an imported module) and its Zlang function.
+@(private)
+foreign_module_call :: proc(c: ^Checker, callee: ^syntax.Expr) -> (zl: string, path: string, ok: bool) {
+	parts := make([dynamic]string, context.temp_allocator)
+	cur := callee
+	for {
+		#partial switch v in cur.v {
+		case syntax.Field_E:
+			inject_at(&parts, 0, v.name)
+			cur = v.object
+			continue
+		case syntax.Ident_E:
+			if len(v.name) == 0 || v.name[0] < 'a' || v.name[0] > 'z' do return "", "", false
+			if lookup_local(c, v.name) != nil do return "", "", false
+			if _, _, g := resolve_global(c, v.name); g do return "", "", false
+			if fa, hasf := c.aliases[c.cur_file]; hasf && v.name in fa do return "", "", false
+			inject_at(&parts, 0, v.name)
+		case:
+			return "", "", false
+		}
+		break
+	}
+	if len(parts) < 2 do return "", "", false
+	path = strings.join(parts[:], ".", context.temp_allocator)
+	switch path {
+	case "os.listdir", "fs.readdirSync", "fs.readdir", "os.scandir":         zl = "Fs.list"
+	case "os.path.join", "path.join", "filepath.Join":                       zl = "Path.join"
+	case "os.path.exists", "fs.existsSync", "os.path.lexists":               zl = "Fs.exists"
+	case "os.path.isdir":                                                    zl = "Fs.isDir"
+	case "os.path.isfile":                                                   zl = "Fs.isFile"
+	case "os.path.basename", "path.basename", "filepath.Base":               zl = "Path.base"
+	case "os.path.dirname", "path.dirname", "filepath.Dir":                  zl = "Path.dir"
+	case "os.path.splitext", "path.extname", "filepath.Ext":                 zl = "Path.ext"
+	case "os.path.isabs", "path.isAbsolute", "filepath.IsAbs":               zl = "Path.isAbsolute"
+	case "os.path.normpath", "path.normalize", "filepath.Clean":             zl = "Path.normalize"
+	case "os.path.relpath", "path.relative", "filepath.Rel":                 zl = "Path.relative"
+	case "os.getcwd", "process.cwd", "os.Getwd":                             zl = "Fs.cwd"
+	case "os.makedirs", "fs.mkdirpSync", "os.MkdirAll":                      zl = "Fs.mkdirAll"
+	case "os.mkdir", "fs.mkdirSync", "os.Mkdir":                             zl = "Fs.mkdir"
+	case "os.remove", "os.unlink", "fs.unlinkSync", "os.Remove":             zl = "Fs.remove"
+	case "shutil.rmtree", "fs.rmSync", "os.RemoveAll":                       zl = "Fs.removeAll"
+	case "os.rename", "shutil.move", "fs.renameSync", "os.Rename":           zl = "Fs.rename"
+	case "shutil.copy", "shutil.copyfile", "fs.copyFileSync":                zl = "Fs.copy"
+	case "fs.readFileSync", "os.ReadFile", "ioutil.ReadFile":                zl = "Fs.read"
+	case "fs.writeFileSync", "os.WriteFile", "ioutil.WriteFile":             zl = "Fs.write"
+	case "fs.appendFileSync":                                                zl = "Fs.append"
+	case "glob.glob", "filepath.Glob":                                       zl = "Fs.glob"
+	case "os.getenv", "os.Getenv", "os.environ.get":                         zl = "Env.get"
+	case "json.dumps", "json.Marshal":                                       zl = "Json.encode"
+	case "json.loads", "json.Unmarshal":                                     zl = "Json.parse"
+	case "time.time", "time.Now", "datetime.now", "datetime.datetime.now":   zl = "Clock.now"
+	case "sys.exit", "process.exit", "os.Exit":                              zl = "Process.exit"
+	case:                                                                    return "", "", false
+	}
+	return zl, path, true
 }

@@ -1,0 +1,24 @@
+-- A recursive function that calls itself inside a loop's block: the block's latent
+-- `Break`/`Continue` belong to the loop, not to the function (they once leaked into its
+-- row while it was still being inferred, so every caller "performed" `Break`).
+type Tree
+    Leaf(Int)
+    Node(List<Tree>)
+end
+
+fn leaves(t: Tree) -> List<Int>
+    match t with
+        Leaf(n) then [n]
+        Node(children) then
+            out = []
+            children.each do |c|
+                if c == Leaf(0) then continue() end
+                out = out.concat(leaves(c))
+            end
+            out
+    end
+end
+
+fn main()
+    print(leaves(Node([Leaf(1), Node([Leaf(2), Leaf(0), Leaf(3)]), Leaf(4)])))
+end

@@ -1,0 +1,18 @@
+-- expect-codes: Z0312
+-- Values are immutable: a method that returns a new value of its receiver's type changes
+-- nothing when its result is dropped, as a statement, at the end of a loop body, in a
+-- branch, or through a chain.
+fn main()
+    xs = [3, 1, 2]
+    xs.push(4)
+    m = Map.new()
+    m.set("a", 1)
+    [1, 2].each do |x|
+        xs.push(x)
+    end
+    if xs.len() > 2 then
+        xs.push(5)
+    end
+    xs.sort().reverse()
+    print("{xs} {m}")
+end

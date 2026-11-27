@@ -1,0 +1,14 @@
+-- Library pieces added while dogfooding: lines() without a phantom last line (Rust's rule,
+-- CRLF too), Fs.isDir/isFile, List.concat, comprehensions and `??` (rewritten), tuple
+-- indexing by number, Python's booleans.
+fn main()
+    print("abc\ndef\n".lines())
+    print("a\r\nb".lines())
+    print("".lines())
+    print("a\n\nb".lines())
+    print("{Fs.isDir("tests")} {Fs.isFile("tests")} {Fs.isFile("tests/run/stdlib_dogfood.zl")} {Fs.isDir("nowhere")}")
+    print([1, 2].concat([3]))
+    pair = ("x", 2)
+    print(pair.1)
+    print(Env.args().get(5).unwrapOr("default"))
+end

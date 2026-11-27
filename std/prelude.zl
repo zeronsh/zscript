@@ -1190,6 +1190,11 @@ fn List.push(xs, x)
     list_push(xs, x)
 end
 
+--- A new list with the elements of `ys` after those of `xs`: `xs ++ ys`.
+fn List.concat(xs: List<a>, ys: List<a>) -> List<a>
+    xs ++ ys
+end
+
 --- Elements `lo..hi` (clamped to the list).
 fn List.slice(xs, lo, hi)
     list_slice(xs, lo, hi)
@@ -1698,6 +1703,23 @@ fn Fs.stat(path: String) -> Stat ! {Fs, Fail<IoError>}
             k = if kind == 0 then RegularFile else if kind == 1 then Directory else if kind == 2 then Symlink else Special end
             { size: size, kind: k, modified: Time(modified), mode: mode }
         Err(e) then fail(e)
+    end
+end
+
+--- Whether `path` is a directory (`false` when nothing is there). Walking a tree is
+--- `Fs.glob("root/**/*.txt")`.
+fn Fs.isDir(path: String) -> Bool ! {Fs}
+    match Fs.tryStat(path) with
+        Ok(StatData(_, kind, _, _)) then kind == 1
+        Err(_) then false
+    end
+end
+
+--- Whether `path` is a regular file (`false` when nothing is there).
+fn Fs.isFile(path: String) -> Bool ! {Fs}
+    match Fs.tryStat(path) with
+        Ok(StatData(_, kind, _, _)) then kind == 0
+        Err(_) then false
     end
 end
 
@@ -3251,9 +3273,13 @@ fn String.isEmpty(s)
     s == ""
 end
 
---- The lines of the text.
+--- The lines of the text, without their line endings (`\n` or `\r\n`); a final newline
+--- doesn't start another line: `"a\nb\n".lines()` is `["a", "b"]` (Rust's `lines`).
 fn String.lines(s)
-    str_split(s, "\n")
+    parts = str_split(s, "\n")
+    n = list_len(parts)
+    kept = if n > 0 and list_get(parts, n - 1) == "" then list_slice(parts, 0, n - 1) else parts end
+    kept.map(l => if l.endsWith("\r") then l.slice(0, l.len() - 1) else l end)
 end
 
 --- The words: the runs of characters between whitespace (spaces, tabs, newlines), with no

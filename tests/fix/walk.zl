@@ -1,0 +1,28 @@
+-- A Python-shaped first draft: `import os`, os.listdir/os.path, for-in with braces, elif,
+-- extend/append (dropped updates), return, `??`, sort(key=lambda), a 3-tuple for, f-strings,
+-- str(), sum() of a comprehension. zl fix alone turns it into a program that runs.
+import os
+
+fn walk(dir: String) -> List<String>
+    result = []
+    for name in os.listdir(dir) {
+        path = os.path.join(dir, name)
+        if os.path.isdir(path) then
+            result.extend(walk(path))
+        elif name.endswith(".txt") then
+            result.append(path)
+        end
+    }
+    return result
+end
+
+fn main()
+    root = Env.args()[0] ?? "tests/fix/tree"
+    files = walk(root)
+    stats = files.map(f => (f, Fs.stat(f).size, Fs.read(f).lines().len()))
+    stats.sort(key=lambda s: s[1])
+    for (path, size, lines) in stats {
+        print(f"{path:28} {size:>4} bytes {lines:>2} lines")
+    }
+    print("total: " + str(sum([s[1] for s in stats])))
+end
