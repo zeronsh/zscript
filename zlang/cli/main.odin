@@ -1056,10 +1056,7 @@ cmd_fix :: proc(args: []string, json: bool) -> int {
 				fe := make([dynamic]Edit, context.temp_allocator)
 				for e in f.edits do append(&fe, Edit{int(e.span.lo), int(e.span.hi), e.replace})
 				clash := false
-				for e in fe {
-					if overlaps(edits[:], e) do clash = true
-					if overlaps(fe[:0], e) do clash = true
-				}
+				for e in fe do if overlaps(edits[:], e) do clash = true
 				if !clash {
 					for e in fe do append(&edits, e)
 					applied += 1
@@ -1068,8 +1065,10 @@ cmd_fix :: proc(args: []string, json: bool) -> int {
 			}
 		}
 		if len(edits) == 0 do break
-		// apply from the end (the chosen edits don't overlap)
-		slice.sort_by(edits[:], proc(a, b: Edit) -> bool {return a.lo > b.lo})
+		// apply from the end (the chosen edits don't overlap); at one offset a replacement goes
+		// before an insertion, so the inserted text lands in front of the replaced text instead
+		// of the replacement being skipped
+		slice.sort_by(edits[:], proc(a, b: Edit) -> bool {return a.lo > b.lo || (a.lo == b.lo && a.hi > b.hi)})
 		text := s.sink.sources[s.user].text
 		b := strings.builder_make()
 		parts := make([dynamic]string, context.temp_allocator)
