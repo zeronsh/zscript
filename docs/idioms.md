@@ -126,6 +126,12 @@ type User                      -- records (structural: any record with these fie
     age: Int
 end
 
+type Point                     -- a nominal record: one constructor that names its fields
+    Point(x: Float, y: Float)
+end
+p = Point(1.0, 2.0)            -- p.x reads a field; { ...p, x: 9.0 } and p.x = 9.0 rebuild it
+                               -- (nominal: its own fn Point.show applies to print, ==, <)
+
 type Settings                  -- fields may have defaults
     theme: String
     fontSize: Int = 14
