@@ -2914,6 +2914,31 @@ fn Option.unwrapOr(o, default)
     end
 end
 
+--- The value of a `Some`. `None` is a defect (Z0904): the code assumed a value was there.
+--- When absence is expected, use `match`, `unwrapOr(d)` or `orFail(error)`.
+fn Option.unwrap(o)
+    match o with
+        Some(x) then x
+        None then panic("unwrap() on None")
+    end
+end
+
+--- Like `unwrap`, with the defect's message: `o.expect("config was loaded")`.
+fn Option.expect(o, message: String)
+    match o with
+        Some(x) then x
+        None then panic(message)
+    end
+end
+
+--- `Ok(x)` for `Some(x)`, `Err(error)` for `None`.
+fn Option.okOr(o, error)
+    match o with
+        Some(x) then Ok(x)
+        None then Err(error)
+    end
+end
+
 --- Applies `f` to the contained value.
 fn Option.map(o, f)
     match o with
@@ -2958,6 +2983,55 @@ fn Result.unwrapOr(r, default)
     match r with
         Ok(x) then x
         Err(_) then default
+    end
+end
+
+--- The success value. `Err(e)` is a defect (Z0904) naming `e`: the code assumed success.
+--- When failure is expected, use `match`, `unwrapOr(d)` or `orFail()`.
+fn Result.unwrap(r)
+    match r with
+        Ok(x) then x
+        Err(e) then panic("unwrap() on Err({e})")
+    end
+end
+
+--- Like `unwrap`, with the defect's message.
+fn Result.expect(r, message: String)
+    match r with
+        Ok(x) then x
+        Err(e) then panic("{message}: {e}")
+    end
+end
+
+--- True for `Err`.
+fn Result.isErr(r)
+    match r with
+        Ok(_) then false
+        Err(_) then true
+    end
+end
+
+--- The error transformed by `f`; a success unchanged.
+fn Result.mapErr(r, f)
+    match r with
+        Ok(x) then Ok(x)
+        Err(e) then Err(f(e))
+    end
+end
+
+--- `f` of the success value (itself a `Result`); an error unchanged.
+fn Result.andThen(r, f)
+    match r with
+        Ok(x) then f(x)
+        Err(e) then Err(e)
+    end
+end
+
+--- `Some` of the success value, `None` for an error.
+fn Result.ok(r)
+    match r with
+        Ok(x) then Some(x)
+        Err(_) then None
     end
 end
 

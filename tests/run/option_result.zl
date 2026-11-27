@@ -1,0 +1,26 @@
+-- expect-exit: 70
+-- expect-defect: Z0904
+-- Option and Result helpers: unwrap/expect (a defect on absence), orFail (a typed error),
+-- okOr, isErr, mapErr, andThen, ok.
+type E
+    Missing
+end
+
+fn find(n: Int) -> Int ! {Fail<E>}
+    [1, 2, 3].find(x => x == n).orFail(Missing)
+end
+
+fn main()
+    print(Some(3).unwrap())
+    print(Some(4).expect("there"))
+    r: Result<Int, String> = Err("bad")
+    print(r.isErr())
+    print(r.mapErr(e => e.len()))
+    print(Ok(2).andThen(x => if x > 1 then Ok(x * 10) else Err("small") end))
+    print(r.ok())
+    print(None.okOr("none"))
+    print(handle find(2) with fn Fail.raise(_) 0 end end)
+    print(handle find(9) with fn Fail.raise(_) 0 end end)
+    o: Option<Int> = None
+    print(o.unwrap())
+end

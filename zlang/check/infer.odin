@@ -775,6 +775,20 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 				}
 			}
 		}
+		// `o.orFail(error)`: the value of a `Some`, or `fail(error)` (absence as a typed error);
+		// rewritten in place like `r.orFail()`, so `fail` sees the concrete error type
+		if cv.name == "orFail" && len(v.args) == 1 {
+			span := e.span
+			m := syntax.Match_E{scrutinee = cv.object}
+			some_p := syntax.Ctor_P{name = "Option.Some"}
+			append(&some_p.args, syntax.new_pat(span, syntax.Bind_P{name = "$some"}))
+			raise := syntax.Call_E{callee = syntax.new_expr(span, syntax.Ident_E{name = "fail"})}
+			append(&raise.args, v.args[0])
+			append(&m.arms, syntax.Arm{pat = syntax.new_pat(span, some_p), body = syntax.new_expr(span, syntax.Ident_E{name = "$some"})})
+			append(&m.arms, syntax.Arm{pat = syntax.new_pat(span, syntax.Ctor_P{name = "Option.None"}), body = syntax.new_expr(span, raise)})
+			e.v = m
+			return infer_match(c, e, &e.v.(syntax.Match_E), 0)
+		}
 		// `r.orFail()`: rewritten in place to a match, so `fail` sees the concrete error type
 		if cv.name == "orFail" && len(v.args) == 0 {
 			span := e.span
