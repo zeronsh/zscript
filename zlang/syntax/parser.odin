@@ -252,6 +252,28 @@ parse_item :: proc(p: ^Parser) -> (Item, bool) {
 		end_of_stmt(p)
 		return l, true
 	}
+	if t.kind == .If && peek(p, 1).kind == .Ident && text(p, peek(p, 1)) == "__name__" {
+		// `if __name__ == "__main__":` (Python): `main` is where every program starts
+		kw := advance(p)
+		d := diag.error(p.sink, "Z0111", kw.span, "Zlang needs no `if __name__ == \"__main__\"`: a program starts at `fn main()`")
+		_ = d
+		di := len(p.sink.diags) - 1
+		for !at(p, .Newline) && !at(p, .EOF) do advance(p) // the header
+		outer := line_indent(p, kw)
+		hi := prev_span(p).hi
+		for {
+			// the indented body
+			j := p.pos
+			for j < len(p.toks) && p.toks[j].kind == .Newline do j += 1
+			if j >= len(p.toks) || p.toks[j].kind == .EOF || line_indent(p, p.toks[j]) <= outer do break
+			p.pos = j
+			for !at(p, .Newline) && !at(p, .EOF) do advance(p)
+			hi = prev_span(p).hi
+		}
+		if at(p, .Newline) do hi = peek(p).span.hi
+		diag.with_fix(&p.sink.diags[di], "remove the block", Span{kw.span.lo, hi}, "", .Machine)
+		return nil, false
+	}
 	before_pos, before_kind := p.pos, peek(p).kind
 	if foreign_statement(p) {
 		return nil, false
