@@ -1,0 +1,26 @@
+# A Python program, indentation-delimited throughout: def, if/elif/else, for, while, return,
+# a comprehension. zl fix alone turns it into idiomatic Zlang that runs.
+def classify(n):
+    if n < 0:
+        return "negative"
+    elif n == 0:
+        return "zero"
+    else:
+        return "positive"
+
+def total(xs):
+    t = 0
+    for x in xs:
+        if x > 0:
+            t = t + x
+    return t
+
+def countdown(n):
+    while n > 0:
+        print(n)
+        n = n - 1
+
+def main():
+    print([classify(x) for x in [-1, 0, 5]])
+    print(total([1, -2, 3]))
+    countdown(2)

@@ -1,0 +1,34 @@
+-- Tests in pytest (def test_, assert), unittest (assertEqual) and Jest (describe, it, expect) shapes:
+-- zl fix turns them into Zlang tests that pass.
+type CalcError
+    DivByZero
+end
+
+fn add(a: Int, b: Int) -> Int
+    a + b
+end
+
+fn divide(a: Int, b: Int) -> Int ! {Fail<CalcError>}
+    if b == 0 then fail(DivByZero) end
+    a / b
+end
+
+test("add adds numbers") do
+    assertEq(add(1, 2), 3)
+    assertNe(add(1, 1), 3)
+end
+
+test("add is commutative") do
+    assert(add(2, 5) == add(5, 2))
+end
+
+test("add python") do
+    assertEq(add(2, 2), 4)
+    assertNe(add(0, 0), 1)
+end
+
+test("divide") do
+    assertEq(divide(6, 3), 2)
+    assertFails(=> divide(1, 0))
+    assertFails(() => divide(1, 0))
+end

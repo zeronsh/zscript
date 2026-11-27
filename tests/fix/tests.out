@@ -1,0 +1,6 @@
+PASS  add adds numbers
+PASS  add is commutative
+PASS  add python
+PASS  divide
+
+4 passed, 0 failed

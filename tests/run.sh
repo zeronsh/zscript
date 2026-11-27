@@ -228,8 +228,8 @@ for draft in tests/fix/*.zl; do
   $ZL fix "$fixtmp" >/dev/null 2>&1
   if ! diff -q "$fixtmp" "$base.expected" >/dev/null; then
     fail=$((fail+1)); echo "FAIL zl fix $name"; diff "$fixtmp" "$base.expected" | head
-  elif [ -f "$base.out" ] && ! diff -q <($ZL run "$fixtmp" 2>&1) "$base.out" >/dev/null; then
-    fail=$((fail+1)); echo "FAIL zl fix $name (run)"; diff <($ZL run "$fixtmp" 2>&1) "$base.out" | head
+  elif [ -f "$base.out" ] && ! diff -q <(if grep -q '^fn main' "$fixtmp"; then $ZL run "$fixtmp"; else $ZL test "$fixtmp"; fi 2>&1) "$base.out" >/dev/null; then
+    fail=$((fail+1)); echo "FAIL zl fix $name (run)"; diff <(if grep -q '^fn main' "$fixtmp"; then $ZL run "$fixtmp"; else $ZL test "$fixtmp"; fi 2>&1) "$base.out" | head
   else
     pass=$((pass+1)); echo "PASS zl fix $name"
   fi

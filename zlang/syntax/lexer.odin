@@ -193,6 +193,13 @@ lex_one :: proc(l: ^Lexer) -> bool {
 		d := diag.error(l.sink, "Z0104", sp(l, start, start + 2), "Zlang comments start with `--`, not `//`")
 		diag.with_fix(d, "use `--`", sp(l, start, start + 2), "--")
 		l.pos = e
+	case c == '#' && (peek_at(l, 1) == ' ' || peek_at(l, 1) == '\t' || peek_at(l, 1) == '#' || peek_at(l, 1) == '\n' || peek_at(l, 1) == 0):
+		// `# comment` (Python, shell, Ruby): an attribute is `#name`, with no space
+		e := l.pos
+		for e < len(src) && src[e] != '\n' do e += 1
+		d := diag.error(l.sink, "Z0104", sp(l, start, start + 1), "Zlang comments start with `--`, not `#`")
+		diag.with_fix(d, "use `--`", sp(l, start, start + 1), "--")
+		l.pos = e
 	case c == '/' && peek_at(l, 1) == '*':
 		e := l.pos + 2
 		for e + 1 < len(src) && !(src[e] == '*' && src[e + 1] == '/') do e += 1

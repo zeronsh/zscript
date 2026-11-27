@@ -1384,6 +1384,10 @@ collect_expr :: proc(e: ^syntax.Expr, refs: ^map[string]bool, bound: ^map[string
 			if id, isid := v.callee.v.(syntax.Ident_E); isid {
 				if id.name == "$index_set" do refs[".set"] = true // `m[k] = v` on a map
 				if id.name == "append" {refs[".push"] = true; refs[".concat"] = true}
+				if id.name == "assertFailsWith" || id.name == "expect" {
+					// rewritten into assertions (infer.odin: assertFailsWith, jest_matcher)
+					refs["assertEq"] = true; refs["assertNe"] = true; refs["assertFails"] = true
+				}
 			}
 		}
 		for a in v.args do collect_expr(a, refs, b)

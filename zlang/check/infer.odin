@@ -204,6 +204,18 @@ unknown_name :: proc(c: ^Checker, span: Span, name: string) -> Type_Id {
 	}
 	d := err(c, "Z0201", span, "unknown name `%s`", name)
 	switch name {
+	case "assertEqual", "assertEquals", "assert_eq", "assert_equal", "assertEqualS", "AssertEqual":
+		diag.with_fix(d, "use `assertEq`", span, "assertEq", .Machine)
+		return c.s.t_error
+	case "assertNotEqual", "assertNotEquals", "assert_ne", "assert_not_equal":
+		diag.with_fix(d, "use `assertNe`", span, "assertNe", .Machine)
+		return c.s.t_error
+	case "assertTrue", "assert_true", "assertThat":
+		diag.with_fix(d, "use `assert`", span, "assert", .Machine)
+		return c.s.t_error
+	case "assertRaises", "assertThrows", "assert_raises":
+		diag.with_help(d, "Zlang's is `assertFails(=> code())`, or `assertFailsWith(=> code(), ExpectedError)`")
+		return c.s.t_error
 	case "readFile", "writeFile", "appendFile", "readBytes", "writeBytes", "listDir":
 		// file functions live on `Fs`, with `Fs.mkdir`, `Fs.stat` and the rest
 		to := "Fs.list"
@@ -735,6 +747,32 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 	#partial switch &cv in v.callee.v {
 	case syntax.Ident_E:
 		name := cv.name
+		if name == "assertFailsWith" && len(v.args) == 2 && lookup_local(c, name) == nil {
+			// `assertFailsWith(=> body, expected)`: rewritten here, like `orFail`, so the error
+			// is compared at its concrete type:
+			// `handle body; panic(…) with fn Fail.raise(e) assertEq(e, expected) end end`
+			if lam, isl := v.args[0].v.(syntax.Lambda_E); isl && len(lam.params) == 0 {
+				span := e.span
+				blk := syntax.Block_E{}
+				append(&blk.stmts, lam.body)
+				msg := syntax.Call_E{callee = syntax.new_expr(span, syntax.Ident_E{name = "panic"})}
+				append(&msg.args, syntax.new_expr(span, syntax.Str_E{value = "assertFailsWith failed: the block returned instead of raising"}))
+				append(&blk.stmts, syntax.new_expr(span, msg))
+				cmp := syntax.Call_E{callee = syntax.new_expr(span, syntax.Ident_E{name = "assertEq"})}
+				append(&cmp.args, syntax.new_expr(span, syntax.Ident_E{name = "$failed"}), v.args[1])
+				cl := new(syntax.Clause)
+				cl.effect = "Fail"
+				cl.op = "raise"
+				cl.body = syntax.new_expr(span, cmp)
+				cl.span = span
+				append(&cl.params, syntax.Param{name = "$failed", span = span})
+				append(&cl.pats, syntax.new_pat(span, syntax.Bind_P{name = "$failed"}))
+				h := syntax.Handle_E{body = syntax.new_expr(span, blk)}
+				append(&h.items, cl)
+				e.v = h
+				return infer(c, e, expected)
+			}
+		}
 		if name == "$index_set" && len(v.args) == 3 {
 			// `m[k] = v` on a map, `xs[i] = v` on a list (desugar_assign)
 			ot := infer(c, v.args[0])
@@ -825,6 +863,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 			return fn.a
 		}
 	case syntax.Field_E:
+		if jest_matcher(c, e, v) do return infer(c, e, expected)
 		if foreign_format_call(c, e, v) do return infer(c, e, expected)
 		if foreign_receiver_call(c, e, v) do return infer_call(c, e, v, expected)
 		if zl, path, ok := foreign_module_call(c, v.callee); ok {
@@ -3053,4 +3092,66 @@ rewrite_targets :: proc(name: string, refs: ^map[string]bool) {
 	case "text":                                        for t in ([]string{"Response.ofText"}) do refs[t] = true
 	}
 	for t in ([]string{}) do refs[t] = true
+}
+
+// `expect(x).toBe(y)` (Jest, Vitest, Chai-ish): Zlang's assertions are functions:
+// `assertEq(x, y)`, `assertNe`, `assert(x)`, `assertFails(f)`. Rewritten in place.
+@(private)
+jest_matcher :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> bool {
+	f, isf := v.callee.v.(syntax.Field_E)
+	if !isf do return false
+	negated := false
+	obj := f.object
+	if nf, isn := obj.v.(syntax.Field_E); isn && nf.name == "not" {
+		negated = true
+		obj = nf.object
+	}
+	ec, isc := obj.v.(syntax.Call_E)
+	if !isc || len(ec.args) != 1 do return false
+	id, isid := ec.callee.v.(syntax.Ident_E)
+	if !isid || id.name != "expect" || lookup_local(c, "expect") != nil do return false
+	if _, _, g := resolve_global(c, "expect"); g do return false
+	actual := ec.args[0]
+	a := expr_text(c, actual)
+	fname := ""
+	args := make([dynamic]^syntax.Expr)
+	repl := ""
+	switch f.name {
+	case "toBe", "toEqual", "toStrictEqual", "equal", "eq":
+		if len(v.args) != 1 do return false
+		fname = negated ? "assertNe" : "assertEq"
+		append(&args, actual, v.args[0])
+		repl = fmt.tprintf("%s(%s, %s)", fname, a, expr_text(c, v.args[0]))
+	case "toBeTruthy", "toBeTrue":
+		fname = "assert"
+		if negated {
+			n := syntax.new_expr(actual.span, syntax.Unary_E{op = .Not, operand = actual})
+			append(&args, n)
+			repl = fmt.tprintf("assert(not %s)", a)
+		} else {
+			append(&args, actual)
+			repl = fmt.tprintf("assert(%s)", a)
+		}
+	case "toBeFalsy", "toBeFalse":
+		fname = "assert"
+		if negated {
+			append(&args, actual)
+			repl = fmt.tprintf("assert(%s)", a)
+		} else {
+			append(&args, syntax.new_expr(actual.span, syntax.Unary_E{op = .Not, operand = actual}))
+			repl = fmt.tprintf("assert(not %s)", a)
+		}
+	case "toThrow", "toThrowError":
+		if negated do return false
+		fname = "assertFails"
+		append(&args, actual)
+		repl = fmt.tprintf("assertFails(%s)", a)
+	case:
+		return false
+	}
+	d := err(c, "Z0201", ec.callee.span, "unknown name `expect`: Zlang's assertions are functions, `%s`", repl)
+	diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Machine)
+	v.callee = syntax.new_expr(ec.callee.span, syntax.Ident_E{name = fname})
+	v.args = args
+	return true
 }

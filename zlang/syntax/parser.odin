@@ -31,6 +31,8 @@ Parser :: struct {
 	fn_body:       bool,         // the next block parsed is a function's body
 	return_diags:  [dynamic]int, // diagnostics (indices) of each foreign `return` met
 	return_sites:  [dynamic]Return_Site, // each `return value`, for the function's rewrite
+	indent_stops:  [dynamic]int, // Python blocks: a statement indented no deeper than the top ends the block
+	extra_items:   [dynamic]Item, // more top-level items from one construct (Jest's `describe`)
 	pending_return: int,         // 1 + the diagnostic of a `return` whose value comes next, or 0
 	switch_breaks: [dynamic]Span, // `break`s dropped from that body (the rewrite deletes them)
 	clause_cut:           bool, // that body was ended by the next clause's header (missing `end`)
@@ -45,6 +47,8 @@ parse_module :: proc(src: string, sink: ^diag.Sink, file: int) -> Module {
 		if at(&p, .EOF) do break
 		before := p.pos
 		if item, ok := parse_item(&p); ok do append(&m.items, item)
+		for x in p.extra_items do append(&m.items, x)
+		clear(&p.extra_items)
 		if p.pos == before do advance(&p) // guarantee progress
 	}
 	return m
@@ -150,6 +154,14 @@ parse_item :: proc(p: ^Parser) -> (Item, bool) {
 		}
 		if text(p, t) == "enum" && peek(p, 1).kind == .Upper {
 			return foreign_enum(p), true
+		}
+		if text(p, t) == "def" && peek(p, 1).kind == .Ident && strings.has_prefix(text(p, peek(p, 1)), "test") && peek(p, 2).kind == .LParen && peek(p, 3).kind == .RParen && peek(p, 4).kind == .Colon && peek(p, 5).kind == .Newline {
+			// `def test_divide():` (pytest): a test
+			if td := python_test(p); td != nil do return td, true
+		}
+		if (text(p, t) == "it" || text(p, t) == "test" || text(p, t) == "describe") && peek(p, 1).kind == .LParen && peek(p, 2).kind == .String && peek(p, 3).kind == .Comma {
+			// `it("adds", () => { … })` (Jest, Mocha, Vitest)
+			if jest_block_ahead(p) do return jest_test(p, ""), true
 		}
 		if (text(p, t) == "struct" || text(p, t) == "class" || text(p, t) == "record") && peek(p, 1).kind == .Upper && peek(p, 2).kind == .LBrace {
 			// Rust's, C's, Swift's `struct Person { name: String }`
@@ -308,6 +320,24 @@ parse_fn :: proc(p: ^Parser, local: bool) -> ^Fn_Decl {
 	expect(p, .LParen, "after the function name")
 	f.params = parse_params(p, .RParen)
 	close_paren := expect(p, .RParen, "to close the parameter list")
+	if text(p, start) == "def" && at(p, .Colon) && peek(p, 1).kind == .Newline && python_body_ahead(p, start) {
+		// `def f(x):` (Python): the body is the lines indented below it, closed with `end`
+		colon := advance(p)
+		d := diag.error(p.sink, "Z0110", colon.span, "a function body runs until `end`")
+		_ = d
+		di := len(p.sink.diags) - 1
+		fix := diag.Fix{title = "remove `:` and close the body with `end`", applicability = .Machine}
+		append(&fix.edits, diag.Edit{colon.span, ""})
+		p.fn_body = true
+		sites_before := len(p.return_sites)
+		body, close := python_block(p, line_indent(p, start), indent_text(p, start))
+		f.body = body
+		early_returns(p, f, sites_before)
+		append(&fix.edits, close)
+		append(&p.sink.diags[di].fixes, fix)
+		f.span = diag.span_join(start.span, prev_span(p))
+		return f
+	}
 	if at(p, .LParen) && peek(p).span.lo > close_paren.span.hi && go_results_ahead(p) {
 		// `(Person, error)` (Go): one result; failure is raised, not returned
 		open := advance(p)
@@ -830,6 +860,7 @@ foreign_statement :: proc(p: ^Parser) -> bool {
 		skip_until_end(p)
 		return true
 	case "while":
+		if foreign_while_header(p) do return false // parse_primary rewrites it
 		if n1.kind != .LParen {
 			d := diag.error(p.sink, "Z0111", t.span, "`while` is a library function in Zlang, not a keyword")
 			diag.with_help(d, "write `while(=> condition) do ... end`")
@@ -966,6 +997,7 @@ parse_block_ex :: proc(p: ^Parser, terms: Terminators, arm_mode: bool) -> ^Expr 
 		k := peek(p).kind
 		if k == .EOF || k in terms do break
 		if .Else in terms && at_elif(p) do break // `elif`: parse_if_rest reports it and goes on
+		if len(p.indent_stops) > 0 && line_indent(p, peek(p)) <= p.indent_stops[len(p.indent_stops) - 1] do break // a Python block ends where the indentation does
 		if p.in_switch > 0 && at(p, .Ident) {
 			w := text(p, peek(p))
 			if w == "case" || w == "default" do break
@@ -1648,6 +1680,10 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 			lam.body = parse_expr(p)
 			return new_expr(diag.span_join(t.span, lam.body.span), lam)
 		}
+		if w == "assert" && starts_operand(peek(p, 1).kind) && !(peek(p, 1).kind == .LParen && peek(p, 1).span.lo == t.span.hi) {
+			// `assert a == b` (Python): Zlang's are calls, `assertEq(a, b)` (its failure shows both)
+			return python_assert(p)
+		}
 		if w == "await" && starts_operand(peek(p, 1).kind) {
 			// `x = await fetch()`: waiting is transparent in Zlang
 			n := peek(p, 1)
@@ -1690,6 +1726,9 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 		}
 		if w == "switch" && switch_opener(p) > p.pos + 1 {
 			return foreign_switch(p)
+		}
+		if w == "while" && peek(p, 1).kind != .LParen || w == "while" && peek(p, 1).kind == .LParen && foreign_while_ahead(p) {
+			if e, ok := foreign_while(p); ok do return e
 		}
 		if w == "try" && peek(p, 1).kind == .LBrace && peek(p, 2).kind == .Newline {
 			return foreign_try(p)
@@ -1911,6 +1950,16 @@ parse_if :: proc(p: ^Parser) -> ^Expr {
 	start := advance(p)
 	cond := parse_expr(p)
 	if at(p, .LBrace) && (peek(p, 1).kind == .Newline || peek(p, 1).kind == .EOF) do return brace_if(p, start.span, cond)
+	if at(p, .Colon) && peek(p, 1).kind == .Newline && python_body_ahead(p, start) {
+		// `if c:` (Python): the block is the lines indented below it
+		d := diag.error(p.sink, "Z0110", peek(p).span, "`if` is written `if cond then ... end`")
+		_ = d
+		di := len(p.sink.diags) - 1
+		fix := diag.Fix{title = "write `then` … `else` … `end`", applicability = .Machine}
+		e := python_if(p, start, cond, &fix)
+		append(&p.sink.diags[di].fixes, fix)
+		return e
+	}
 	if at(p, .Do) || at(p, .LBrace) {
 		t := peek(p)
 		d := diag.error(p.sink, "Z0110", t.span, "`if` is written `if cond then ... end`")
@@ -2648,6 +2697,20 @@ foreign_for_in :: proc(p: ^Parser) -> ^Expr {
 	fix := diag.Fix{title = fmt.tprintf("rewrite as `%s`", header), applicability = .Machine}
 	append(&fix.edits, diag.Edit{Span{kw.span.lo, head_hi}, header})
 	brace := opener >= 0 && saved == .LBrace
+	if opener >= 0 && saved == .Colon && at(p, .Newline) && python_body_ahead(p, kw) {
+		// `for x in xs:` (Python): the body is the lines indented below the header
+		body, close := python_block(p, line_indent(p, kw), indent_text(p, kw))
+		append(&fix.edits, close)
+		append(&p.sink.diags[di].fixes, fix)
+		lam := new_expr(body.span, Lambda_E{body = body, is_block = true})
+		l := &lam.v.(Lambda_E)
+		for n in names do append(&l.params, Param{name = text(p, n), span = n.span})
+		callee := ranged ? new_expr(kw.span, Ident_E{name = "for"}) : new_expr(iter.span, Field_E{object = iter, name = "each", name_span = kw.span})
+		c := Call_E{callee = callee}
+		if ranged do append(&c.args, iter)
+		append(&c.args, lam)
+		return new_expr(diag.span_join(kw.span, prev_span(p)), c)
+	}
 	body := parse_block(p, brace ? {.RBrace} : {.End})
 	close_tok := peek(p)
 	if brace {
@@ -3248,6 +3311,19 @@ foreign_enum :: proc(p: ^Parser) -> ^Type_Decl {
 @(private)
 early_returns :: proc(p: ^Parser, f: ^Fn_Decl, from: int) {
 	sites := p.return_sites[from:]
+	// a `return` in tail position (the last statement of a branch of the function's last
+	// `if` or `match`, recursively) is exact without the keyword: no `escape` needed for it
+	tails := make(map[^Expr]bool, 8, context.temp_allocator)
+	mark_tails(f.body, &tails)
+	for &s in sites {
+		if s.guarded || !(s.expr in tails) do continue
+		s.guarded = true // handled here: the keyword goes
+		if s.diag >= 0 && s.diag < len(p.sink.diags) && len(p.sink.diags[s.diag].fixes) == 1 {
+			fx := &p.sink.diags[s.diag].fixes[0]
+			fx.applicability = .Machine
+			fx.title = "remove `return`: this is where the function ends"
+		}
+	}
 	nested := 0
 	for s in sites do if !s.top && !s.guarded do nested += 1
 	if nested == 0 do return
@@ -3294,7 +3370,13 @@ early_returns :: proc(p: ^Parser, f: ^Fn_Decl, from: int) {
 	}
 	close := peek(p)
 	append(&edits, diag.Edit{Span{body_lo, body_lo}, fmt.tprintf("escape do |%s|\n%s", name, indent_at(p, body_lo))})
-	append(&edits, diag.Edit{Span{close.span.lo, close.span.lo}, fmt.tprintf("end\n%s", indent_at(p, close.span.lo))})
+	if close.kind == .Newline {
+		// a Python body: the function's own `end` goes after this line break, so the escape's
+		// goes before it, on its own line
+		append(&edits, diag.Edit{Span{close.span.lo, close.span.lo}, fmt.tprintf("\n%send", indent_at(p, body_lo))})
+	} else {
+		append(&edits, diag.Edit{Span{close.span.lo, close.span.lo}, fmt.tprintf("end\n%s", indent_at(p, close.span.lo))})
+	}
 	lam := Lambda_E{body = f.body, is_block = true}
 	append(&lam.params, Param{name = name, span = f.body.span})
 	call := Call_E{callee = new_expr(f.body.span, Ident_E{name = "escape"})}
@@ -3561,4 +3643,350 @@ go_results_ahead :: proc(p: ^Parser) -> bool {
 		}
 	}
 	return false
+}
+
+// ---------------------------------------------------------------- Python blocks
+
+// How far the line holding `t` is indented (a tab counts four).
+@(private)
+line_indent :: proc(p: ^Parser, t: Token) -> int {
+	if t.kind == .EOF do return -1
+	ls := int(t.span.lo - p.base)
+	for ls > 0 && p.src[ls - 1] != '\n' do ls -= 1
+	n := 0
+	for i := ls; i < len(p.src) && (p.src[i] == ' ' || p.src[i] == '\t'); i += 1 do n += p.src[i] == '\t' ? 4 : 1
+	return n
+}
+
+// The indentation text of the line holding `t`.
+@(private)
+indent_text :: proc(p: ^Parser, t: Token) -> string {
+	ls := int(t.span.lo - p.base)
+	for ls > 0 && p.src[ls - 1] != '\n' do ls -= 1
+	e := ls
+	for e < len(p.src) && (p.src[e] == ' ' || p.src[e] == '\t') do e += 1
+	return p.src[ls:e]
+}
+
+// A Python block, after its `:`: the lines indented deeper than `outer`. Returns the block and
+// the edit that closes it with `end` at `indent` (at the start of the first line after it).
+@(private)
+python_block :: proc(p: ^Parser, outer: int, indent: string) -> (^Expr, diag.Edit) {
+	append(&p.indent_stops, outer)
+	b := parse_block_ex(p, {}, false)
+	pop(&p.indent_stops)
+	// give back the newlines before the dedented line: the enclosing block sees this
+	// statement end at a line break, and the `end` goes right after the block's last line
+	for p.pos > 0 && p.toks[p.pos - 1].kind == .Newline do p.pos -= 1
+	at_pos: u32
+	text: string
+	if at(p, .Newline) {
+		at_pos = peek(p).span.hi
+		text = fmt.tprintf("%send\n", indent)
+	} else {
+		at_pos = u32(len(p.src)) + p.base
+		text = len(p.src) > 0 && p.src[len(p.src) - 1] == '\n' ? fmt.tprintf("%send\n", indent) : fmt.tprintf("\n%send\n", indent)
+	}
+	return b, diag.Edit{Span{at_pos, at_pos}, text}
+}
+
+// `if c:` … `elif d:` … `else:` … (Python): the chain `if c then … else if d then … else … end`,
+// parsed as it, with that machine rewrite. `kw` is the `if` (or `elif`) token.
+@(private)
+python_if :: proc(p: ^Parser, kw: Token, cond: ^Expr, fix: ^diag.Fix) -> ^Expr {
+	outer := line_indent(p, kw)
+	ind := indent_text(p, kw)
+	colon := advance(p)
+	append(&fix.edits, diag.Edit{colon.span, " then"})
+	then_b, close := python_block(p, outer, ind)
+	else_b: ^Expr
+	end_span := prev_span(p)
+	// the chain goes on with `elif`/`else` at the `if`'s own indentation
+	j := p.pos
+	for j < len(p.toks) && p.toks[j].kind == .Newline do j += 1
+	if j < len(p.toks) && line_indent(p, p.toks[j]) == outer && (p.toks[j].kind == .Else || p.toks[j].kind == .Ident && (text(p, p.toks[j]) == "elif" || text(p, p.toks[j]) == "elseif")) {
+		skip_nl(p)
+	}
+	if at_elif(p) && line_indent(p, peek(p)) == outer {
+		t := advance(p)
+		append(&fix.edits, diag.Edit{t.span, "else if"})
+		c2 := parse_expr(p)
+		if at(p, .Colon) && peek(p, 1).kind == .Newline {
+			else_b = python_if(p, t, c2, fix) // the chain's last block brings the `end`
+			return new_expr(diag.span_join(kw.span, else_b.span), If_E{cond = cond, then_b = then_b, else_b = else_b})
+		}
+	} else if at(p, .Else) && line_indent(p, peek(p)) == outer && peek(p, 1).kind == .Colon {
+		el := advance(p)
+		c := advance(p)
+		append(&fix.edits, diag.Edit{Span{el.span.lo, c.span.hi}, "else"})
+		else_b, close = python_block(p, outer, ind)
+		end_span = prev_span(p)
+	}
+	append(&fix.edits, close)
+	return new_expr(diag.span_join(kw.span, end_span), If_E{cond = cond, then_b = then_b, else_b = else_b})
+}
+
+// Whether `while (` opens a C-style header (`while (c) {`), not Zlang's `while(=> c)`.
+@(private)
+foreign_while_ahead :: proc(p: ^Parser) -> bool {
+	if peek(p, 2).kind == .FatArrow do return false
+	depth := 0
+	for i := p.pos + 1; i < len(p.toks); i += 1 {
+		#partial switch p.toks[i].kind {
+		case .LParen: depth += 1
+		case .RParen:
+			depth -= 1
+			if depth == 0 do return i + 1 < len(p.toks) && p.toks[i + 1].kind == .LBrace
+		case .Newline, .EOF: return false
+		}
+	}
+	return false
+}
+
+// `while c:` (Python) and `while (c) {` … `}` (C, Java, JavaScript): Zlang's loop is the
+// function `while(=> c) do … end`, parsed as that, with that machine rewrite.
+@(private)
+foreign_while :: proc(p: ^Parser) -> (^Expr, bool) {
+	kw := peek(p)
+	// the header ends at a line-ending `:` or `{`
+	opener := -1
+	depth := 0
+	for i := p.pos + 1; i < len(p.toks); i += 1 {
+		k := p.toks[i].kind
+		if k == .Newline || k == .EOF do break
+		#partial switch k {
+		case .LParen, .LBracket: depth += 1
+		case .RParen, .RBracket: depth -= 1
+		case .Colon, .LBrace: if depth == 0 && i + 1 < len(p.toks) && p.toks[i + 1].kind == .Newline do opener = i
+		}
+	}
+	if opener < 0 do return nil, false
+	advance(p)
+	saved := p.toks[opener].kind
+	p.toks[opener].kind = .Newline
+	cond := parse_expr(p)
+	p.toks[opener].kind = saved
+	p.pos = opener
+	open := advance(p)
+	src :: proc(p: ^Parser, x: ^Expr) -> string {return p.src[x.span.lo - p.base:x.span.hi - p.base]}
+	ctext := src(p, cond)
+	if len(ctext) >= 2 && ctext[0] == '(' && ctext[len(ctext) - 1] == ')' do ctext = ctext[1:len(ctext) - 1]
+	header := fmt.tprintf("while(=> %s) do", ctext)
+	d := diag.error(p.sink, "Z0111", kw.span, "`while` is a function in Zlang: `%s ... end`", header)
+	_ = d
+	di := len(p.sink.diags) - 1
+	fix := diag.Fix{title = fmt.tprintf("write `%s`", header), applicability = .Machine}
+	append(&fix.edits, diag.Edit{Span{kw.span.lo, open.span.hi}, header})
+	body: ^Expr
+	if saved == .Colon && python_body_ahead(p, kw) {
+		b, close := python_block(p, line_indent(p, kw), indent_text(p, kw))
+		body = b
+		append(&fix.edits, close)
+	} else if saved == .Colon {
+		// `while c:` … `end`: the colon goes, the `end` stays
+		body = parse_block(p, {.End})
+		expect(p, .End, "to close the `while` body")
+	} else {
+		body = parse_block(p, {.RBrace})
+		c := expect(p, .RBrace, "to close the `while` body")
+		if c.kind == .RBrace do append(&fix.edits, diag.Edit{c.span, "end"})
+	}
+	append(&p.sink.diags[di].fixes, fix)
+	cl := new_expr(cond.span, Lambda_E{body = cond})
+	bl := new_expr(body.span, Lambda_E{body = body, is_block = true})
+	c := Call_E{callee = new_expr(kw.span, Ident_E{name = "while"})}
+	append(&c.args, cl, bl)
+	return new_expr(diag.span_join(kw.span, prev_span(p)), c), true
+}
+
+// Whether the `while` here has a header ending in a line-ending `:` or `{`.
+@(private)
+foreign_while_header :: proc(p: ^Parser) -> bool {
+	depth := 0
+	for i := p.pos + 1; i < len(p.toks); i += 1 {
+		k := p.toks[i].kind
+		if k == .Newline || k == .EOF do return false
+		#partial switch k {
+		case .LParen, .LBracket: depth += 1
+		case .RParen, .RBracket: depth -= 1
+		case .FatArrow: if depth == 1 do return false // Zlang's `while(=> c)`
+		case .Colon, .LBrace: if depth == 0 && i + 1 < len(p.toks) && p.toks[i + 1].kind == .Newline do return true
+		}
+	}
+	return false
+}
+
+// The expressions in tail position of a function body: its last statement, through the
+// branches of `if`, the arms of `match` and nested blocks.
+@(private)
+mark_tails :: proc(e: ^Expr, out: ^map[^Expr]bool) {
+	if e == nil do return
+	#partial switch v in e.v {
+	case Block_E:
+		if len(v.stmts) == 0 do return
+		if x, isx := v.stmts[len(v.stmts) - 1].(^Expr); isx do mark_tails(x, out)
+	case If_E:
+		if v.else_b == nil do return // without `else`, the `if` itself is not the value
+		mark_tails(v.then_b, out)
+		mark_tails(v.else_b, out)
+	case Match_E:
+		for a in v.arms do mark_tails(a.body, out)
+	case:
+		out[e] = true
+	}
+}
+
+// Whether the block after the line-ending `:` at `p.pos` is Python's, closed by its
+// indentation: false when the first line back at the header's indentation is an `end`
+// (a draft that wrote Python's colon and Zlang's `end`).
+@(private)
+python_body_ahead :: proc(p: ^Parser, header: Token) -> bool {
+	outer := line_indent(p, header)
+	i := p.pos
+	for i < len(p.toks) && p.toks[i].kind != .Newline && p.toks[i].kind != .EOF do i += 1
+	line_start := true
+	for ; i < len(p.toks); i += 1 {
+		t := p.toks[i]
+		if t.kind == .EOF do return true
+		if t.kind == .Newline {line_start = true; continue}
+		// an `end` at the header's own indentation closes it; one further out closes
+		// something else
+		if line_start && line_indent(p, t) <= outer do return !(t.kind == .End && line_indent(p, t) == outer)
+		line_start = false
+	}
+	return true
+}
+
+// `assert cond` and `assert a == b, "message"` (Python): `assert(cond)`, `assertEq(a, b)`.
+@(private)
+python_assert :: proc(p: ^Parser) -> ^Expr {
+	kw := advance(p)
+	cond := parse_expr(p)
+	has_msg := false
+	if accept(p, .Comma) {
+		parse_expr(p) // the message: Zlang's assertions say what they found
+		has_msg = true
+	}
+	src :: proc(p: ^Parser, x: ^Expr) -> string {return p.src[x.span.lo - p.base:x.span.hi - p.base]}
+	repl: string
+	c := Call_E{}
+	if b, isb := cond.v.(Binary_E); isb && b.op == .Eq {
+		repl = fmt.tprintf("assertEq(%s, %s)", src(p, b.lhs), src(p, b.rhs))
+		c.callee = new_expr(kw.span, Ident_E{name = "assertEq"})
+		append(&c.args, b.lhs, b.rhs)
+	} else if b, isb := cond.v.(Binary_E); isb && b.op == .Neq {
+		repl = fmt.tprintf("assertNe(%s, %s)", src(p, b.lhs), src(p, b.rhs))
+		c.callee = new_expr(kw.span, Ident_E{name = "assertNe"})
+		append(&c.args, b.lhs, b.rhs)
+	} else {
+		repl = fmt.tprintf("assert(%s)", src(p, cond))
+		c.callee = new_expr(kw.span, Ident_E{name = "assert"})
+		append(&c.args, cond)
+	}
+	d := diag.error(p.sink, "Z0110", kw.span, "Zlang's assertions are functions: `%s`", repl)
+	if has_msg do diag.with_help(d, "the message goes: a failed assertion shows the values it compared")
+	diag.with_fix(d, fmt.tprintf("write `%s`", repl), Span{kw.span.lo, prev_span(p).hi}, repl, has_msg ? .Review : .Machine)
+	return new_expr(diag.span_join(kw.span, prev_span(p)), c)
+}
+
+// `def test_divide():` and its indented body (pytest): `test("divide") do … end`.
+@(private)
+python_test :: proc(p: ^Parser) -> ^Test_Decl {
+	kw := advance(p)
+	name_tok := advance(p)
+	advance(p) // `(`
+	advance(p) // `)`
+	if !python_body_ahead(p, kw) do return nil
+	colon := advance(p)
+	name := strings.trim_left(strings.trim_prefix(text(p, name_tok), "test"), "_")
+	name, _ = strings.replace_all(name, "_", " ", context.temp_allocator)
+	if name == "" do name = text(p, name_tok)
+	header := fmt.tprintf("test(\"%s\") do", name)
+	d := diag.error(p.sink, "Z0110", kw.span, "a test is written `%s ... end`", header)
+	_ = d
+	di := len(p.sink.diags) - 1
+	fix := diag.Fix{title = fmt.tprintf("write `%s`", header), applicability = .Machine}
+	append(&fix.edits, diag.Edit{Span{kw.span.lo, colon.span.hi}, header})
+	body, close := python_block(p, line_indent(p, kw), indent_text(p, kw))
+	append(&fix.edits, close)
+	append(&p.sink.diags[di].fixes, fix)
+	td := new(Test_Decl)
+	td^ = Test_Decl{name = strings.clone(name), span = diag.span_join(kw.span, prev_span(p)), body = body}
+	return td
+}
+
+// Whether `it("…", () => {` / `function() {` follows: a Jest-style test block.
+@(private)
+jest_block_ahead :: proc(p: ^Parser) -> bool {
+	i := p.pos + 4
+	if i < len(p.toks) && p.toks[i].kind == .LParen && i + 1 < len(p.toks) && p.toks[i + 1].kind == .RParen {
+		i += 2
+		if i < len(p.toks) && p.toks[i].kind == .FatArrow do i += 1
+	} else if i < len(p.toks) && p.toks[i].kind == .Ident && text(p, p.toks[i]) == "function" {
+		i += 3 // `function` `(` `)`
+	} else {
+		return false
+	}
+	return i + 1 < len(p.toks) && p.toks[i].kind == .LBrace && p.toks[i + 1].kind == .Newline
+}
+
+// `it("adds", () => { … })` → `test("adds") do … end`; `describe("add", () => { it(…) … })`
+// names the tests inside `add adds`, each its own `test`. Parsed as those tests.
+@(private)
+jest_test :: proc(p: ^Parser, prefix: string) -> ^Test_Decl {
+	kw := advance(p) // `it` / `test` / `describe`
+	advance(p) // `(`
+	name_tok := advance(p)
+	advance(p) // `,`
+	for !at(p, .LBrace) && !at(p, .EOF) do advance(p) // `() =>` or `function()`
+	open := advance(p)
+	name := decode_plain_string(p, name_tok)
+	full := prefix == "" ? name : fmt.aprintf("%s %s", prefix, name)
+	d := diag.error(p.sink, "Z0110", kw.span, "a test is written `test(\"%s\") do ... end`", full)
+	_ = d
+	di := len(p.sink.diags) - 1
+	fix := diag.Fix{applicability = .Machine}
+	if text(p, kw) == "describe" {
+		// the group: its tests are the items; the wrapper lines go
+		fix.title = "make each test inside a `test` of its own"
+		append(&fix.edits, diag.Edit{Span{kw.span.lo, open.span.hi}, ""})
+		first: ^Test_Decl
+		for {
+			skip_nl(p)
+			if at(p, .RBrace) || at(p, .EOF) do break
+			if at(p, .Ident) && (text(p, peek(p)) == "it" || text(p, peek(p)) == "test" || text(p, peek(p)) == "describe") && peek(p, 1).kind == .LParen && peek(p, 2).kind == .String && jest_block_ahead(p) {
+				td := jest_test(p, full)
+				if first == nil do first = td
+				else do append(&p.extra_items, td)
+			} else {
+				skip_line(p)
+			}
+		}
+		close := expect(p, .RBrace, "to close the `describe` block")
+		rp := peek(p)
+		if close.kind == .RBrace && rp.kind == .RParen {
+			advance(p)
+			append(&fix.edits, diag.Edit{Span{close.span.lo, rp.span.hi}, ""})
+			append(&p.sink.diags[di].fixes, fix)
+		}
+		if first == nil {
+			first = new(Test_Decl)
+			first^ = Test_Decl{name = full, span = kw.span, body = new_expr(kw.span, Block_E{})}
+		}
+		return first
+	}
+	header := fmt.tprintf("test(\"%s\") do", full)
+	fix.title = fmt.tprintf("write `%s`", header)
+	append(&fix.edits, diag.Edit{Span{kw.span.lo, open.span.hi}, header})
+	body := parse_block(p, {.RBrace})
+	close := expect(p, .RBrace, "to close the test")
+	rp := peek(p)
+	if close.kind == .RBrace && rp.kind == .RParen {
+		advance(p)
+		append(&fix.edits, diag.Edit{Span{close.span.lo, rp.span.hi}, "end"})
+		append(&p.sink.diags[di].fixes, fix)
+	}
+	td := new(Test_Decl)
+	td^ = Test_Decl{name = full, span = diag.span_join(kw.span, prev_span(p)), body = body}
+	return td
 }

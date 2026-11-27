@@ -1105,8 +1105,27 @@ end
 --- Fails the program (a defect, not an error) unless `actual == expected`.
 fn assertEq(actual, expected)
     if actual != expected then
-        panic("assertEq failed: expected {expected}, got {actual}")
+        panic("assertEq failed: expected {expected:?}, got {actual:?}")
     end
+end
+
+--- Fails the program unless `actual != unexpected`.
+fn assertNe(actual, unexpected)
+    if actual == unexpected then
+        panic("assertNe failed: both are {actual:?}")
+    end
+end
+
+--- Runs `body`, which must raise; a body that returns fails the test. To check which
+--- error, `assertFailsWith(=> divide(1, 0), DivByZero)`.
+fn assertFails(body: () -> a ! {Fail<e>})
+    failed = handle
+        body()
+        false
+    with
+        fn Fail.raise(_) true end
+    end
+    if not failed then panic("assertFails failed: the block returned instead of raising") end
 end
 
 -- ------------------------------------------------------------------ control flow
