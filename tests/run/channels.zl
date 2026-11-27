@@ -1,0 +1,31 @@
+-- Bounded, closable channels (spec §20.2): backpressure, next/each to the end of the stream.
+fn producer(ch: Channel<Int>, log: Channel<String>)
+    [1, 2, 3, 4, 5].each do |i|
+        ch.send(i)
+        log.send("sent {i}")
+    end
+    ch.close()
+end
+
+fn main()
+    ch = Channel.bounded(2)
+    log = Channel.new()
+    total = Ref.new(0)
+    Async.scope do
+        Async.spawn(=> producer(ch, log))
+        Async.spawn do
+            ch.each do |x|
+                log.send("got {x}")
+                total.set(total.get() + x)
+            end
+        end
+    end
+    log.close()
+    log.each do |line| print(line) end
+    print("total {total.get()}")
+    print(ch.next())
+    unbounded = Channel.new()
+    unbounded.send("a")
+    unbounded.close()
+    print("{unbounded.next()} {unbounded.next()}")
+end

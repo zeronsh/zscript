@@ -56,8 +56,11 @@ effect Async
     cancel(fiber: Fiber<a>) -> Unit
     status(fiber: Fiber<a>) -> String
     channel() -> Channel<a>
+    channelBounded(capacity: Int) -> Channel<a>
     send(channel: Channel<a>, item: a) -> Unit
     receive(channel: Channel<a>) -> a
+    chanNext(channel: Channel<a>) -> Option<a>
+    chanClose(channel: Channel<a>) -> Unit
     open() -> Scope<e>
     guard(scope: Scope<e>) -> Unit
     spawnIn(scope: Scope<e>, body: () -> a) -> Fiber<a>
@@ -1074,7 +1077,7 @@ fn List.drop(xs, n)
 end
 
 --- `f` applied to every element, results concatenated.
-fn List.flatMap(xs, f)
+fn List.flatMap(xs, f: (a) -> List<b>) -> List<b>
     out = []
     xs.each do |x|
         f(x).each do |y|
@@ -1229,14 +1232,42 @@ fn Channel.new()
     Async.channel()
 end
 
---- Sends `item`; never blocks.
+--- A channel that holds at most `capacity` items: `send` waits while it is full, so a fast
+--- producer runs at its consumer's pace (backpressure).
+fn Channel.bounded(capacity: Int) -> Channel<a> ! {Async}
+    Async.channelBounded(capacity)
+end
+
+--- Sends `item`. On an unbounded channel it never waits; on a bounded one it waits for room.
+--- Sending on a closed channel is defect Z0925.
 fn Channel.send(ch, item)
     Async.send(ch, item)
 end
 
---- Receives the next item, waiting until one is sent.
+--- Receives the next item, waiting until one is sent. On a closed, empty channel it is
+--- defect Z0929; use `next` or `each` to consume until the end.
 fn Channel.receive(ch)
     Async.receive(ch)
+end
+
+--- The next item, or `None` once the channel is closed and drained.
+fn Channel.next(ch) -> Option<a> ! {Async}
+    Async.chanNext(ch)
+end
+
+--- Ends the stream: receivers drain what is left, then `next` returns `None`.
+fn Channel.close(ch) -> Unit ! {Async}
+    Async.chanClose(ch)
+end
+
+--- Runs `body` for each item until the channel is closed and drained; `break()` stops early.
+fn Channel.each(ch, body: (a) -> Unit ! {Break, Continue})
+    loop do
+        match ch.next() with
+            Some(item) then body(item)
+            None then break()
+        end
+    end
 end
 
 --- Starts `body` as a fiber. If it fails, its supervising `Async.scope` cancels the other

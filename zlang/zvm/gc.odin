@@ -212,6 +212,7 @@ trace :: proc(h: ^Header) {
 		mark_vals(fb.args)
 		mark_ptr(fb.interrupt)
 		mark_ptr(fb.wait_chan)
+		mark_val(fb.send_val)
 		mark_ptr(fb.wait_fiber)
 		mark_ptr(fb.wait_scope)
 	case .Chan:

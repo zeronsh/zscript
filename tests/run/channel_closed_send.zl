@@ -1,0 +1,7 @@
+-- expect-exit: 70
+-- expect-defect: Z0925
+fn main()
+    ch = Channel.new()
+    ch.close()
+    ch.send(1)
+end

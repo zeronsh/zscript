@@ -1348,6 +1348,22 @@ infer_scc :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int, refining := false)
 				learned = true
 			}
 		}
+		if !learned {
+			// Nothing in the component determines these receivers. As numeric literals default
+			// to `Int`, a receiver whose method `List` has defaults to `List` (the collection
+			// almost every such call means), so a new std method of the same name on another
+			// type never breaks code that inferred `List` before (spec §2.7).
+			for a in c.ambiguous {
+				if node(&c.s, a.receiver).kind != .Var || a.span_lo in c.method_hints do continue
+				owners := c.methods[a.name]
+				has_list := false
+				for o in owners do if o == "List" do has_list = true
+				if has_list {
+					c.method_hints[a.span_lo] = "List"
+					learned = true
+				}
+			}
+		}
 		rewrote := c.linear_rewrote
 		c.linear_rewrote = false
 		if !learned && !rewrote do break

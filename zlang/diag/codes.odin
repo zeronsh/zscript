@@ -472,6 +472,18 @@ runtime or a host binding; please report it.`},
 	{"Z0927", "function in JSON (defect)", `Json.encode works on data: records, lists, maps, variants, strings, numbers,
 booleans, options and bytes. A function value has no JSON form. Encode the data
 the function would produce instead.`},
+	{"Z0925", "send on a closed channel (defect)", `A closed channel accepts no more items (spec §20.2): whoever closes it must be
+the last sender. Close it after the producers finish, typically when their
+scope ends:
+    Async.scope do
+        producers.each do |p| Async.spawn(=> p.run(ch)) end
+    end
+    ch.close()`},
+	{"Z0929", "receive on a closed channel (defect)", `receive() waits for an item, and a closed, empty channel will never have one.
+Consume with next(), which returns None at the end, or with each:
+    ch.each do |item| handle(item) end`},
+	{"Z0930", "bounded channel capacity (defect)", `Channel.bounded(n) holds up to n items before send waits, so n must be at
+least 1. Use Channel.new() for an unbounded channel.`},
 	{"Z0921", "file used after close (defect)", `The checker proves that a File is used only while its owner holds it and is
 closed exactly once (spec §6.5). This defect is the run-time backstop for what
 that proof does not cover yet: a file captured by a first-class closure or a

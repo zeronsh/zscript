@@ -1,0 +1,9 @@
+-- expect-codes: Z0210
+-- Neither Option nor Result is preferred: a receiver whose method List lacks stays ambiguous.
+fn first(x)
+    x.unwrapOr(0)
+end
+
+fn main()
+    print(first(Some(1)))
+end

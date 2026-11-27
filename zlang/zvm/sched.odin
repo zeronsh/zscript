@@ -40,6 +40,9 @@ Fiber :: struct {
 	wait_chan:  ^Chan_O,           // what a Waiting fiber waits on (so an interrupt can unhook it)
 	wait_fiber: ^Fiber,
 	wait_scope: ^Scope_O,
+	wait_next:  bool,         // waiting in `next` (gets an Option), not `receive`
+	send_val:   Val,          // the value a sender blocked on a full channel will send
+	pending_code: string,     // the code of `pending` ("" is Z0914)
 	parent:     ^Fiber,    // the fiber that spawned this one (stack traces cross fibers)
 	spawn_span: diag.Span,
 	spawn_file: int,
@@ -64,6 +67,9 @@ Chan_O :: struct {
 	items:   [dynamic]Val,
 	head:    int,
 	waiters: [dynamic]^Fiber,
+	senders: [dynamic]^Fiber, // a bounded channel's blocked senders, oldest first
+	cap:     int,             // 0: unbounded
+	closed:  bool,
 }
 
 Sched :: struct {
@@ -233,7 +239,7 @@ start_fiber :: proc(vm: ^VM, fb: ^Fiber) {
 	if fb.pending != "" {
 		// reported where the fiber waited (its `join`)
 		fb.state = .Running
-		vm.defect = Defect{code = "Z0914", message = fb.pending, span = fb.blocked_at, file = fb.blocked_in}
+		vm.defect = Defect{code = fb.pending_code != "" ? fb.pending_code : "Z0914", message = fb.pending, span = fb.blocked_at, file = fb.blocked_in}
 		return
 	}
 	if fb.cont == nil {
@@ -370,7 +376,10 @@ release_scope :: proc(vm: ^VM, sc: ^Scope_O) {
 // Removes a waiting fiber from whatever it waits on.
 @(private)
 unhook :: proc(vm: ^VM, fb: ^Fiber) {
-	if ch := fb.wait_chan; ch != nil do remove_fiber(&ch.waiters, fb)
+	if ch := fb.wait_chan; ch != nil {
+		remove_fiber(&ch.waiters, fb)
+		remove_fiber(&ch.senders, fb)
+	}
 	if f := fb.wait_fiber; f != nil do remove_fiber(&f.waiters, fb)
 	if sc := fb.wait_scope; sc != nil && sc.waiter == fb do sc.waiter = nil
 	remove_fiber(&vm.sched.timers, fb)
@@ -502,23 +511,36 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 		return set(vm, dest, UNIT)
 	case "status":
 		return set(vm, dest, vstr(fiber_status((^Fiber)(args[0].p))))
-	case "channel":
+	case "channel", "channelBounded":
 		ch := gc_new(Chan_O, .Chan)
 		ch.items = make([dynamic]Val, runtime.heap_allocator())
 		ch.waiters = make([dynamic]^Fiber, runtime.heap_allocator())
+		ch.senders = make([dynamic]^Fiber, runtime.heap_allocator())
+		if op == "channelBounded" {
+			if args[0].i < 1 {fail(vm, "Z0930", "a bounded channel holds at least 1 item, not %d", args[0].i); return false}
+			ch.cap = int(args[0].i)
+		}
 		return set(vm, dest, vptr(.Chan, ch))
 	case "send":
 		ch := (^Chan_O)(args[0].p)
+		if ch.closed {fail(vm, "Z0925", "send on a closed channel"); return false}
 		for len(ch.waiters) > 0 && ch.waiters[0].state != .Waiting do ordered_remove(&ch.waiters, 0)
 		if len(ch.waiters) > 0 {
 			w := ch.waiters[0]
 			ordered_remove(&ch.waiters, 0)
-			make_ready(vm, w, args[1])
+			make_ready(vm, w, w.wait_next ? ctor_val(vm, "Option.Some", args[1]) : args[1])
+			w.wait_next = false
+		} else if ch.cap > 0 && len(ch.items) - ch.head >= ch.cap {
+			// full: wait until a receiver makes room (backpressure)
+			s.current.send_val = args[1]
+			append(&ch.senders, s.current)
+			s.current.wait_chan = ch
+			return suspend(vm, .Waiting)
 		} else {
 			append(&ch.items, args[1])
 		}
 		return set(vm, dest, UNIT)
-	case "receive":
+	case "receive", "chanNext":
 		ch := (^Chan_O)(args[0].p)
 		if ch.head < len(ch.items) {
 			v := ch.items[ch.head]
@@ -527,11 +549,53 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 				clear(&ch.items)
 				ch.head = 0
 			}
-			return set(vm, dest, v)
+			// room for one blocked sender
+			for len(ch.senders) > 0 {
+				sd := ch.senders[0]
+				ordered_remove(&ch.senders, 0)
+				if sd.state != .Waiting do continue
+				append(&ch.items, sd.send_val)
+				sd.send_val = UNIT
+				make_ready(vm, sd, UNIT)
+				break
+			}
+			return set(vm, dest, op == "chanNext" ? ctor_val(vm, "Option.Some", v) : v)
+		}
+		if ch.closed {
+			if op == "chanNext" do return set(vm, dest, ctor_val(vm, "Option.None"))
+			fail(vm, "Z0929", "receive on a closed, empty channel")
+			return false
 		}
 		append(&ch.waiters, s.current)
 		s.current.wait_chan = ch
+		s.current.wait_next = op == "chanNext"
 		return suspend(vm, .Waiting)
+	case "chanClose":
+		ch := (^Chan_O)(args[0].p)
+		if !ch.closed {
+			ch.closed = true
+			for w in ch.waiters {
+				if w.state != .Waiting do continue
+				if w.wait_next {
+					w.wait_next = false
+					make_ready(vm, w, ctor_val(vm, "Option.None"))
+				} else {
+					w.pending = "the channel this fiber was receiving from was closed"
+					w.pending_code = "Z0929"
+					make_ready(vm, w, UNIT)
+				}
+			}
+			clear(&ch.waiters)
+			for sd in ch.senders {
+				if sd.state != .Waiting do continue
+				sd.pending = "the channel this fiber was sending to was closed"
+				sd.pending_code = "Z0925"
+				sd.send_val = UNIT
+				make_ready(vm, sd, UNIT)
+			}
+			clear(&ch.senders)
+		}
+		return set(vm, dest, UNIT)
 	case "open":
 		sc := gc_new(Scope_O, .Scope)
 		sc.children = make([dynamic]^Fiber, runtime.heap_allocator())

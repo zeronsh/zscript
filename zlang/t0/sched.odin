@@ -36,6 +36,9 @@ Fiber_T :: struct {
 	wait_chan:  ^Chan_T,
 	wait_fiber: ^Fiber_T,
 	wait_scope: ^Scope_T,
+	wait_next:  bool,
+	send_val:   Value,
+	pending_code: string,
 	parent:     ^Fiber_T, // the fiber that spawned this one (stack traces cross fibers)
 	spawn_span: diag.Span,
 	spawn_file: int
@@ -59,6 +62,9 @@ Chan_T :: struct {
 	items:   [dynamic]Value,
 	head:    int,
 	waiters: [dynamic]^Fiber_T,
+	senders: [dynamic]^Fiber_T,
+	cap:     int,
+	closed:  bool,
 }
 
 Sched :: struct {
@@ -209,7 +215,10 @@ release_scope :: proc(m: ^Machine, sc: ^Scope_T) {
 
 @(private)
 unhook :: proc(m: ^Machine, fb: ^Fiber_T) {
-	if ch := fb.wait_chan; ch != nil do remove_fiber(&ch.waiters, fb)
+	if ch := fb.wait_chan; ch != nil {
+		remove_fiber(&ch.waiters, fb)
+		remove_fiber(&ch.senders, fb)
+	}
 	if f := fb.wait_fiber; f != nil do remove_fiber(&f.waiters, fb)
 	if sc := fb.wait_scope; sc != nil && sc.waiter == fb do sc.waiter = nil
 	remove_fiber(&m.sched.timers, fb)
@@ -328,7 +337,7 @@ start_fiber :: proc(m: ^Machine, st: ^State, fb: ^Fiber_T) {
 	m.sched.current = fb
 	fb.state = .Running
 	if fb.pending != "" {
-		fail(m, "Z0914", fb.blocked_at, "%s", fb.pending)
+		fail(m, fb.pending_code != "" ? fb.pending_code : "Z0914", fb.blocked_at, "%s", fb.pending)
 		return
 	}
 	if fb.cont == nil {
@@ -446,20 +455,39 @@ native_async :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, op: string, args:
 		if fb.state == .Cancelled do status = "cancelled"
 		if fb.state == .Failed do status = "failed"
 		done(st, k, status)
-	case "channel":
-		done(st, k, new(Chan_T))
+	case "channel", "channelBounded":
+		ch := new(Chan_T)
+		if op == "channelBounded" {
+			if args[0].(i64) < 1 {
+				fail(m, "Z0930", e.span, "a bounded channel holds at least 1 item, not %d", args[0].(i64))
+				return
+			}
+			ch.cap = int(args[0].(i64))
+		}
+		done(st, k, ch)
 	case "send":
 		ch := args[0].(^Chan_T)
+		if ch.closed {
+			fail(m, "Z0925", e.span, "send on a closed channel")
+			return
+		}
 		for len(ch.waiters) > 0 && ch.waiters[0].state != .Waiting do ordered_remove(&ch.waiters, 0)
 		if len(ch.waiters) > 0 {
 			w := ch.waiters[0]
 			ordered_remove(&ch.waiters, 0)
-			make_ready(m, w, args[1])
+			make_ready(m, w, w.wait_next ? ctor("Option.Some", args[1]) : args[1])
+			w.wait_next = false
+		} else if ch.cap > 0 && len(ch.items) - ch.head >= ch.cap {
+			s.current.send_val = args[1]
+			append(&ch.senders, s.current)
+			s.current.wait_chan = ch
+			suspend(m, st, k, .Waiting, e.span)
+			return
 		} else {
 			append(&ch.items, args[1])
 		}
 		done(st, k, Unit_V{})
-	case "receive":
+	case "receive", "chanNext":
 		ch := args[0].(^Chan_T)
 		if ch.head < len(ch.items) {
 			v := ch.items[ch.head]
@@ -468,12 +496,56 @@ native_async :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, op: string, args:
 				clear(&ch.items)
 				ch.head = 0
 			}
-			done(st, k, v)
+			for len(ch.senders) > 0 {
+				sd := ch.senders[0]
+				ordered_remove(&ch.senders, 0)
+				if sd.state != .Waiting do continue
+				append(&ch.items, sd.send_val)
+				sd.send_val = nil
+				make_ready(m, sd, Unit_V{})
+				break
+			}
+			done(st, k, op == "chanNext" ? ctor("Option.Some", v) : v)
+			return
+		}
+		if ch.closed {
+			if op == "chanNext" {
+				done(st, k, ctor("Option.None"))
+				return
+			}
+			fail(m, "Z0929", e.span, "receive on a closed, empty channel")
 			return
 		}
 		append(&ch.waiters, s.current)
 		s.current.wait_chan = ch
+		s.current.wait_next = op == "chanNext"
 		suspend(m, st, k, .Waiting, e.span)
+	case "chanClose":
+		ch := args[0].(^Chan_T)
+		if !ch.closed {
+			ch.closed = true
+			for w in ch.waiters {
+				if w.state != .Waiting do continue
+				if w.wait_next {
+					w.wait_next = false
+					make_ready(m, w, ctor("Option.None"))
+				} else {
+					w.pending = "the channel this fiber was receiving from was closed"
+					w.pending_code = "Z0929"
+					make_ready(m, w, Unit_V{})
+				}
+			}
+			clear(&ch.waiters)
+			for sd in ch.senders {
+				if sd.state != .Waiting do continue
+				sd.pending = "the channel this fiber was sending to was closed"
+				sd.pending_code = "Z0925"
+				sd.send_val = nil
+				make_ready(m, sd, Unit_V{})
+			}
+			clear(&ch.senders)
+		}
+		done(st, k, Unit_V{})
 	case "open":
 		sc := new(Scope_T)
 		sc.owner = s.current
