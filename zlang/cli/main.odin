@@ -561,7 +561,21 @@ run_session :: proc(s: ^Session, labels: []string, json: bool, fuel: i64) -> int
 				strings.write_string(&b, "]}")
 				fmt.println(strings.to_string(b))
 			} else {
-				fmt.eprintf("error[Z0430]: %s\n  help: grant them (`--allow %s,%s`) or remove the code that needs them; `zl sig` shows where each effect comes from\n", msg, strings.join(allow_list[:], ",", context.temp_allocator), strings.join(denied[:], ",", context.temp_allocator))
+				// effects `zl run` grants by default were denied because `--allow` replaced the
+				// defaults: `+Name` adds a grant instead (the usual intent for `Process`, `Net`)
+				defaults_only := true
+				plus_shown := false
+				for d in denied do if slice.contains(check.NAMED_GRANTS, d) do defaults_only = false
+				if defaults_only {
+					plus := make([dynamic]string, context.temp_allocator)
+					for a in allow_list do if slice.contains(check.NAMED_GRANTS, a) do append(&plus, fmt.tprintf("+%s", a))
+					if len(plus) > 0 {
+						fmt.eprintf("error[Z0430]: %s\n  help: `--allow %s` adds to the default grants instead of replacing them; or grant them all (`--allow %s,%s`)\n", msg, strings.join(plus[:], ",", context.temp_allocator), strings.join(allow_list[:], ",", context.temp_allocator), strings.join(denied[:], ",", context.temp_allocator))
+						defaults_only = false
+						plus_shown = true
+					}
+				}
+				if !plus_shown do fmt.eprintf("error[Z0430]: %s\n  help: grant them (`--allow %s,%s`) or remove the code that needs them; `zl sig` shows where each effect comes from\n", msg, strings.join(allow_list[:], ",", context.temp_allocator), strings.join(denied[:], ",", context.temp_allocator))
 			}
 			return 4
 		}

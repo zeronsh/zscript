@@ -1,0 +1,15 @@
+-- run-args: --allow +Process
+-- Process.run waits by suspending its fiber (register 103): an enclosing Async.timeout fires,
+-- its own timeout option kills and reaps the child, and stdin and both outputs still work.
+fn main()
+    start = Clock.monotonic()
+    print(Async.timeout(Duration.ms(100), () => Process.run("sleep", ["5"]).code))
+    r = handle Process.run("sleep", ["5"], timeout: Some(Duration.ms(100))).code with
+        fn Fail.raise(e) -1 end
+    end
+    print(r)
+    print(Clock.monotonic().since(start).toMs() < 3000)
+    print(Process.run("cat", [], stdin: "fed through stdin").stdout)
+    print(Process.run("sh", ["-c", "echo out; echo err 1>&2; exit 3"]))
+    print(Process.run("true", [], stdin: "ignored").code)
+end

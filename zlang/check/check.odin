@@ -4,6 +4,7 @@ import "../diag"
 import "../syntax"
 import "../native"
 import "core:fmt"
+import "core:strconv"
 import "core:slice"
 import "core:strings"
 
@@ -225,6 +226,20 @@ expect_type :: proc(c: ^Checker, got, want: Type_Id, span: Span, what: string) -
 	gs := type_string(&c.s, got, &n)
 	d := err(c, "Z0301", span, "type mismatch in %s: expected `%s`, found `%s`", what, ws, gs)
 	add_mismatch_help(c, d, got, want)
+	g, w := node(&c.s, got), node(&c.s, want)
+	if g.kind == .Con && g.name == "Int" && w.kind == .Con && w.name == "Duration" {
+		// `Async.timeout(100, …)`: a duration carries its unit, and a bare number's unit is a
+		// guess (JavaScript's timers count milliseconds, Python's `sleep` seconds)
+		diag.with_help(d, "a `Duration` says its unit: `Duration.ms(n)`, `Duration.seconds(n)`, or `n.ms()`, `n.seconds()`")
+		src := c.sink.sources[c.sink.current].text
+		if int(span.hi) <= len(src) && span.lo < span.hi {
+			txt := src[span.lo:span.hi]
+			if _, isnum := strconv.parse_int(strings.trim_space(txt)); isnum {
+				diag.with_fix(d, fmt.tprintf("milliseconds: `Duration.ms(%s)`", txt), span, fmt.tprintf("Duration.ms(%s)", txt), .Review)
+				diag.with_fix(d, fmt.tprintf("seconds: `Duration.seconds(%s)`", txt), span, fmt.tprintf("Duration.seconds(%s)", txt), .Review)
+			}
+		}
+	}
 	return false
 }
 
@@ -1671,7 +1686,15 @@ solve_num_constraints :: proc(c: ^Checker) {
 			switch nc.kind {
 			case .Num:
 				d := err(c, "Z0305", nc.span, "arithmetic needs `Int` or `Float`, found `%s`", ts)
-				if name == "String" {
+				if name == "Time" || name == "Instant" {
+					// points in time: the difference is a Duration, and a point moves by a Duration
+					diag.with_help(d, "the time between two `%s`s is `later.since(earlier)` (a `Duration`); a `Time` moves by a duration with `t.add(Duration.seconds(5))`", name)
+					if b, isb := nc.expr.v.(syntax.Binary_E); nc.expr != nil && isb && b.op == .Minus {
+						src := c.sink.sources[nc.file].text
+						repl := fmt.tprintf("%s.since(%s)", src[b.lhs.span.lo:b.lhs.span.hi], src[b.rhs.span.lo:b.rhs.span.hi])
+						diag.with_fix(d, fmt.tprintf("write `%s`", repl), nc.expr.span, repl, .Machine)
+					}
+				} else if name == "String" {
 					diag.with_help(d, "concatenate strings with `++` or interpolation: \"{a}{b}\"")
 					if b, isb := nc.expr.v.(syntax.Binary_E); nc.expr != nil && isb && b.op == .Plus {
 						if op, found := operator_span(c, b.lhs.span.hi, b.rhs.span.lo, '+'); found {
@@ -2089,6 +2112,9 @@ synthesize_distinct_ops :: proc(c: ^Checker, m: ^syntax.Module) {
 			return false
 		}
 		T := td.name
+		// `Time` and `Instant` are points, not quantities: their difference is a `Duration`
+		// (`b.since(a)`) and a point moves by one (`t.add(d)`); adding two of them means nothing
+		if m.file == 0 && (T == "Time" || T == "Instant") do continue
 		src := ""
 		bin := [?][2]string{{"add", "+"}, {"sub", "-"}, {"mul", "*"}, {"div", "/"}, {"rem", "%"}}
 		for b in bin {

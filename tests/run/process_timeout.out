@@ -1,0 +1,6 @@
+None
+-1
+true
+fed through stdin
+{ code: 3, stderr: "err\n", stdout: "out\n" }
+0

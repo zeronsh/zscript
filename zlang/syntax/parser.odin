@@ -1308,9 +1308,15 @@ parse_do :: proc(p: ^Parser) -> ^Expr {
 
 @(private)
 is_lambda_parens :: proc(p: ^Parser) -> bool {
-	// at `(`: scan to matching `)` and check for `=>`
+	return is_lambda_parens_at(p, p.pos)
+}
+
+// Whether token `start` is the `(` of a lambda's parameter list: `(a, b) =>`.
+@(private)
+is_lambda_parens_at :: proc(p: ^Parser, start: int) -> bool {
+	if start >= len(p.toks) || p.toks[start].kind != .LParen do return false
 	depth := 0
-	for i := p.pos; i < len(p.toks); i += 1 {
+	for i := start; i < len(p.toks); i += 1 {
 		#partial switch p.toks[i].kind {
 		case .LParen: depth += 1
 		case .RParen:
@@ -1362,6 +1368,26 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 			lam := Lambda_E{}
 			append(&lam.params, Param{name = w, span = t.span})
 			skip_nl(p) // the body may start on the next line: `x =>⏎    long expression`
+			lam.body = parse_expr(p)
+			return new_expr(diag.span_join(t.span, lam.body.span), lam)
+		}
+		if w == "async" && (is_lambda_parens_at(p, p.pos + 1) || peek(p, 1).kind == .FatArrow) {
+			// `async (x) => …`: any function may wait, so the marker just goes
+			n := peek(p, 1)
+			advance(p)
+			d := diag.error(p.sink, "Z0111", t.span, "Zlang has no `async` functions: any function may wait")
+			diag.with_fix(d, "remove `async`", Span{t.span.lo, n.span.lo}, "", .Machine)
+			return parse_primary(p)
+		}
+		if w == "async" && starts_operand(peek(p, 1).kind) {
+			// `async work(x)` (a promise): Zlang's deferred computation is the block `=> work(x)`,
+			// which `Async.all`, `Async.spawn` and `Async.race` take
+			n := peek(p, 1)
+			advance(p)
+			d := diag.error(p.sink, "Z0111", t.span, "Zlang has no `async` expressions: a computation to run later is a block, `=> …`")
+			diag.with_help(d, "run blocks concurrently with `Async.all([=> a(), => b()])` or `Async.spawn(=> work())` inside `Async.scope`")
+			diag.with_fix(d, "write `=>`", Span{t.span.lo, n.span.lo}, "=> ", .Machine)
+			lam := Lambda_E{}
 			lam.body = parse_expr(p)
 			return new_expr(diag.span_join(t.span, lam.body.span), lam)
 		}

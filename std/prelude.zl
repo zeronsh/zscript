@@ -175,7 +175,6 @@ end
 --- Subprocesses (spec §20.2): `Process.run` for a program that finishes, `Process.exit` to
 --- end the whole program (cleanups still run). Granted only by name: `--allow Process`.
 effect Process
-    tryRun(cmd: String, args: List<String>, stdin: String, cwd: String, env: List<String>, timeoutMs: Int) -> Result<RunData, ProcessError>
     trySpawn(cmd: String, args: List<String>, cwd: String, env: List<String>) -> Result<Child, ProcessError>
     exit(code: Int) -> Never
     pid() -> Int
@@ -283,11 +282,6 @@ end
 --- `Reader` of its stdout and a `Writer` to its stdin; reading waits only this fiber.
 type Child
     ChildHandle(Int)
-end
-
---- The raw result of `Process.tryRun`: exit status, stdout, stderr.
-type RunData
-    RunData(Int, String, String)
 end
 
 --- Randomness (spec §20.2). The runtime's handler is xoshiro256** seeded from the OS, and
@@ -1819,15 +1813,61 @@ end
 --- Runs a program to completion with its arguments as a list (no shell, so no quoting),
 --- and returns its exit status and output. Fails with `ProcessError` only when the program
 --- can't be run or exceeds `timeout`; a nonzero status is data.
-fn Process.run(cmd: String, args: List<String>, opts: RunOptions) -> Output ! {Process, Fail<ProcessError>}
-    env = opts.env.keys().map(k => "{k}={opts.env.get(k).unwrapOr("")}")
-    ms = match opts.timeout with
-        Some(d) then d.toMs()
-        None then -1
+fn Process.run(cmd: String, args: List<String>, opts: RunOptions) -> Output ! {Process, Async, Fail<ProcessError | IoError>}
+    -- Built on `spawn`, so waiting for the program suspends only this fiber: other fibers,
+    -- and an enclosing `Async.timeout`, keep running.
+    c = Process.spawn(cmd, args, cwd: opts.cwd, env: opts.env)
+    match opts.timeout with
+        None then _collect(c, opts.stdin)
+        Some(limit) then
+            -- the race is written here, not with `Async.timeout`: fibers spawned into a scope
+            -- inside the owner's scope may borrow the `Child` (spec §6.5, register 103)
+            first = Async.scope do
+                done = Channel.new()
+                worker = Async.spawn do done.send(Some(_collect(c, opts.stdin))) end
+                timer = Async.spawn do
+                    Async.sleep(limit)
+                    done.send(None)
+                end
+                r = done.receive()
+                worker.cancel()
+                timer.cancel()
+                r
+            end
+            match first with
+                Some(output) then output
+                None then
+                    c.kill()
+                    fail(ProcessError.TimedOut(cmd))
+            end
     end
-    match Process.tryRun(cmd, args, opts.stdin, opts.cwd, env, ms) with
-        Ok(RunData(code, out, err)) then { code: code, stdout: out, stderr: err }
-        Err(e) then fail(e)
+end
+
+-- Feeds `stdin` and reads both outputs concurrently (no pipe fills up while another is
+-- waited on), then waits for the exit status. A program that doesn't read its input is
+-- not an error: the unread input is dropped.
+fn _collect(c: Child, stdin: String) -> Output ! {Async, Fail<IoError>}
+    Async.scope do
+        Async.spawn do
+            if not stdin.isEmpty() then
+                handle c.write(stdin.toBytes()) with
+                    fn Fail.raise(_) () end
+                end
+            end
+            c.closeStdin()
+        end
+        err = Async.spawn(=> _drain(() => c.stderr().read(65536), ""))
+        out = _drain(() => c.read(65536), "")
+        stderr = err.join()
+        { code: c.wait(), stdout: out, stderr: stderr }
+    end
+end
+
+-- Reads a stream to its end, as text (bytes as they came, like the program's output).
+fn _drain(next: () -> Option<Bytes> ! {Async, Fail<IoError>}, acc: String) -> String ! {Async, Fail<IoError>}
+    match next() with
+        Some(b) then _drain(next, acc ++ _raw(b))
+        None then acc
     end
 end
 
@@ -3667,6 +3707,41 @@ end
 
 fn Duration.add(a: Duration, b: Duration) -> Duration
     Duration(a.toNs() + b.toNs())
+end
+
+--- A duration as people read one (Go's form): `1.5s`, `250ms`, `3µs`, `40ns`, `1m30.5s`,
+--- `2h0m5s`, `0s`.
+fn Duration.show(d: Duration) -> String
+    ns = d.toNs()
+    if ns < 0 then
+        "-" ++ Duration.ns(0 - ns).show()
+    else if ns == 0 then
+        "0s"
+    else if ns < 1000 then
+        "{ns}ns"
+    else if ns < 1000000 then
+        _durationIn(ns, 1000, 3, "µs")
+    else if ns < 1000000000 then
+        _durationIn(ns, 1000000, 6, "ms")
+    else if ns < 60000000000 then
+        _durationIn(ns, 1000000000, 9, "s")
+    else
+        h = ns / 3600000000000
+        m = ns / 60000000000 % 60
+        secs = _durationIn(ns % 60000000000, 1000000000, 9, "s")
+        if h > 0 then "{h}h{m}m{secs}" else "{m}m{secs}" end
+    end
+end
+
+-- `n` in units of `unit` (10^digits), with the fraction's trailing zeros dropped.
+fn _durationIn(n: Int, unit: Int, digits: Int, suffix: String) -> String
+    whole = n / unit
+    frac = n % unit
+    if frac == 0 then
+        "{whole}{suffix}"
+    else
+        "{whole}.{_trimZeros(frac.toString().padStart(digits, "0"))}{suffix}"
+    end
 end
 
 --- Suspends this fiber for `d` (virtual time under the deterministic scheduler, so tests

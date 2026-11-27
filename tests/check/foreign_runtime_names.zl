@@ -1,0 +1,12 @@
+-- expect-codes: Z0203 Z0111 Z0305 Z0301
+-- Other languages' runtime vocabulary: Time.now (Clock.now), Promise.all (Async.all), an
+-- `async` expression (a block), the difference of two instants (`since`), and a bare number
+-- where a Duration is expected (the unit is a guess, so the fixes are for review).
+fn main()
+    start = Time.now()
+    results = Promise.all([1, 2].map(n => async n * 2))
+    a = Clock.monotonic()
+    elapsed = Clock.monotonic() - a
+    timed = Async.timeout(100, () => 1)
+    print("{start} {results} {elapsed} {timed}")
+end

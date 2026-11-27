@@ -166,17 +166,6 @@ unknown_name :: proc(c: ^Checker, span: Span, name: string) -> Type_Id {
 		return c.s.t_error
 	}
 	d := err(c, "Z0201", span, "unknown name `%s`", name)
-	if len(name) > 0 && name[0] >= 'a' && name[0] <= 'z' {
-		// `log.line(…)` for the effect `Log`: the type namespace is capitalized
-		up := fmt.tprintf("%c%s", name[0] - 32, name[1:])
-		_, is_eff := c.effects[up]
-		_, is_ty := c.types[up]
-		if is_eff || is_ty {
-			// for review: the name may be a module whose import failed, not the type
-			diag.with_fix(d, fmt.tprintf("capitalize: `%s`", up), span, up, .Review)
-			return c.s.t_error
-		}
-	}
 	switch name {
 	case "readFile", "writeFile", "appendFile", "readBytes", "writeBytes", "listDir":
 		// file functions live on `Fs`, with `Fs.mkdir`, `Fs.stat` and the rest
@@ -211,6 +200,17 @@ unknown_name :: proc(c: ^Checker, span: Span, name: string) -> Type_Id {
 	case "range":
 		diag.with_help(d, "ranges are written `a..b` (exclusive) or `a..=b` (inclusive)")
 		return c.s.t_error
+	}
+	if len(name) > 0 && name[0] >= 'a' && name[0] <= 'z' {
+		// `log.line(…)` for the effect `Log`: the type namespace is capitalized
+		up := fmt.tprintf("%c%s", name[0] - 32, name[1:])
+		_, is_eff := c.effects[up]
+		_, is_ty := c.types[up]
+		if is_eff || is_ty {
+			// for review: the name may be a module whose import failed, not the type
+			diag.with_fix(d, fmt.tprintf("capitalize: `%s`", up), span, up, .Review)
+			return c.s.t_error
+		}
 	}
 	if sug := diag.suggest(name, all_names(c)[:]); sug != "" {
 		diag.with_fix(d, fmt.tprintf("did you mean `%s`?", sug), span, sug, .Review)
@@ -557,6 +557,18 @@ foreign_static :: proc(name: string) -> (string, bool) {
 		return "exists", true
 	case "empty", "create", "make", "init", "newEmpty":
 		return "new", true
+	case "stringify", "dumps", "toJson", "to_string", "serialize":
+		return "encode", true
+	case "loads", "fromJson", "deserialize", "from_str":
+		return "decode", true
+	case "allSettled", "gather", "whenAll", "join_all", "joinAll", "WhenAll":
+		return "all", true
+	case "any", "whenAny", "WhenAny", "firstOf":
+		return "race", true
+	case "currentTimeMillis", "nanoTime", "time", "utcnow", "UtcNow", "Now":
+		return "now", true
+	case "exec", "execSync", "check_output", "call", "spawnSync", "system", "popen":
+		return "run", true
 	case "of", "from", "fromEntries", "fromPairs", "fromArray", "fromSeq":
 		return "fromList", true
 	}
@@ -721,6 +733,22 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 				return infer_call(c, e, v)
 			}
 		}
+		// `Time.now()`: `Time` is also its constructor, but a function has no methods, so this
+		// is a static function that doesn't exist
+		if id, ok := cv.object.v.(syntax.Ident_E); ok && is_upper(id.name) && id.name in c.ctor_names && id.name in c.types && !(fmt.tprintf("%s.%s", id.name, cv.name) in c.globals) && lookup_local(c, id.name) == nil {
+			statics := static_names(c, id.name)
+			d := err(c, "Z0203", cv.name_span, "`%s` has no function `%s`", id.name, cv.name)
+			if len(statics) > 0 do diag.with_note(d, "functions of `%s`: %s", id.name, strings.join(statics[:], ", ", context.temp_allocator))
+			if (id.name == "Time" || id.name == "Instant") && cv.name == "now" {
+				repl := id.name == "Time" ? "Clock.now" : "Clock.monotonic"
+				diag.with_help(d, "clocks are the `Clock` effect: `Clock.now()` is the wall-clock `Time`, `Clock.monotonic()` an `Instant` for measuring (`later.since(earlier)`)")
+				diag.with_fix(d, fmt.tprintf("use `%s`", repl), Span{cv.object.span.lo, cv.name_span.hi}, repl, .Machine)
+			} else {
+				suggest_static(d, cv.name_span, cv.name, statics[:])
+			}
+			for a in v.args do infer(c, a)
+			return s.t_error
+		}
 		// `T.f(args)`: a static function of type `T` (also when `T` names its constructor,
 		// as in `type Semaphore  Semaphore(...) end` with `fn Semaphore.new`)
 		if id, ok := cv.object.v.(syntax.Ident_E); ok && is_upper(id.name) && (!(id.name in c.ctor_names) || fmt.tprintf("%s.%s", id.name, cv.name) in c.globals) {
@@ -766,6 +794,30 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 					return s.t_error
 				}
 				if _, _, isg := resolve_global(c, id.name); !isg {
+					if zl, known := foreign_type(id.name); known && (zl in c.types || zl in c.effects) {
+						// `Promise.all(…)`, `JSON.parse(…)`, `Date.now()`: another language's name
+						d := err(c, "Z0203", cv.object.span, "unknown effect or type `%s`: Zlang's is `%s`", id.name, zl)
+						fname := cv.name
+						exists :: proc(c: ^Checker, owner, f: string) -> bool {
+							if ei, isfx := c.effects[owner]; isfx {
+								if _, isop := ei.ops[f]; isop do return true
+							}
+							return fmt.tprintf("%s.%s", owner, f) in c.globals
+						}
+						if !exists(c, zl, fname) {
+							if syn, oks := foreign_static(fname); oks && exists(c, zl, syn) do fname = syn
+						}
+						whole := Span{cv.object.span.lo, cv.name_span.hi}
+						if exists(c, zl, fname) {
+							diag.with_fix(d, fmt.tprintf("use `%s.%s`", zl, fname), whole, fmt.tprintf("%s.%s", zl, fname), .Machine)
+						} else {
+							statics := static_names(c, zl)
+							if len(statics) > 0 do diag.with_note(d, "functions of `%s`: %s", zl, strings.join(statics[:], ", ", context.temp_allocator))
+							diag.with_fix(d, fmt.tprintf("use `%s`", zl), cv.object.span, zl, .Review)
+						}
+						for a in v.args do infer(c, a)
+						return s.t_error
+					}
 					cands := make([dynamic]string, context.temp_allocator)
 					for k in c.effects do append(&cands, k)
 					d := err(c, "Z0203", id.name == "" ? e.span : cv.object.span, "unknown effect or type `%s`", id.name)
@@ -2294,4 +2346,36 @@ is_tuple_field :: proc(name: string) -> bool {
 	if len(name) < 2 || name[0] != '_' do return false
 	for c in name[1:] do if c < '0' || c > '9' do return false
 	return true
+}
+
+// Other languages' names for Zlang's types and effects.
+@(private)
+foreign_type :: proc(name: string) -> (string, bool) {
+	switch name {
+	case "Promise", "Task", "Future", "CompletableFuture", "Deferred", "Asyncio", "Concurrent":
+		return "Async", true
+	case "Date", "DateTime", "LocalDateTime", "System", "Stopwatch", "Timer", "Datetime":
+		return "Clock", true
+	case "JSON", "JSONSerializer", "JsonConvert", "Serde":
+		return "Json", true
+	case "HashMap", "Dictionary", "Dict", "TreeMap", "Hashtable", "Object":
+		return "Map", true
+	case "HashSet", "TreeSet":
+		return "Set", true
+	case "ArrayList", "Array", "Vec", "Vector", "Arrays", "Collections":
+		return "List", true
+	case "Subprocess", "ProcessBuilder", "Os", "Exec", "Command", "ChildProcess":
+		return "Process", true
+	case "File", "Files", "FileSystem", "Filesystem", "Io":
+		return "Fs", true
+	case "Paths", "PathLib", "Pathlib":
+		return "Path", true
+	case "Console", "Stdout":
+		return "Console", true
+	case "Math":
+		return "Float", true
+	case "Regexp", "RegExp", "Re", "Pattern":
+		return "Regex", true
+	}
+	return "", false
 }
