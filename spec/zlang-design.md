@@ -1772,7 +1772,7 @@ t.year/month/day/hour/minute/second/weekday   t.add(d)   t.since(u) -> Duration
 type Instant = distinct Int               -- monotonic; only differences are meaningful
 ```
 
-`Async.sleep` and `Async.timeout` take a `Duration`. `Time` is a UTC instant with the calendar computed in UTC (proleptic Gregorian, RFC 3339 and ISO 8601 for text). Local time uses the host's current UTC offset only (`t.toLocal()`); a full IANA time-zone database is a package, not std, because it costs hundreds of kilobytes (Go embeds one optionally, as `time/tzdata`, for the same reason). Under the deterministic scheduler, `Clock` reads virtual time in tests and simulations (§6.6), and `--trace` records it in real runs.
+`Async.sleep` and `Async.timeout` take a `Duration`. `Time` is a UTC instant with the calendar computed in UTC (proleptic Gregorian, RFC 3339 and ISO 8601 for text). Nanoseconds in an `Int` cover the years 1678 to 2261; arithmetic outside that range is an overflow defect, never a wrong date. Dates outside it are a `Date` value of the calendar library, not of `Time`. Local time uses the host's current UTC offset only (`t.toLocal()`); a full IANA time-zone database is a package, not std, because it costs hundreds of kilobytes (Go embeds one optionally, as `time/tzdata`, for the same reason). Under the deterministic scheduler, `Clock` reads virtual time in tests and simulations (§6.6), and `--trace` records it in real runs.
 
 **Random.**
 

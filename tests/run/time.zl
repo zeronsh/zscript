@@ -1,0 +1,23 @@
+-- Calendar time (spec §20.2): fields, RFC 3339 printing and parsing, strftime formatting.
+fn main()
+    t = Time.utc(2026, 11, 27, 9, 30, 5)
+    print(t)
+    print("{t.year()} {t.month()} {t.day()} {t.hour()} {t.minute()} {t.second()} {t.weekday()} {t.dayOfYear()}")
+    print(t.format("%a %d %b %Y %H:%M:%S %z (%A, %B, day %j, %%)"))
+    print(Time.utc(1970, 1, 1, 0, 0, 0).toNs())
+    print(Time.utc(1969, 12, 31, 23, 59, 59))
+    print(Time.utc(2000, 2, 29, 0, 0, 0).add(Duration.hours(24)))
+    print(Time.utc(1900, 3, 1, 0, 0, 0).weekday())
+    print(Time.parseIso("2026-11-27T09:30:05Z") == t)
+    print(Time.parseIso("2026-11-27T10:30:05+01:00") == t)
+    print(Time.parseIso("2026-11-27T09:30:05.25Z"))
+    print(Time.parseIso("2026-11-27T09:30:05.123456789Z").format("%H:%M:%S.%f"))
+    print(Time.parseIso("2026-11-27"))
+    handle print(Time.parseIso("2026-13-01")) with
+        fn Fail.raise(InvalidTime(s)) print("invalid: {s}") end
+    end
+    handle print(Time.parseIso("yesterday")) with
+        fn Fail.raise(InvalidTime(s)) print("invalid: {s}") end
+    end
+    print(Time.parseIso("2026-11-27T23:00:00-02:00").toIso())
+end
