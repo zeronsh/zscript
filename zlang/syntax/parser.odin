@@ -499,6 +499,10 @@ parse_fn :: proc(p: ^Parser, local: bool) -> ^Fn_Decl {
 		f.ret_ann = parse_type(p)
 		if accept(p, .Bang) do f.eff_ann = parse_row(p)
 		if python_def(p, f, start) do return f
+	} else if at(p, .Bang) && peek(p, 1).kind == .LBrace {
+		// `fn transfer(a, b) ! {Ledger, Fail<E>}`: the effects alone, the result inferred
+		advance(p)
+		f.eff_ann = parse_row(p)
 	}
 	stray_do(p, "a function")
 	saved_ret := p.fn_ret

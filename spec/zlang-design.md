@@ -302,7 +302,7 @@ end
 - The last expression of a block is its value.
 - Every `fn` declaration is generalized (rank-1). Recursive and mutually recursive groups are inferred as strongly connected components.
 - **Every call in tail position is a guaranteed tail call.** This holds for calls through closures and capabilities as well as direct calls, because loops are library functions and recursion is idiomatic. A call is *not* in tail position when an affine value's scope ends after it (§6.5), because the close has to run afterwards. `#tail` on a function makes that case an error instead of a silent loss of the guarantee.
-- Annotations are optional everywhere except for higher-rank parameters and polymorphic recursion.
+- Annotations are optional everywhere except for higher-rank parameters and polymorphic recursion. A signature may annotate parameters, the result (`-> T`), the effects (`! {Log, Fail<E>}`), or any of them alone: `fn transfer(a, b) ! {Ledger, Fail<BankError>}` fixes the effects and leaves the result inferred.
 
 ## 2.3 Variables: mutable value semantics
 

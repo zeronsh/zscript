@@ -1,0 +1,56 @@
+-- A ledger behind an effect, supplied by a handler with state (spec §4): `fn f(…) ! {Ledger,
+-- Fail<BankError>}` declares the effects without a result type, which is inferred.
+type Account = { id: String, balance: Int }
+
+type BankError
+    NoSuchAccount(String)
+    Insufficient(String, Int)
+end
+
+effect Ledger
+    load(id: String) -> Option<Account>
+    save(account: Account) -> Unit
+end
+
+handler MemoryLedger(seed: List<Account>): Ledger
+    accounts = Ref.new(Map.fromList(seed.map(a => (a.id, a))))
+    fn load(id) accounts.get().get(id) end
+    fn save(account) accounts.set(accounts.get().set(account.id, account)) end
+end
+
+fn account(id: String) -> Account ! {Ledger, Fail<BankError>}
+    match Ledger.load(id) with
+        Some(a) then a
+        None then fail(NoSuchAccount(id))
+    end
+end
+
+fn transfer(from: String, to: String, amount: Int) ! {Ledger, Fail<BankError>}
+    a = account(from)
+    b = account(to)
+    if a.balance < amount then fail(Insufficient(from, a.balance)) end
+    Ledger.save({ ...a, balance: a.balance - amount })
+    Ledger.save({ ...b, balance: b.balance + amount })
+end
+
+fn main()
+    seed = [{ id: "ann", balance: 100 }, { id: "bob", balance: 20 }]
+    result = handle
+        transfer("ann", "bob", 30)
+        transfer("bob", "ann", 500)
+        "done"
+    with MemoryLedger(seed)
+        fn Fail.raise(e) "failed: {e}" end
+    end
+    print(result)
+end
+
+test("a transfer moves money") do
+    final = handle
+        transfer("ann", "bob", 30)
+        [account("ann").balance, account("bob").balance]
+    with MemoryLedger([{ id: "ann", balance: 100 }, { id: "bob", balance: 0 }])
+        fn Fail.raise(_e) [] end
+    end
+    assertEq(final, [70, 30])
+end
