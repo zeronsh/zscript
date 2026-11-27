@@ -146,8 +146,9 @@ If_E :: struct {
 }
 
 Arm :: struct {
-	pat:  ^Pattern,
-	body: ^Expr,
+	pat:   ^Pattern,
+	guard: ^Expr, // `Pattern if cond then …`: the arm applies only when `cond` holds
+	body:  ^Expr,
 }
 
 Match_E :: struct {

@@ -123,8 +123,17 @@ format_source :: proc(src: string) -> (string, bool) {
 		if ft < 0 do continue
 		ti = ft
 		prev: syntax.Tok = .Newline
+		// on an arm line, an `if` before its `then` is a guard, not a block
+		arm_line := in_match_arms(stack[:]) && is_arm_line(toks[:], ft)
+		seen_then := false
 		for ti < len(toks) && toks[ti].kind != .Newline && toks[ti].kind != .EOF {
 			t := toks[ti]
+			if arm_line && !seen_then && t.kind == .If {
+				prev = t.kind
+				ti += 1
+				continue
+			}
+			if t.kind == .Then do seen_then = true
 			#partial switch t.kind {
 			case .Fn, .Do, .Effect, .Handler:
 				append(&stack, Entry{kind = .Block, indent = indent})
@@ -198,12 +207,19 @@ in_match_arms :: proc(stack: []Entry) -> bool {
 @(private)
 is_arm_line :: proc(toks: []syntax.Token, from: int) -> bool {
 	depth := 0
+	guard := false
 	for i := from; i < len(toks); i += 1 {
 		#partial switch toks[i].kind {
 		case .LParen, .LBracket, .LBrace: depth += 1
 		case .RParen, .RBracket, .RBrace: depth -= 1
 		case .Newline, .EOF: return false
-		case .If, .Assign, .Match, .Handle, .Do, .Fn, .FatArrow, .Else, .End: if depth == 0 do return false
+		case .If:
+			// a guard: `Pattern if cond then`
+			if depth == 0 {
+				if i == from || guard do return false
+				guard = true
+			}
+		case .Assign, .Match, .Handle, .Do, .Fn, .FatArrow, .Else, .End: if depth == 0 do return false
 		case .Then: if depth == 0 do return true
 		}
 	}

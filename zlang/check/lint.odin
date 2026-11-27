@@ -101,7 +101,10 @@ lint_expr :: proc(c: ^Checker, e: ^syntax.Expr, src: string) {
 	case syntax.Match_E:
 		lint_unwrap_or(c, e, &v, src)
 		lint_expr(c, v.scrutinee, src)
-		for a in v.arms do lint_expr(c, a.body, src)
+		for a in v.arms {
+			lint_expr(c, a.guard, src)
+			lint_expr(c, a.body, src)
+		}
 	case syntax.Block_E:
 		for st in v.stmts {
 			switch s in st {
@@ -165,7 +168,7 @@ lint_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, src: string) 
 // match o with Some(x) then x None then d end → o.unwrapOr(d)
 @(private)
 lint_unwrap_or :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Match_E, src: string) {
-	if len(v.arms) != 2 do return
+	if len(v.arms) != 2 || v.arms[0].guard != nil || v.arms[1].guard != nil do return
 	some_arm, none_arm := -1, -1
 	for arm, i in v.arms {
 		cp, ok := arm.pat.v.(syntax.Ctor_P)

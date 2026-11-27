@@ -59,6 +59,7 @@ label = if n > 0 then "pos" else if n < 0 then "neg" else "zero" end
 
 match shape with
     Circle(r) then 3.14159 * r * r
+    Rect(w, h) if w == h then w * w     -- a guard: the arm applies only when it holds
     Rect(w, h) then w * h
 end                                     -- must be exhaustive; `_ then ...` is the catch-all
 

@@ -1134,6 +1134,10 @@ infer_match :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Match_E, expected: 
 	for arm in v.arms {
 		mark := push_scope(c)
 		check_pattern(c, arm.pat, st)
+		if arm.guard != nil {
+			gt := infer(c, arm.guard)
+			expect_type(c, gt, s.t_bool, arm.guard.span, "a match guard (`Pattern if condition then …`)")
+		}
 		bt := infer(c, arm.body, result)
 		expect_type(c, bt, result, last_expr_span(arm.body), "a match arm (all arms must have the same type)")
 		pop_scope(c, mark)

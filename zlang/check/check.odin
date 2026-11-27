@@ -996,6 +996,7 @@ collect_expr :: proc(e: ^syntax.Expr, refs: ^map[string]bool, bound: ^map[string
 		for a in v.arms {
 			names := make([dynamic]string, context.temp_allocator)
 			pat_bind(a.pat, b, &names)
+			collect_expr(a.guard, refs, b)
 			collect_expr(a.body, refs, b)
 			for n in names do unbind(b, n)
 		}
@@ -1445,7 +1446,10 @@ origin_walk :: proc(c: ^Checker, e: ^syntax.Expr, label: string, skip_handled: b
 		return origin_walk(c, v.else_b, label, skip_handled)
 	case syntax.Match_E:
 		if sp, ok := origin_walk(c, v.scrutinee, label, skip_handled); ok do return sp, true
-		for a in v.arms do if sp, ok := origin_walk(c, a.body, label, skip_handled); ok do return sp, true
+		for a in v.arms {
+			if sp, ok := origin_walk(c, a.guard, label, skip_handled); ok do return sp, true
+			if sp, ok := origin_walk(c, a.body, label, skip_handled); ok do return sp, true
+		}
 	case syntax.Block_E:
 		for st in v.stmts {
 			switch s in st {

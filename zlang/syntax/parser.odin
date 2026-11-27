@@ -717,13 +717,21 @@ Terminators :: bit_set[Tok]
 @(private)
 line_is_arm :: proc(p: ^Parser) -> bool {
 	depth := 0
+	guard := false
 	for i := p.pos; i < len(p.toks); i += 1 {
 		k := p.toks[i].kind
 		#partial switch k {
 		case .LParen, .LBracket, .LBrace: depth += 1
 		case .RParen, .RBracket, .RBrace: depth -= 1
 		case .Newline, .EOF: return false
-		case .If, .Assign, .Match, .Handle, .Do, .Fn, .FatArrow: if depth == 0 do return false
+		case .If:
+			// `Pattern if cond then`: one guard, after the pattern (a line starting with `if`
+			// is an expression)
+			if depth == 0 {
+				if i == p.pos || guard do return false
+				guard = true
+			}
+		case .Assign, .Match, .Handle, .Do, .Fn, .FatArrow: if depth == 0 do return false
 		case .Then: if depth == 0 do return true
 		}
 	}
@@ -1306,6 +1314,8 @@ parse_match :: proc(p: ^Parser) -> ^Expr {
 		skip_nl(p)
 		if at(p, .End) || at(p, .EOF) do break
 		pat := parse_pattern(p)
+		guard: ^Expr
+		if accept(p, .If) do guard = parse_expr(p)
 		if at(p, .FatArrow) || at(p, .Arrow) || at(p, .Colon) {
 			t := advance(p)
 			d := diag.error(p.sink, "Z0110", t.span, "match arms are written `Pattern then ...`")
@@ -1314,7 +1324,7 @@ parse_match :: proc(p: ^Parser) -> ^Expr {
 			expect(p, .Then, "after the pattern")
 		}
 		body := parse_block_ex(p, {.End}, true)
-		append(&m.arms, Arm{pat = pat, body = body})
+		append(&m.arms, Arm{pat = pat, guard = guard, body = body})
 	}
 	e := expect(p, .End, "to close the `match`")
 	return new_expr(diag.span_join(start.span, e.span), m)

@@ -27,6 +27,7 @@ Frame_Kind :: enum u8 {
 	Interp,
 	Handle_Args, // evaluating named handler arguments
 	Handle_Init, // evaluating a named handler's initialization (spec §4.3)
+	Guard,       // evaluating a match arm's guard (`Pattern if cond then`)
 	Prompt,      // installed handler
 	Return_Global, // value of a top-level constant being computed
 	Fiber_Root,    // bottom frame of a fiber
@@ -602,15 +603,14 @@ apply_frame :: proc(m: ^Machine, st: ^State, f: ^Frame) {
 			ret(st, Unit_V{})
 		}
 	case .Match:
-		me := e.v.(syntax.Match_E)
-		for arm in me.arms {
-			aenv := new_env(m, f.env, f.env.caps, 2)
-			if match_pattern(arm.pat, v, aenv) {
-				go(st, arm.body, aenv, k)
-				return
-			}
+		try_arms(m, st, e, v, 0, f.env, k)
+	case .Guard:
+		// a guard returned: take the arm, or try the arms after it
+		if b, ok := v.(bool); ok && b {
+			go(st, e.v.(syntax.Match_E).arms[f.idx].body, f.env, k)
+			return
 		}
-		fail(m, "Z0909", e.span, "no match arm matched `%s` (a value from an older code generation?)", show(v))
+		try_arms(m, st, e, f.val, f.idx + 1, f.env.parent, k)
 	case .Callee:
 		ce := &e.v.(syntax.Call_E)
 		if len(ce.args) == 0 {
@@ -787,6 +787,25 @@ apply_value :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, f: Value, args: []
 }
 
 // ---------------------------------------------------------------- effects
+
+// Tries match arms from `from` on: the first whose pattern matches (and guard holds) runs.
+@(private)
+try_arms :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, v: Value, from: int, env: ^Env, k: ^Frame) {
+	me := e.v.(syntax.Match_E)
+	for i in from ..< len(me.arms) {
+		arm := me.arms[i]
+		aenv := new_env(m, env, env.caps, 2)
+		if match_pattern(arm.pat, v, aenv) {
+			if arm.guard != nil {
+				go(st, arm.guard, aenv, push(k, Frame{kind = .Guard, env = aenv, expr = e, idx = i, val = v}))
+				return
+			}
+			go(st, arm.body, aenv, k)
+			return
+		}
+	}
+	fail(m, "Z0909", e.span, "no match arm matched `%s` (a value from an older code generation?)", show(v))
+}
 
 // Builds the named handler instances (parameters bound), then runs their initializations.
 @(private)

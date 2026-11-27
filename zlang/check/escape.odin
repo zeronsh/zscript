@@ -90,6 +90,7 @@ esc_names :: proc(e: ^syntax.Expr, out: ^map[string]bool) {
 		esc_names(v.scrutinee, out)
 		for a in v.arms {
 			pat_names(a.pat, out)
+			esc_names(a.guard, out)
 			esc_names(a.body, out)
 		}
 	case syntax.Block_E:
@@ -250,7 +251,10 @@ esc_expr :: proc(x: ^Esc, e: ^syntax.Expr, pos: Pos) {
 		esc_expr(x, v.else_b, pos)
 	case syntax.Match_E:
 		esc_expr(x, v.scrutinee, .Neutral)
-		for a in v.arms do esc_expr(x, a.body, pos)
+		for a in v.arms {
+			esc_expr(x, a.guard, .Neutral)
+			esc_expr(x, a.body, pos)
+		}
 	case syntax.Block_E:
 		esc_block(x, &v, pos)
 	case syntax.Call_E:
@@ -428,7 +432,10 @@ collect_free :: proc(e: ^syntax.Expr, inside: map[string]bool, out: ^map[string]
 		collect_free(v.else_b, inside, out)
 	case syntax.Match_E:
 		collect_free(v.scrutinee, inside, out)
-		for a in v.arms do collect_free(a.body, inside, out)
+		for a in v.arms {
+			collect_free(a.guard, inside, out)
+			collect_free(a.body, inside, out)
+		}
 	case syntax.Block_E:
 		for st in v.stmts {
 			switch s in st {
@@ -481,7 +488,10 @@ collect_assigns :: proc(e: ^syntax.Expr, lambdas: ^[dynamic]Span, out: ^[dynamic
 		collect_assigns(v.else_b, lambdas, out)
 	case syntax.Match_E:
 		collect_assigns(v.scrutinee, lambdas, out)
-		for a in v.arms do collect_assigns(a.body, lambdas, out)
+		for a in v.arms {
+			collect_assigns(a.guard, lambdas, out)
+			collect_assigns(a.body, lambdas, out)
+		}
 	case syntax.Block_E:
 		for st in v.stmts {
 			switch s in st {

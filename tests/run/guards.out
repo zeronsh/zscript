@@ -1,0 +1,4 @@
+["negative", "zero", "even", "odd"]
+["square 2.0", "rect 1.0x3.0", "large circle", "circle"]
+Some((6, 2))
+["ok", "over"]

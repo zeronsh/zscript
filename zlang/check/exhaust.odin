@@ -286,7 +286,8 @@ check_exhaustive :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Match_E, scrut
 				diag.with_help(d, "remove it, or move it above the arm that covers it")
 			}
 		}
-		append(&rows, r)
+		// a guarded arm may decline any value, so it covers nothing
+		if arm.guard == nil do append(&rows, r)
 	}
 	w, found := missing(c, rows, 1)
 	if !found do return

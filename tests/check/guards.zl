@@ -1,0 +1,21 @@
+-- expect-codes: Z0301 Z0307
+fn sign(n)
+    -- the guarded arm may decline, so negative numbers are not covered
+    match n with
+        x if x < 0 then -1
+        0 then 0
+        x if x > 0 then 1
+    end
+end
+
+fn label(n)
+    match n with
+        x if x then "yes"
+        _ then "no"
+    end
+end
+
+fn main()
+    print(sign(3))
+    print(label(1))
+end

@@ -349,7 +349,7 @@ ctl_escapes :: proc(e: ^syntax.Expr, nested: bool) -> bool {
 		return ctl_escapes(v.cond, nested) || ctl_escapes(v.then_b, nested) || ctl_escapes(v.else_b, nested)
 	case syntax.Match_E:
 		if ctl_escapes(v.scrutinee, nested) do return true
-		for a in v.arms do if ctl_escapes(a.body, nested) do return true
+		for a in v.arms do if ctl_escapes(a.guard, nested) || ctl_escapes(a.body, nested) do return true
 	case syntax.Block_E:
 		for st in v.stmts {
 			switch s in st {
@@ -403,7 +403,10 @@ mark_loops :: proc(e: ^syntax.Expr) {
 		mark_loops(v.else_b)
 	case syntax.Match_E:
 		mark_loops(v.scrutinee)
-		for a in v.arms do mark_loops(a.body)
+		for a in v.arms {
+			mark_loops(a.guard)
+			mark_loops(a.body)
+		}
 	case syntax.Block_E:
 		for st in v.stmts {
 			switch s in st {
@@ -491,7 +494,10 @@ box_walk :: proc(e: ^syntax.Expr, inside: ^[dynamic]map[string]bool, bi: ^Box_In
 		box_walk(v.else_b, inside, bi)
 	case syntax.Match_E:
 		box_walk(v.scrutinee, inside, bi)
-		for a in v.arms do box_walk(a.body, inside, bi)
+		for a in v.arms {
+			box_walk(a.guard, inside, bi)
+			box_walk(a.body, inside, bi)
+		}
 	case syntax.Block_E:
 		for st in v.stmts {
 			switch s in st {
@@ -586,6 +592,7 @@ declared_in :: proc(e: ^syntax.Expr, out: ^map[string]bool) {
 			b := make([dynamic]string, context.temp_allocator)
 			pat_binders(a.pat, &b)
 			for n in b do out[n] = true
+			declared_in(a.guard, out)
 			declared_in(a.body, out)
 		}
 	case syntax.Call_E:
@@ -1083,7 +1090,7 @@ assigns :: proc(e: ^syntax.Expr, name: string) -> bool {
 		return assigns(v.cond, name) || assigns(v.then_b, name) || assigns(v.else_b, name)
 	case syntax.Match_E:
 		if assigns(v.scrutinee, name) do return true
-		for arm in v.arms do if assigns(arm.body, name) do return true
+		for arm in v.arms do if assigns(arm.guard, name) || assigns(arm.body, name) do return true
 	case syntax.Block_E:
 		for st in v.stmts {
 			switch s in st {
@@ -1348,6 +1355,12 @@ compile_match :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Match_E, dest: int, t
 		lmark := len(f.locals)
 		fails := make([dynamic]int, context.temp_allocator)
 		compile_pattern(f, arm.pat, s, &fails)
+		if arm.guard != nil {
+			gm := f.next
+			g := operand(f, arm.guard, nil)
+			append(&fails, emit(f, .JmpF, g, 0, 0, arm.guard.span))
+			f.next = gm
+		}
 		compile_expr(f, arm.body, dest, tail)
 		if !tail do append(&ends, emit(f, .Jmp, 0, 0, 0, arm.body.span)) // tail arms return
 		for j in fails do patch(f, j)
