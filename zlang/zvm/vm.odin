@@ -771,14 +771,19 @@ run :: proc(vm: ^VM) -> Val {
 			case .LeS:
 				regs[a] = vbool(strings.compare(as_str(regs[base + int(ins.b)]), as_str(regs[base + int(ins.c)])) <= 0)
 			case .ConcatS:
-				regs[a] = vstr(strings.concatenate({as_str(regs[base + int(ins.b)]), as_str(regs[base + int(ins.c)])}, context.temp_allocator))
+				o := gc_new(Str_O, .Str)
+				o.s = gc_concat(as_str(regs[base + int(ins.b)]), as_str(regs[base + int(ins.c)]))
+				regs[a] = vptr(.Str, o)
 			case .ConcatL:
+				// `xs ++ ys`: append ys at xs's frontier when possible (as `push` does)
 				x := as_list(regs[base + int(ins.b)])
 				y := as_list(regs[base + int(ins.c)])
-				items := gc_vals(len(x.items) + len(y.items))
-				copy(items, x.items)
-				copy(items[len(x.items):], y.items)
-				regs[a] = new_list(items)
+				r := regs[base + int(ins.b)]
+				if len(y.items) > 0 {
+					r = list_push(x, y.items[0])
+					for item in y.items[1:] do r = list_push(as_list(r), item)
+				}
+				regs[a] = r
 			case .Not:
 				regs[a] = vbool(!regs[base + int(ins.b)].b)
 			case .Jmp:

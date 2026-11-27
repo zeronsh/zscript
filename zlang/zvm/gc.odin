@@ -118,8 +118,35 @@ gc_frames :: proc(n: int) -> []Frame {
 gc_string :: proc(s: string) -> string {
 	if len(s) == 0 do return ""
 	p := gc_block(.Raw, len(s), len(s))
+	header_of(p).used = u32(len(s))
 	mem.copy(p, raw_data(s), len(s))
 	return string(([^]u8)(p)[:len(s)])
+}
+
+// `a ++ b` for strings (spec §20.3, frontier append): when `a` ends exactly where its block's
+// bytes end (no other string has appended past it) and there is room, `b` is written in place
+// and the result shares the block; `a` keeps its own length, so it is unchanged. Otherwise a
+// block with room to grow is allocated. Building a string by repeated `++` is amortized O(1)
+// per byte. Every string's bytes start at the start of their block.
+gc_concat :: proc(a, b: string) -> string {
+	if len(b) == 0 do return a
+	if len(a) > 0 {
+		h := header_of(raw_data(a))
+		if h.kind == .Raw && !h.perm && h.heap_id == heap.id && int(h.used) == len(a) && h.count - len(a) >= len(b) {
+			data := ([^]u8)(raw_data(a))
+			mem.copy(&data[len(a)], raw_data(b), len(b))
+			h.used += u32(len(b))
+			return string(data[:len(a) + len(b)])
+		}
+	}
+	n := len(a) + len(b)
+	cap := max(2 * n, 32)
+	p := gc_block(.Raw, cap, cap)
+	header_of(p).used = u32(n)
+	data := ([^]u8)(p)
+	if len(a) > 0 do mem.copy(data, raw_data(a), len(a))
+	mem.copy(&data[len(a)], raw_data(b), len(b))
+	return string(data[:n])
 }
 
 // ---------------------------------------------------------------- marking

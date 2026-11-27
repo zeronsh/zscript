@@ -1,0 +1,34 @@
+-- Frontier append (spec §20.3): `++` on strings and lists appends in place when nothing else
+-- has appended past the value, and older values keep their own contents.
+fn build(n, acc: String) -> String
+    if n == 0 then acc else build(n - 1, acc ++ "x") end
+end
+
+fn buildList(n, acc: List<Int>) -> List<Int>
+    if n == 0 then acc else buildList(n - 1, acc ++ [n]) end
+end
+
+fn main()
+    a = "ab"
+    b = a ++ "c"
+    c = a ++ "d"
+    print("{a} {b} {c}")
+    xs = [1]
+    ys = xs ++ [2]
+    zs = xs ++ [3]
+    print("{xs} {ys} {zs}")
+    print(build(3000, "").len())
+    print(buildList(3000, []).len())
+    -- sharing never leaks: every older version still reads its own prefix
+    base = "k"
+    v1 = base ++ "1"
+    v2 = v1 ++ "2"
+    v3 = v1 ++ "3"
+    print("{base} {v1} {v2} {v3}")
+    p = [0]
+    q1 = p ++ [1]
+    q2 = q1 ++ [2]
+    q3 = q1 ++ [9]
+    print("{p} {q1} {q2} {q3}")
+    print("" ++ "" ++ "z")
+end
