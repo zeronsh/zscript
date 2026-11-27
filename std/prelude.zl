@@ -3288,6 +3288,16 @@ fn String.words(s: String) -> List<String>
     str_split(s.replace("\t", " ").replace("\n", " ").replace("\r", " "), " ").filter(w => w != "")
 end
 
+--- The text after the first `n` characters (all of it when `n` ≤ 0, none past the end).
+fn String.drop(s: String, n: Int) -> String
+    s.slice(max(0, min(n, s.len())), s.len())
+end
+
+--- The first `n` characters.
+fn String.take(s: String, n: Int) -> String
+    s.slice(0, max(0, min(n, s.len())))
+end
+
 --- Upper-case copy.
 fn String.upper(s)
     str_to_upper(s)

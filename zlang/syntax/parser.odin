@@ -151,6 +151,26 @@ parse_item :: proc(p: ^Parser) -> (Item, bool) {
 		if text(p, t) == "enum" && peek(p, 1).kind == .Upper {
 			return foreign_enum(p), true
 		}
+		if (text(p, t) == "struct" || text(p, t) == "class" || text(p, t) == "record") && peek(p, 1).kind == .Upper && peek(p, 2).kind == .LBrace {
+			// Rust's, C's, Swift's `struct Person { name: String }`
+			kw := advance(p)
+			n := advance(p)
+			td := new(Type_Decl)
+			td.name = text(p, n)
+			foreign_struct(p, td, kw.span)
+			return td, true
+		}
+		if text(p, t) == "package" && peek(p, 1).kind == .Ident {
+			// Go's `package main`: a Zlang file is its own module
+			d := diag.error(p.sink, "Z0111", t.span, "Zlang has no `package` declaration: a file is a module, and `main` is where a program starts")
+			lo := t.span.lo
+			i := p.pos
+			for i < len(p.toks) && p.toks[i].kind != .Newline && p.toks[i].kind != .EOF do i += 1
+			hi := i < len(p.toks) ? p.toks[i].span.hi : prev_span(p).hi
+			diag.with_fix(d, "remove the line", Span{lo, hi}, "", .Machine)
+			skip_line(p)
+			return nil, false
+		}
 		if text(p, t) == "test" && peek(p, 1).kind == .String {
 			// `test "name"` (and `test "name" do`): Zlang writes `test("name") do`
 			start := advance(p)
@@ -288,7 +308,36 @@ parse_fn :: proc(p: ^Parser, local: bool) -> ^Fn_Decl {
 	expect(p, .LParen, "after the function name")
 	f.params = parse_params(p, .RParen)
 	close_paren := expect(p, .RParen, "to close the parameter list")
-	if at(p, .Colon) {
+	if at(p, .LParen) && peek(p).span.lo > close_paren.span.hi && go_results_ahead(p) {
+		// `(Person, error)` (Go): one result; failure is raised, not returned
+		open := advance(p)
+		types := make([dynamic]^Type_Expr, context.temp_allocator)
+		has_error := false
+		for !at(p, .RParen) && !at(p, .EOF) && !at(p, .Newline) {
+			if at(p, .Ident) && text(p, peek(p)) == "error" {
+				advance(p)
+				has_error = true
+			} else {
+				append(&types, parse_type(p))
+			}
+			if !accept(p, .Comma) do break
+		}
+		rp := expect(p, .RParen, "to close the result types")
+		d := diag.error(p.sink, "Z0110", diag.span_join(open.span, rp.span), "a Zlang function returns one value%s", has_error ? "; an error is raised with `fail(…)`, not returned" : ": return a tuple `(a, b)` or a record")
+		if has_error {
+			diag.with_help(d, "write `-> T` and raise failures with `fail(MyError(…))`: the caller's `x = f()` gets the value, and the failure goes to the nearest `handle … with fn Fail.raise(e) … end` (or out of `main`), so `if err != nil` disappears")
+		}
+		if len(types) == 1 do f.ret_ann = types[0]
+	} else if (at(p, .Ident) || at(p, .Upper)) && peek(p).span.lo > close_paren.span.hi && peek(p, 1).kind == .LBrace {
+		// `func f(a int) int {` (Go): the result type follows `->`
+		ty := advance(p)
+		mapped := foreign_prim(text(p, ty))
+		d := diag.error(p.sink, "Z0110", ty.span, "a function's result type follows `->`: `-> %s`", mapped)
+		diag.with_fix(d, fmt.tprintf("write `-> %s`", mapped), ty.span, fmt.tprintf("-> %s", mapped), .Machine)
+		te := new(Type_Expr)
+		te^ = Type_Expr{span = ty.span, v = Named_T{name = mapped}}
+		f.ret_ann = te
+	} else if at(p, .Colon) {
 		// `fn f(): Board` (TypeScript, Kotlin): the result type follows `->`
 		colon := advance(p)
 		d := diag.error(p.sink, "Z0110", colon.span, "a function's result type follows `->`")
@@ -344,7 +393,18 @@ parse_params :: proc(p: ^Parser, close: Tok) -> [dynamic]Param {
 		}
 		advance(p)
 		pr := Param{name = text(p, t), span = t.span}
-		if accept(p, .Colon) do pr.ann = parse_type(p)
+		if accept(p, .Colon) {
+			pr.ann = parse_type(p)
+		} else if (at(p, .Ident) || at(p, .Upper)) && close == .RParen {
+			// `line string` (Go): Zlang annotates `line: String`
+			ty := advance(p)
+			mapped := foreign_prim(text(p, ty))
+			d := diag.error(p.sink, "Z0110", ty.span, "a parameter's type follows a colon: `%s: %s`", pr.name, mapped)
+			diag.with_fix(d, fmt.tprintf("write `%s: %s`", pr.name, mapped), Span{t.span.lo, ty.span.hi}, fmt.tprintf("%s: %s", pr.name, mapped), .Machine)
+			te := new(Type_Expr)
+			te^ = Type_Expr{span = ty.span, v = Named_T{name = mapped}}
+			pr.ann = te
+		}
 		append(&ps, pr)
 		skip_nl(p)
 		if !accept(p, .Comma) do break
@@ -374,6 +434,12 @@ parse_type_decl :: proc(p: ^Parser) -> ^Type_Decl {
 	td.doc = doc_before(p, start.span.lo)
 	name, nm := decl_name(p, "type", "types")
 	td.name = nm
+	if at(p, .Ident) && (text(p, peek(p)) == "struct" || text(p, peek(p)) == "interface") && peek(p, 1).kind == .LBrace {
+		// Go's `type Person struct { Name string }`
+		advance(p)
+		foreign_struct(p, td, start.span)
+		return td
+	}
 	if accept(p, .Lt) {
 		for !at(p, .Gt) && !at(p, .EOF) {
 			t := advance(p)
@@ -987,8 +1053,39 @@ parse_stmt :: proc(p: ^Parser) -> Stmt {
 	if t.kind == .Fn && peek(p, 1).kind == .Ident {
 		return parse_fn(p, true)
 	}
+	if t.kind == .Ident && peek(p, 1).kind == .Comma && peek(p, 2).kind == .Ident {
+		// `value, err := f()` (Go), `a, b = pair` (Python): one name per assignment
+		k := p.pos + 2
+		for k + 2 < len(p.toks) && p.toks[k + 1].kind == .Comma && p.toks[k + 2].kind == .Ident do k += 2
+		after := p.toks[k + 1].kind
+		if after == .Assign || (after == .Colon && k + 2 < len(p.toks) && p.toks[k + 2].kind == .Assign) {
+			second := text(p, p.toks[p.pos + 2])
+			d := diag.error(p.sink, "Z0110", diag.span_join(t.span, p.toks[k].span), "Zlang assigns one name at a time")
+			if second == "err" || second == "error" || second == "ok" {
+				diag.with_help(d, "a function that can fail raises instead of returning an error: `%s = f()` gets the value, and `handle f() with fn Fail.raise(e) … end end` recovers (Go's `if err != nil`)", text(p, t))
+			} else {
+				diag.with_help(d, "take a tuple apart with `.0`, `.1`: `pair = f()`, then `pair.0`")
+			}
+			for p.pos <= k do advance(p)
+			advance(p)
+			if at(p, .Assign) do advance(p)
+			v := parse_expr(p)
+			l := new(Let_S)
+			l^ = Let_S{name = text(p, t), name_span = t.span, value = v, span = diag.span_join(t.span, v.span)}
+			return l
+		}
+	}
 	if t.kind == .Ident {
 		n1 := peek(p, 1)
+		if n1.kind == .Colon && peek(p, 2).kind == .Assign && n1.span.hi == peek(p, 2).span.lo {
+			// `x := e` (Go): Zlang declares by assigning
+			d := diag.error(p.sink, "Z0110", diag.span_join(n1.span, peek(p, 2).span), "Zlang declares a variable by assigning it: `%s = …`", text(p, t))
+			diag.with_fix(d, "write `=`", diag.span_join(n1.span, peek(p, 2).span), "=", .Machine)
+			p.toks[p.pos + 1].kind = .Newline // drop the `:` (re-read as `x = e`)
+			p.toks[p.pos + 1] = p.toks[p.pos]
+			advance(p)
+			n1 = peek(p, 1)
+		}
 		if n1.kind == .Assign {
 			advance(p)
 			advance(p)
@@ -1247,6 +1344,13 @@ parse_postfix :: proc(p: ^Parser) -> ^Expr {
 				}
 				continue
 			}
+			if at(p, .Upper) && peek(p, 1).kind != .Dot {
+				// `strings.Split(…)`, `p.Age` (Go's exported names are capitalized): read as
+				// written, so the checker can name the Zlang form
+				u := advance(p)
+				e = new_expr(diag.span_join(e.span, u.span), Field_E{object = e, name = text(p, u), name_span = u.span})
+				continue
+			}
 			name := expect_field_name(p, "after `.`")
 			e = new_expr(diag.span_join(e.span, name.span), Field_E{object = e, name = text(p, name), name_span = name.span})
 		case .LParen:
@@ -1285,7 +1389,11 @@ parse_postfix :: proc(p: ^Parser) -> ^Expr {
 			close := expect(p, .RParen, "to close the argument list")
 			e = new_expr(diag.span_join(e.span, close.span), c)
 		case .LBracket:
-			advance(p)
+			open := advance(p)
+			if at(p, .Colon) || slice_ahead(p) {
+				e = foreign_slice(p, e, open)
+				continue
+			}
 			idx := parse_expr(p)
 			close := expect(p, .RBracket, "to close the index")
 			e = new_expr(diag.span_join(e.span, close.span), Index_E{object = e, index = idx})
@@ -1652,6 +1760,10 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 	case .Upper:
 		advance(p)
 		name, span := qualified_ctor(p, t)
+		if at(p, .LBrace) && peek(p).span.lo == span.hi && (peek(p, 1).kind == .RBrace || ((peek(p, 1).kind == .Upper || peek(p, 1).kind == .Ident) && peek(p, 2).kind == .Colon)) {
+			// `Person{Name: x, Age: 3}` (Go, Rust): a typed record is built `Person({ name: x, age: 3 })`
+			return foreign_struct_literal(p, t, name, span)
+		}
 		return new_expr(span, Ident_E{name = name})
 	case .LParen:
 		if is_lambda_parens(p) {
@@ -2398,6 +2510,15 @@ for_each_header :: proc(p: ^Parser) -> (names: [dynamic]Token, start: int, paren
 	tk :: proc(p: ^Parser, i: int) -> Token {return i < len(p.toks) ? p.toks[i] : Token{kind = .EOF}}
 	word :: proc(p: ^Parser, i: int, w: string) -> bool {return tk(p, i).kind == .Ident && text(p, tk(p, i)) == w}
 	i := p.pos + 1
+	// `for _, x := range xs {` (Go): the value's name; `for x := range xs` too
+	if tk(p, i).kind == .Ident && tk(p, i + 1).kind == .Comma && tk(p, i + 2).kind == .Ident && tk(p, i + 3).kind == .Colon && tk(p, i + 4).kind == .Assign && word(p, i + 5, "range") && text(p, tk(p, i)) == "_" {
+		append(&names, tk(p, i + 2))
+		return names, i + 6, false, true
+	}
+	if tk(p, i).kind == .Ident && tk(p, i + 1).kind == .Colon && tk(p, i + 2).kind == .Assign && word(p, i + 3, "range") {
+		append(&names, tk(p, i))
+		return names, i + 4, false, true
+	}
 	if tk(p, i).kind == .Ident && word(p, i + 1, "in") {
 		append(&names, tk(p, i))
 		return names, i + 2, false, true
@@ -3229,4 +3350,215 @@ brace_if :: proc(p: ^Parser, start: Span, cond: ^Expr) -> ^Expr {
 	}
 	if close.kind == .RBrace do append(&p.sink.diags[di].fixes, fix)
 	return new_expr(diag.span_join(start, end_span), If_E{cond = cond, then_b = then_b, else_b = else_b})
+}
+
+// Other languages' primitive type names, as Zlang's.
+foreign_prim :: proc(w: string) -> string {
+	switch w {
+	case "f64", "f32", "double", "float", "float64", "float32", "number", "Double", "Number": return "Float"
+	case "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "int", "int64", "int32", "uint", "long", "Integer", "Long", "short": return "Int"
+	case "bool", "boolean", "Boolean": return "Bool"
+	case "string", "str", "String", "char": return "String"
+	}
+	return w
+}
+
+// A struct's body at `{` (Go, Rust, C, Swift, TypeScript): fields `Name string`, `name: Type`,
+// `pub name: Type,` or `int age;` become the record type's `name: Type` fields (names
+// lowercased, primitives mapped), with that machine rewrite to `type T … end`.
+@(private)
+foreign_struct :: proc(p: ^Parser, td: ^Type_Decl, start: Span) {
+	open := advance(p) // `{`
+	td.is_record = true
+	ok := true
+	lines := make([dynamic]string, context.temp_allocator)
+	lower :: proc(w: string) -> string {
+		if len(w) == 0 || w[0] < 'A' || w[0] > 'Z' do return w
+		// `Name` → `name`, `ID` → `id`, `URLPath` → `urlPath`
+		k := 0
+		for k < len(w) && w[k] >= 'A' && w[k] <= 'Z' do k += 1
+		if k > 1 && k < len(w) do k -= 1
+		return fmt.aprintf("%s%s", strings.to_lower(w[:k], context.temp_allocator), w[k:])
+	}
+	for {
+		skip_nl(p)
+		if at(p, .RBrace) || at(p, .EOF) do break
+		for at(p, .Ident) && (text(p, peek(p)) == "pub" || text(p, peek(p)) == "public" || text(p, peek(p)) == "let" || text(p, peek(p)) == "var" || text(p, peek(p)) == "readonly") do advance(p)
+		names := make([dynamic]Token, context.temp_allocator)
+		ty_name := ""
+		te: ^Type_Expr
+		t0, t1 := peek(p), peek(p, 1)
+		if (t0.kind == .Ident || t0.kind == .Upper) && t1.kind == .Colon {
+			// `name: Type` (Rust, Swift, TypeScript)
+			append(&names, advance(p))
+			advance(p)
+			te = parse_type(p)
+		} else if t0.kind == .Ident && foreign_prim(text(p, t0)) != text(p, t0) && (t1.kind == .Ident || t1.kind == .Upper) {
+			// `int age` (C, Java)
+			advance(p)
+			ty_name = foreign_prim(text(p, t0))
+			append(&names, advance(p))
+		} else if (t0.kind == .Ident || t0.kind == .Upper) && (t1.kind == .Ident || t1.kind == .Upper || t1.kind == .Comma || t1.kind == .LBracket || t1.kind == .Star) {
+			// `Name string`, `A, B int`, `Tags []string` (Go)
+			append(&names, advance(p))
+			for accept(p, .Comma) do if at(p, .Ident) || at(p, .Upper) do append(&names, advance(p))
+			if accept(p, .LBracket) {
+				expect(p, .RBracket, "in a slice type")
+				inner := advance(p)
+				ty_name = fmt.aprintf("List<%s>", foreign_prim(text(p, inner)))
+			} else {
+				accept(p, .Star) // a pointer is the value itself here
+				w := advance(p)
+				ty_name = foreign_prim(text(p, w))
+			}
+		} else {
+			ok = false
+			skip_line(p)
+			continue
+		}
+		for !at(p, .Newline) && !at(p, .RBrace) && !at(p, .EOF) do advance(p) // `,`, `;`, tags
+		for n in names {
+			fname := lower(text(p, n))
+			ty := te
+			ty_text := ty_name
+			if ty == nil {
+				ty = new(Type_Expr)
+				ty^ = Type_Expr{span = n.span, v = Named_T{name = ty_name}}
+				if strings.has_prefix(ty_name, "List<") {
+					inner := new(Type_Expr)
+					inner^ = Type_Expr{span = n.span, v = Named_T{name = ty_name[5:len(ty_name) - 1]}}
+					l := Named_T{name = "List"}
+					append(&l.args, inner)
+					ty^ = Type_Expr{span = n.span, v = l}
+				}
+			} else {
+				ty_text = p.src[te.span.lo - p.base:te.span.hi - p.base]
+				if nt, isn := te.v.(Named_T); isn && len(nt.args) == 0 {
+					mapped := foreign_prim(nt.name)
+					ty_text = mapped
+					ty.v = Named_T{name = mapped}
+				}
+			}
+			append(&td.fields, Field_T{name = fname, ty = ty, span = n.span})
+			append(&lines, fmt.tprintf("%s: %s", fname, ty_text))
+		}
+	}
+	close := expect(p, .RBrace, "to close the struct")
+	td.span = diag.span_join(start, close.span)
+	d := diag.error(p.sink, "Z0111", start, "Zlang has no `struct`: a record is `type %s` with one `name: Type` field per line", td.name)
+	diag.with_help(d, "Zlang's field names start with a lowercase letter; a record value is `{ name: \"Ada\", age: 36 }`")
+	if ok && len(lines) > 0 {
+		repl := fmt.tprintf("type %s\n    %s\nend", td.name, strings.join(lines[:], "\n    ", context.temp_allocator))
+		diag.with_fix(d, "rewrite as a record `type`", Span{start.lo, close.span.hi}, repl, .Machine)
+	}
+	_ = open
+}
+
+// `Person{Name: x}` at `{`: the record literal, typed by its constructor, field names in
+// Zlang's lowercase: `Person({ name: x })`.
+@(private)
+foreign_struct_literal :: proc(p: ^Parser, t: Token, name: string, span: Span) -> ^Expr {
+	open := advance(p)
+	r := Record_E{}
+	parts := make([dynamic]string, context.temp_allocator)
+	src :: proc(p: ^Parser, x: ^Expr) -> string {return p.src[x.span.lo - p.base:x.span.hi - p.base]}
+	skip_nl(p)
+	for !at(p, .RBrace) && !at(p, .EOF) {
+		f := advance(p)
+		fname := text(p, f)
+		if len(fname) > 0 && fname[0] >= 'A' && fname[0] <= 'Z' {
+			k := 0
+			for k < len(fname) && fname[k] >= 'A' && fname[k] <= 'Z' do k += 1
+			if k > 1 && k < len(fname) do k -= 1
+			fname = fmt.aprintf("%s%s", strings.to_lower(fname[:k], context.temp_allocator), fname[k:])
+		}
+		expect(p, .Colon, "after the field name")
+		v := parse_expr(p)
+		append(&r.fields, Field_Init{name = fname, span = f.span, value = v})
+		append(&parts, fmt.tprintf("%s: %s", fname, src(p, v)))
+		skip_nl(p)
+		if !accept(p, .Comma) do break
+		skip_nl(p)
+	}
+	close := expect(p, .RBrace, "to close the record")
+	repl := len(parts) == 0 ? fmt.tprintf("%s({{}})", name) : fmt.tprintf("%s({{ %s }})", name, strings.join(parts[:], ", ", context.temp_allocator))
+	if len(parts) == 0 {
+		// Go's zero value `Person{}`: a record with defaults is `Person({})`
+	}
+	d := diag.error(p.sink, "Z0110", open.span, "a typed record is built `%s({{ … }})`, with lowercase field names", name)
+	diag.with_fix(d, fmt.tprintf("write `%s`", repl), Span{t.span.lo, close.span.hi}, repl, .Machine)
+	c := Call_E{callee = new_expr(span, Ident_E{name = name})}
+	append(&c.args, new_expr(diag.span_join(open.span, close.span), r))
+	return new_expr(diag.span_join(span, close.span), c)
+}
+
+// Whether the bracket just opened holds a slice `a:b` (a `:` at depth 0 before `]`).
+@(private)
+slice_ahead :: proc(p: ^Parser) -> bool {
+	depth := 0
+	for i := p.pos; i < len(p.toks); i += 1 {
+		#partial switch p.toks[i].kind {
+		case .LParen, .LBracket, .LBrace: depth += 1
+		case .RParen, .RBrace: depth -= 1
+		case .RBracket:
+			if depth == 0 do return false
+			depth -= 1
+		case .Colon: if depth == 0 do return true
+		case .Newline, .EOF: return false
+		}
+	}
+	return false
+}
+
+// `xs[a:b]`, `xs[a:]`, `xs[:b]` (Python, Go): `xs.slice(a, b)`, `xs.drop(a)`, `xs.take(b)`.
+@(private)
+foreign_slice :: proc(p: ^Parser, obj: ^Expr, open: Token) -> ^Expr {
+	src :: proc(p: ^Parser, x: ^Expr) -> string {return p.src[x.span.lo - p.base:x.span.hi - p.base]}
+	lo, hi: ^Expr
+	if !at(p, .Colon) do lo = parse_expr(p)
+	expect(p, .Colon, "in the slice")
+	if !at(p, .RBracket) do hi = parse_expr(p)
+	close := expect(p, .RBracket, "to close the slice")
+	method := "slice"
+	args := make([dynamic]^Expr)
+	repl: string
+	o := src(p, obj)
+	switch {
+	case lo != nil && hi != nil:
+		append(&args, lo, hi)
+		repl = fmt.tprintf("%s.slice(%s, %s)", o, src(p, lo), src(p, hi))
+	case lo != nil:
+		method = "drop"
+		append(&args, lo)
+		repl = fmt.tprintf("%s.drop(%s)", o, src(p, lo))
+	case hi != nil:
+		method = "take"
+		append(&args, hi)
+		repl = fmt.tprintf("%s.take(%s)", o, src(p, hi))
+	case:
+		d := diag.error(p.sink, "Z0110", open.span, "`[:]` copies nothing in Zlang: values are immutable, so the value itself is the copy")
+		diag.with_fix(d, "remove `[:]`", Span{open.span.lo, close.span.hi}, "", .Machine)
+		return obj
+	}
+	d := diag.error(p.sink, "Z0110", open.span, "Zlang has no slice syntax: write `%s`", repl)
+	diag.with_fix(d, fmt.tprintf("write `%s`", repl), Span{obj.span.lo, close.span.hi}, repl, .Machine)
+	c := Call_E{callee = new_expr(open.span, Field_E{object = obj, name = method, name_span = open.span}), args = args}
+	return new_expr(diag.span_join(obj.span, close.span), c)
+}
+
+// Whether the `(` here opens Go's result list: its `)` is followed by the body's `{` (a body
+// that is just `()`, as in `fn noop() () end`, is not one).
+@(private)
+go_results_ahead :: proc(p: ^Parser) -> bool {
+	depth := 0
+	for i := p.pos; i < len(p.toks); i += 1 {
+		#partial switch p.toks[i].kind {
+		case .LParen: depth += 1
+		case .RParen:
+			depth -= 1
+			if depth == 0 do return i + 1 < len(p.toks) && p.toks[i + 1].kind == .LBrace
+		case .Newline, .EOF: return false
+		}
+	}
+	return false
 }

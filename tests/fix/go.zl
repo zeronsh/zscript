@@ -1,0 +1,34 @@
+// A Go-shaped draft without error returns: package, struct, func with Go parameters and a
+// brace body, :=, struct literals, strings.*, len, range loops, slices, fmt.Printf and
+// capitalized fields. zl fix alone turns it into a program that runs.
+package main
+
+type Point struct {
+    X int
+    Y int
+}
+
+func manhattan(a Point, b Point) int {
+    dx := a.X - b.X
+    dy := a.Y - b.Y
+    if dx < 0 {
+        dx = -dx
+    }
+    if dy < 0 {
+        dy = -dy
+    }
+    return dx + dy
+}
+
+func main() {
+    line := "1,2;4,6;0,0"
+    points := []
+    for _, pair := range strings.Split(line, ";") {
+        parts := strings.Split(pair, ",")
+        points = append(points, Point{X: strconv.Atoi(parts[0]).unwrap(), Y: strconv.Atoi(parts[1]).unwrap()})
+    }
+    for _, p := range points[1:] {
+        fmt.Printf("%d,%d is %d away\n", p.X, p.Y, manhattan(points[0], p))
+    }
+    fmt.Printf("%d points, last %v\n", len(points), points[len(points)-1])
+}

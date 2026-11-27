@@ -481,7 +481,7 @@ type_from_ann :: proc(c: ^Checker, te: ^syntax.Type_Expr, tvars: ^map[string]Typ
 		}
 		if _, ok := c.effects[t.name]; ok {
 			d := err(c, "Z0207", te.span, "`%s` is an effect, not a type", t.name)
-			diag.with_help(d, "effects appear after `!` in a function type: `() -> Unit ! {%s}`", t.name)
+			diag.with_help(d, "effects appear after `!` in a function type: `() -> Unit ! {{%s}}`", t.name)
 			return s.t_error
 		}
 		cands := make([dynamic]string, context.temp_allocator)
@@ -1016,7 +1016,12 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 			// closing a resource calls the prelude's `ensure` (linear.odin), which must be inferred first
 			if j, ok := index[prelude_key(c, "ensure")]; ok do append(&n.edges, j)
 		}
-		for r0 in refs {
+		// in a fixed order: the components' order (and so every diagnostic) must not depend on
+		// map iteration
+		ref_list := make([dynamic]string, 0, len(refs), context.temp_allocator)
+		for r in refs do append(&ref_list, r)
+		slice.sort(ref_list[:])
+		for r0 in ref_list {
 			r := r0
 			is_method := len(r) > 1 && r[0] == '.'
 			if is_method do r = r[1:]
@@ -1360,14 +1365,26 @@ collect_expr :: proc(e: ^syntax.Expr, refs: ^map[string]bool, bound: ^map[string
 	case syntax.Index_E:
 		collect_expr(v.object, refs, b)
 		collect_expr(v.index, refs, b)
+		refs[".at"] = true // `m[k]` on a map is `Map.at` (infer.odin)
 	case syntax.Call_E:
 		if f, isf := v.callee.v.(syntax.Field_E); isf {
 			collect_expr(f.object, refs, b)
 			// a method call may resolve to any `T.name` (or to the global `name`, UFCS); a
 			// plain call `name(x)` never reaches a method, so it gets no such edges
 			refs[fmt.tprintf(".%s", f.name)] = true
+			// and to whatever the checker rewrites it into (`append` → `push`,
+			// `strings.Split(s, ",")` → `s.split(",")`, `Response.json(…)` → `ofJson`): those
+			// targets must be inferred first like any other callee
+			rewrite_targets(f.name, refs)
+			if id, isid := f.object.v.(syntax.Ident_E); isid && len(id.name) > 0 && id.name[0] >= 'A' && id.name[0] <= 'Z' && len(f.name) > 0 {
+				refs[fmt.tprintf("%s.of%c%s", id.name, f.name[0] >= 'a' && f.name[0] <= 'z' ? f.name[0] - 32 : f.name[0], f.name[1:])] = true
+			}
 		} else {
 			collect_expr(v.callee, refs, b)
+			if id, isid := v.callee.v.(syntax.Ident_E); isid {
+				if id.name == "$index_set" do refs[".set"] = true // `m[k] = v` on a map
+				if id.name == "append" {refs[".push"] = true; refs[".concat"] = true}
+			}
 		}
 		for a in v.args do collect_expr(a, refs, b)
 	case syntax.Lambda_E:

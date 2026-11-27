@@ -153,7 +153,7 @@ require_member :: proc(c: ^Checker, eff: Type_Id, head: string, payload: Type_Id
 	if !unify(s, eff, row_ext(s, UNION_EFFECT, con(s, "$args", u), new_var(s, c.level, true))) {
 		n: Namer
 		d := err(c, "Z0404", span, "the errors `%s` reach here, but `Fail` is not allowed (effects in scope: `%s`)", head, type_string(s, eff, &n))
-		diag.with_help(d, "handle them, or add `Fail<%s>` to the function's `! {...}` annotation", head)
+		diag.with_help(d, "handle them, or add `Fail<%s>` to the function's `! {{...}}` annotation", head)
 		return
 	}
 	if !unify(s, u, row_ext(s, head, payload, new_var(s, c.level, true))) {
@@ -172,7 +172,7 @@ require_fail :: proc(c: ^Checker, eff, t: Type_Id, span: Span, ctor := "") {
 	if !unify(s, eff, row_ext(s, UNION_EFFECT, payload, new_var(s, c.level, true))) {
 		n: Namer
 		d := err(c, "Z0404", span, "raising `%s` is not allowed here (effects in scope: `%s`)", type_string(s, t, &n), type_string(s, eff, &n))
-		diag.with_help(d, "add `Fail<%s>` to the function's `! {...}` annotation, or remove the annotation", type_string(s, t, &n))
+		diag.with_help(d, "add `Fail<%s>` to the function's `! {{...}}` annotation, or remove the annotation", type_string(s, t, &n))
 		return
 	}
 	pn := node(s, payload)

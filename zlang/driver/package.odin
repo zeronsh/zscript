@@ -116,7 +116,7 @@ read_manifest :: proc(path: string, sink: ^diag.Sink = nil) -> (m: Manifest, ok:
 				dep := Dependency{name = df.name}
 				dr, isdr := df.value.v.(syntax.Record_E)
 				if !isdr {
-					bad(sink, path, text, df.value.span, fmt.tprintf("dependency `%s` is a record: `{ path: \"…\" }` or `{ url: \"…\", hash: \"sha256-…\" }`", df.name))
+					bad(sink, path, text, df.value.span, fmt.tprintf("dependency `%s` is a record: `{{ path: \"…\" }}` or `{{ url: \"…\", hash: \"sha256-…\" }}`", df.name))
 					return m, false
 				}
 				for x in dr.fields {

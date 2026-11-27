@@ -45,7 +45,7 @@ dis_proto :: proc(p: ^Program, pr: ^Proto, b: ^strings.Builder, seen: ^map[^Prot
 		case .GetField:
 			fmt.sbprintf(b, " r%d = r%d.%s", ins.a, ins.b, as_str(pr.consts[ins.c]))
 		case .NewRec, .UpdRec:
-			fmt.sbprintf(b, " r%d = { %s } from r%d", ins.a, strings.join(p.recs[ins.c].names, ", ", context.temp_allocator), ins.b)
+			fmt.sbprintf(b, " r%d = {{ %s }} from r%d", ins.a, strings.join(p.recs[ins.c].names, ", ", context.temp_allocator), ins.b)
 		case .LoadK:
 			fmt.sbprintf(b, " r%d = %s", ins.a, show(pr.consts[ins.b]))
 		case .LoadInt:

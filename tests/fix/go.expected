@@ -1,0 +1,33 @@
+-- A Go-shaped draft without error returns: package, struct, func with Go parameters and a
+-- brace body, :=, struct literals, strings.*, len, range loops, slices, fmt.Printf and
+-- capitalized fields. zl fix alone turns it into a program that runs.
+
+type Point
+    x: Int
+    y: Int
+end
+
+fn manhattan(a: Point, b: Point) -> Int
+    dx = a.x - b.x
+    dy = a.y - b.y
+    if dx < 0 then
+        dx = -dx
+    end
+    if dy < 0 then
+        dy = -dy
+    end
+    dx + dy
+end
+
+fn main()
+    line = "1,2;4,6;0,0"
+    points = []
+    line.split(";").each do |pair|
+        parts = pair.split(",")
+        points = points.push(Point({ x: parts[0].toInt().unwrap(), y: parts[1].toInt().unwrap() }))
+    end
+    points.drop(1).each do |p|
+        print("{p.x},{p.y} is {manhattan(points[0], p)} away")
+    end
+    print("{points.len()} points, last {points[points.len()-1]}")
+end

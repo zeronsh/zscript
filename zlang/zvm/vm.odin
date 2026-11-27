@@ -2231,7 +2231,7 @@ decode_as :: proc(vm: ^VM, n: native.Json_Node, sch: ^native.Schema, set: ^nativ
 				if has_payload && !(payload.kind == .Arr && len(payload.items) == 0) do return UNIT, expected(path, fmt.tprintf("`%s` without fields", name), payload)
 				return ctor_val(vm, c.key), ""
 			}
-			if !has_payload do return UNIT, fmt.tprintf("at %s: `%s` needs its fields: {\"%s\": [...]}", native.path_string(path, context.temp_allocator), name, name)
+			if !has_payload do return UNIT, fmt.tprintf("at %s: `%s` needs its fields: {{\"%s\": [...]}}", native.path_string(path, context.temp_allocator), name, name)
 			elems := payload.items
 			single := [1]native.Json_Node{payload}
 			if payload.kind != .Arr {

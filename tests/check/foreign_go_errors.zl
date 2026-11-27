@@ -1,0 +1,11 @@
+-- expect-codes: Z0110 Z0111 Z0201 Z0112
+-- Go's error model has no rewrite (Zlang raises typed errors with `fail`), but it is
+-- explained where it appears and doesn't cascade: `(T, error)` results, `v, err := f()`.
+func parse(s string) (int, error) {
+    n, err := strconv.Atoi(s)
+    return n, err
+}
+
+fn main()
+    print(parse("4"))
+end

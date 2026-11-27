@@ -171,6 +171,10 @@ for eng in vm t0; do
   if [[ "$(TZ=Europe/Berlin $ZL run tests/io/local_time.zl --engine $eng)" == "$(printf '2026-01-15 13:00 +0100\n14:00 +0200\n13')" ]]; then pass=$((pass+1)); echo "PASS local time [$eng]"; else fail=$((fail+1)); echo "FAIL local time [$eng]"; fi
 done
 # the checker answers malformed programs with diagnostics, never a crash (a fixed-seed sample)
+# differential fuzz (VM against T0) over generated programs, which are well-typed by
+# construction: an ill-typed one is a checker or parser regression, not noise
+gf=$(python3 tests/fuzz.py 40 1 2>&1 | tail -1)
+if [[ "$gf" == *" 0 mismatch, 0 skipped"* ]]; then pass=$((pass+1)); echo "PASS grammar fuzz ($gf)"; else fail=$((fail+1)); echo "FAIL grammar fuzz: $gf"; fi
 if python3 tests/mutfuzz.py 60 7 >/dev/null 2>&1; then pass=$((pass+1)); echo "PASS mutation fuzz"; else fail=$((fail+1)); echo "FAIL mutation fuzz (python3 tests/mutfuzz.py 60 7)"; fi
 # native extensions (spec §20.4): a C library providing a typed effect, loaded by name and path
 if command -v "${CC:-cc}" >/dev/null 2>&1; then
@@ -200,6 +204,8 @@ if command -v go >/dev/null 2>&1; then
   fi
   rm -rf "$oracle_dir"
 fi
+# format strings with arguments never hold a single `{`/`}` (Odin's fmt reads them)
+if python3 tests/fmt_braces.py >/dev/null; then pass=$((pass+1)); echo "PASS format braces"; else fail=$((fail+1)); echo "FAIL format braces"; python3 tests/fmt_braces.py | head -5; fi
 # zl fix never changes behaviour (spec §13.1, register 100): every run test, fixed in place
 # (a copy beside it, so its imports resolve), still prints its golden output
 fix_changed=0; fix_bad=""

@@ -380,6 +380,13 @@ field_type :: proc(c: ^Checker, obj: Type_Id, name: string, span: Span) -> Type_
 		d := err(c, "Z0208", span, "no field `%s` on `%s`", name, type_string(s, obj, &n))
 		if on.kind == .Record {
 			labels := row_labels(s, on.a)
+			// `p.Age` for the field `age` (Go's exported names): only the case differs
+			for l in labels {
+				if l != name && strings.to_lower(l, context.temp_allocator) == strings.to_lower(name, context.temp_allocator) {
+					diag.with_fix(d, fmt.tprintf("write `%s`", l), span, l, .Machine)
+					return s.t_error
+				}
+			}
 			diag.with_note(d, "available fields: %s", strings.join(labels[:], ", ", context.temp_allocator))
 			if sug := diag.suggest(name, labels[:]); sug != "" do diag.with_fix(d, fmt.tprintf("did you mean `%s`?", sug), span, sug, .Review)
 		}
@@ -719,6 +726,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 			cv.name = on.kind == .Con && on.name == "Map" ? "Map.set" : "list_set"
 			name = cv.name
 		}
+		if foreign_append(c, e, v, name) do return infer_call(c, e, v, expected)
 		if foreign_free_call(c, e, v, name) do return c.s.t_error
 		if l := lookup_local(c, name); l != nil {
 			if l.is_resume {
@@ -801,6 +809,8 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 			return fn.a
 		}
 	case syntax.Field_E:
+		if foreign_format_call(c, e, v) do return infer(c, e, expected)
+		if foreign_receiver_call(c, e, v) do return infer_call(c, e, v, expected)
 		if zl, path, ok := foreign_module_call(c, v.callee); ok {
 			// `os.path.join(a, b)`, `fs.readFileSync(p)`: another language's standard library
 			root := path[:strings.index_byte(path, '.')]
@@ -1206,7 +1216,7 @@ record_fits :: proc(s: ^Store, recv, want: Type_Id) -> bool {
 infer_record_construct :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, name: string, ti: Type_Info) -> Type_Id {
 	s := &c.s
 	if len(v.args) > 1 {
-		d := err(c, "Z0303", e.span, "`%s` takes one record: `%s({ field: value })`", name, name)
+		d := err(c, "Z0303", e.span, "`%s` takes one record: `%s({{ field: value }})`", name, name)
 		_ = d
 		for a in v.args do infer(c, a)
 		return s.t_error
@@ -2747,4 +2757,267 @@ foreign_module_call :: proc(c: ^Checker, callee: ^syntax.Expr) -> (zl: string, p
 	case:                                                                    return "", "", false
 	}
 	return zl, path, true
+}
+
+// The dotted name of a call through an unknown lowercase module (`strings.Split`), or "".
+@(private)
+foreign_path :: proc(c: ^Checker, callee: ^syntax.Expr) -> string {
+	parts := make([dynamic]string, context.temp_allocator)
+	cur := callee
+	for {
+		#partial switch v in cur.v {
+		case syntax.Field_E:
+			inject_at(&parts, 0, v.name)
+			cur = v.object
+			continue
+		case syntax.Ident_E:
+			if len(v.name) == 0 || v.name[0] < 'a' || v.name[0] > 'z' do return ""
+			if lookup_local(c, v.name) != nil do return ""
+			if _, _, g := resolve_global(c, v.name); g do return ""
+			if fa, hasf := c.aliases[c.cur_file]; hasf && v.name in fa do return ""
+			inject_at(&parts, 0, v.name)
+		case:
+			return ""
+		}
+		break
+	}
+	if len(parts) < 2 do return ""
+	return strings.join(parts[:], ".", context.temp_allocator)
+}
+
+// `strings.Split(s, ",")` (Go) and the like: a module function whose first argument is the
+// value it works on is a method of that value in Zlang: `s.split(",")`. Rewritten in place.
+@(private)
+foreign_receiver_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> bool {
+	path := foreign_path(c, v.callee)
+	if path == "" || len(v.args) == 0 do return false
+	method := ""
+	switch path {
+	case "strings.Split", "str.split":                     method = "split"
+	case "strings.TrimSpace", "str.strip":                 method = "trim"
+	case "strings.Contains":                               method = "contains"
+	case "strings.HasPrefix", "str.startswith":            method = "startsWith"
+	case "strings.HasSuffix", "str.endswith":              method = "endsWith"
+	case "strings.ToUpper", "str.upper":                   method = "upper"
+	case "strings.ToLower", "str.lower":                   method = "lower"
+	case "strings.Join":                                   method = "join"
+	case "strings.ReplaceAll", "strings.Replace":          method = "replace"
+	case "strings.Index":                                  method = "indexOf"
+	case "strings.Repeat":                                 method = "repeat"
+	case "strings.Fields":                                 method = "words"
+	case "strconv.Atoi", "strconv.ParseInt":               method = "toInt"
+	case "strconv.ParseFloat":                             method = "toFloat"
+	case "strconv.Itoa", "strconv.FormatInt":              method = "show"
+	case: return false
+	}
+	args := v.args[:]
+	if path == "strings.Replace" && len(args) == 4 do args = args[:3] // Go's count: Zlang replaces all
+	if (path == "strconv.ParseInt" || path == "strconv.ParseFloat" || path == "strconv.FormatInt") && len(args) > 1 do args = args[:1]
+	recv := expr_text(c, args[0])
+	#partial switch _ in args[0].v {
+	case syntax.Ident_E, syntax.Call_E, syntax.Field_E, syntax.Str_E, syntax.Index_E:
+	case: recv = fmt.tprintf("(%s)", recv)
+	}
+	rest := make([dynamic]string, context.temp_allocator)
+	for a in args[1:] do append(&rest, expr_text(c, a))
+	repl := method == "show" ? fmt.tprintf("show(%s)", expr_text(c, args[0])) : fmt.tprintf("%s.%s(%s)", recv, method, strings.join(rest[:], ", ", context.temp_allocator))
+	root := path[:strings.index_byte(path, '.')]
+	d := err(c, "Z0201", v.callee.span, "unknown name `%s`: `%s(…)` is a method in Zlang, `%s`", root, path, repl)
+	diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Machine)
+	if method == "toInt" || method == "toFloat" do diag.with_help(d, "`%s` is an `Option`: `None` when the text isn't a number (Go's `err`)", method)
+	if method == "show" {
+		v.callee = syntax.new_expr(v.callee.span, syntax.Ident_E{name = "show"})
+		resize(&v.args, 1)
+		return true
+	}
+	v.callee = syntax.new_expr(v.callee.span, syntax.Field_E{object = args[0], name = method, name_span = v.callee.span})
+	newargs := make([dynamic]^syntax.Expr)
+	for a in args[1:] do append(&newargs, a)
+	v.args = newargs
+	return true
+}
+
+// `fmt.Printf("%s: %d\n", name, n)` and `fmt.Sprintf`: Zlang strings interpolate, so the
+// verbs become holes (`%d` → `{n}`, `%.2f` → `{x:.2}`, `%5d` → `{n:>5}`, `%q` → `{s:?}`).
+// Printf becomes `print("…")` (exact when the format ends in a newline, which `print` adds).
+@(private)
+foreign_format_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> bool {
+	path := foreign_path(c, v.callee)
+	is_printf := path == "fmt.Printf"
+	is_sprintf := path == "fmt.Sprintf"
+	if (!is_printf && !is_sprintf) || len(v.args) == 0 do return false
+	lit, islit := v.args[0].v.(syntax.Str_E)
+	if !islit do return false
+	f := lit.value
+	text := strings.builder_make(context.temp_allocator)
+	parts := make([dynamic]^syntax.Expr)
+	piece := strings.builder_make(context.temp_allocator)
+	next := 1
+	ok := true
+	flush :: proc(piece: ^strings.Builder, parts: ^[dynamic]^syntax.Expr, span: Span) {
+		if strings.builder_len(piece^) > 0 {
+			append(parts, syntax.new_expr(span, syntax.Str_E{value = strings.clone(strings.to_string(piece^))}))
+			strings.builder_reset(piece)
+		}
+	}
+	i := 0
+	trailing_nl := strings.has_suffix(f, "\n")
+	body := is_printf && trailing_nl ? f[:len(f) - 1] : f
+	for i < len(body) {
+		ch := body[i]
+		if ch != '%' {
+			switch ch {
+			case '\n': strings.write_string(&text, "\\n")
+			case '\t': strings.write_string(&text, "\\t")
+			case '"':  strings.write_string(&text, "\\\"")
+			case '\\': strings.write_string(&text, "\\\\")
+			case '{':  strings.write_string(&text, "\\{")
+			case:      strings.write_byte(&text, ch)
+			}
+			strings.write_byte(&piece, ch)
+			i += 1
+			continue
+		}
+		if i + 1 < len(body) && body[i + 1] == '%' {
+			strings.write_byte(&text, '%')
+			strings.write_byte(&piece, '%')
+			i += 2
+			continue
+		}
+		// %[-][0][width][.prec]verb
+		j := i + 1
+		left := false
+		zero := false
+		if j < len(body) && body[j] == '-' {left = true; j += 1}
+		if j < len(body) && body[j] == '0' {zero = true; j += 1}
+		w0 := j
+		for j < len(body) && body[j] >= '0' && body[j] <= '9' do j += 1
+		width := body[w0:j]
+		prec := ""
+		if j < len(body) && body[j] == '.' {
+			p0 := j
+			j += 1
+			for j < len(body) && body[j] >= '0' && body[j] <= '9' do j += 1
+			prec = body[p0:j]
+		}
+		if j >= len(body) || next >= len(v.args) {ok = false; break}
+		verb := body[j]
+		spec := ""
+		switch verb {
+		case 'v', 's', 'd', 'f', 'g':
+		case 'q': spec = "?"
+		case 'x', 'X', 'b', 'o': spec = body[j:j + 1]
+		case: ok = false
+		}
+		if !ok do break
+		if width != "" do spec = fmt.tprintf("%s%s%s%s", left ? "<" : (zero ? "0" : ">"), width, prec, spec)
+		else if prec != "" do spec = fmt.tprintf("%s%s", prec, spec)
+		arg := v.args[next]
+		next += 1
+		strings.write_byte(&text, '{')
+		strings.write_string(&text, expr_text(c, arg))
+		if spec != "" {strings.write_byte(&text, ':'); strings.write_string(&text, spec)}
+		strings.write_byte(&text, '}')
+		flush(&piece, &parts, v.args[0].span)
+		if spec == "" {
+			append(&parts, arg)
+		} else {
+			fc := syntax.Call_E{callee = syntax.new_expr(arg.span, syntax.Ident_E{name = "format_value"})}
+			append(&fc.args, arg, syntax.new_expr(arg.span, syntax.Str_E{value = strings.clone(spec)}))
+			append(&parts, syntax.new_expr(arg.span, fc))
+		}
+		i = j + 1
+	}
+	if !ok || next != len(v.args) do return false
+	flush(&piece, &parts, v.args[0].span)
+	str := fmt.tprintf("\"%s\"", strings.to_string(text))
+	repl := is_printf ? fmt.tprintf("print(%s)", str) : str
+	d := err(c, "Z0201", v.callee.span, "unknown name `fmt`: Zlang strings interpolate, `%s`", repl)
+	diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, is_printf && !trailing_nl ? .Review : .Machine)
+	if is_printf && !trailing_nl do diag.with_help(d, "`print` ends the line; this format didn't")
+	interp := syntax.new_expr(v.args[0].span, syntax.Interp_E{parts = parts})
+	if is_sprintf {
+		e.v = interp.v
+	} else {
+		pc := syntax.Call_E{callee = syntax.new_expr(v.callee.span, syntax.Ident_E{name = "print"})}
+		append(&pc.args, interp)
+		e.v = pc
+	}
+	return true
+}
+
+// `append(xs, x)` (Go): `xs.push(x)`; several elements, `xs.concat([a, b])`. Rewritten in place.
+@(private)
+foreign_append :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, name: string) -> bool {
+	if name != "append" || len(v.args) < 2 || lookup_local(c, name) != nil do return false
+	if _, _, ok := resolve_global(c, name); ok do return false
+	recv := expr_text(c, v.args[0])
+	rest := make([dynamic]string, context.temp_allocator)
+	for a in v.args[1:] do append(&rest, expr_text(c, a))
+	repl := len(v.args) == 2 ? fmt.tprintf("%s.push(%s)", recv, rest[0]) : fmt.tprintf("%s.concat([%s])", recv, strings.join(rest[:], ", ", context.temp_allocator))
+	d := err(c, "Z0201", v.callee.span, "unknown name `append`: Zlang writes `%s`", repl)
+	diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Machine)
+	obj := v.args[0]
+	args := make([dynamic]^syntax.Expr)
+	if len(v.args) == 2 {
+		append(&args, v.args[1])
+		v.callee = syntax.new_expr(v.callee.span, syntax.Field_E{object = obj, name = "push", name_span = v.callee.span})
+	} else {
+		l := syntax.List_E{}
+		for a in v.args[1:] do append(&l.elems, a)
+		append(&args, syntax.new_expr(e.span, l))
+		v.callee = syntax.new_expr(v.callee.span, syntax.Field_E{object = obj, name = "concat", name_span = v.callee.span})
+	}
+	v.args = args
+	return true
+}
+
+// What a call of method `name` may be rewritten into by the checker (foreign names): method
+// references (`.push`) and static functions (`Fs.read`) the dependency graph must include.
+rewrite_targets :: proc(name: string, refs: ^map[string]bool) {
+	switch name {
+	case "length", "size", "count", "Count", "Length": for t in ([]string{".len"}) do refs[t] = true
+	case "forEach", "for_each", "foreach":              for t in ([]string{".each"}) do refs[t] = true
+	case "append", "add", "pushBack", "push_back":      for t in ([]string{".push", ".insert"}) do refs[t] = true
+	case "toUpperCase", "toUpper", "uppercase", "ToUpper": for t in ([]string{".upper"}) do refs[t] = true
+	case "toLowerCase", "toLower", "lowercase", "ToLower": for t in ([]string{".lower"}) do refs[t] = true
+	case "includes", "has", "contains_key", "containsKey", "hasKey", "contains", "has_key", "Contains": for t in ([]string{".contains", ".has"}) do refs[t] = true
+	case "toList", "items", "toArray", "pairs", "iter", "entrySet", "asList", "to_list", "toVec": for t in ([]string{".entries", ".toList"}) do refs[t] = true
+	case "put", "insert", "setItem":                    for t in ([]string{".set", ".insert"}) do refs[t] = true
+	case "delete", "erase", "del", "discard":           for t in ([]string{".remove"}) do refs[t] = true
+	case "extend", "addAll", "pushAll", "appendAll", "concatenate": for t in ([]string{".concat"}) do refs[t] = true
+	case "match", "exec", "search", "firstMatch":       for t in ([]string{".find"}) do refs[t] = true
+	case "test", "isMatch", "fullmatch":                for t in ([]string{".matches"}) do refs[t] = true
+	case "matchAll", "finditer", "findall", "allMatches", "scan": for t in ([]string{".findAll"}) do refs[t] = true
+	case "sort", "sorted":                              for t in ([]string{".sortBy", ".sort"}) do refs[t] = true
+	case "sortBy":                                      for t in ([]string{".sortWith"}) do refs[t] = true
+	case "split", "Split":                              for t in ([]string{".words", ".split"}) do refs[t] = true
+	case "Fields":                                      for t in ([]string{".words"}) do refs[t] = true
+	case "TrimSpace", "strip":                          for t in ([]string{".trim"}) do refs[t] = true
+	case "HasPrefix", "startswith":                     for t in ([]string{".startsWith"}) do refs[t] = true
+	case "HasSuffix", "endswith":                       for t in ([]string{".endsWith"}) do refs[t] = true
+	case "Join":                                        for t in ([]string{".join"}) do refs[t] = true
+	case "ReplaceAll", "Replace":                       for t in ([]string{".replace"}) do refs[t] = true
+	case "Index":                                       for t in ([]string{".indexOf"}) do refs[t] = true
+	case "Repeat":                                      for t in ([]string{".repeat"}) do refs[t] = true
+	case "Atoi", "ParseInt":                            for t in ([]string{".toInt"}) do refs[t] = true
+	case "ParseFloat":                                  for t in ([]string{".toFloat"}) do refs[t] = true
+	case "listdir", "readdirSync", "readdir", "scandir": for t in ([]string{"Fs.list"}) do refs[t] = true
+	case "ReadFile", "readFileSync":                    for t in ([]string{"Fs.read"}) do refs[t] = true
+	case "WriteFile", "writeFileSync":                  for t in ([]string{"Fs.write"}) do refs[t] = true
+	case "appendFileSync":                              for t in ([]string{"Fs.append"}) do refs[t] = true
+	case "exists", "existsSync":                        for t in ([]string{"Fs.exists"}) do refs[t] = true
+	case "isdir":                                       for t in ([]string{"Fs.isDir"}) do refs[t] = true
+	case "isfile":                                      for t in ([]string{"Fs.isFile"}) do refs[t] = true
+	case "makedirs", "MkdirAll", "mkdirpSync":          for t in ([]string{"Fs.mkdirAll"}) do refs[t] = true
+	case "rmtree", "RemoveAll", "rmSync":               for t in ([]string{"Fs.removeAll"}) do refs[t] = true
+	case "join", "Glob", "glob", "basename", "dirname", "splitext", "extname", "Base", "Dir", "Ext":
+		for t in ([]string{"Path.join", "Path.base", "Path.dir", "Path.ext", "Fs.glob"}) do refs[t] = true
+	case "getenv", "Getenv":                            for t in ([]string{"Env.get"}) do refs[t] = true
+	case "dumps", "Marshal", "stringify":               for t in ([]string{"Json.encode"}) do refs[t] = true
+	case "loads", "Unmarshal":                          for t in ([]string{"Json.parse"}) do refs[t] = true
+	case "json":                                        for t in ([]string{"Response.ofJson"}) do refs[t] = true
+	case "text":                                        for t in ([]string{"Response.ofText"}) do refs[t] = true
+	}
+	for t in ([]string{}) do refs[t] = true
 }
