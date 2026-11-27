@@ -26,6 +26,9 @@ Obj_Kind :: enum u8 {
 	Cont,
 	Caps,
 	Inst,
+	Fiber,
+	Chan,
+	Scope,
 }
 
 Header :: struct {
@@ -179,6 +182,23 @@ trace :: proc(h: ^Header) {
 		i := (^Inst)(p)
 		mark_ptr(i.clause_caps)
 		for cl in i.clauses do mark_ptr(cl.clo)
+	case .Fiber:
+		fb := (^Fiber)(p)
+		mark_ptr(fb.body)
+		mark_ptr(fb.cont)
+		mark_val(fb.result)
+		mark_val(fb.resume_val)
+		for w in fb.waiters do mark_ptr(w)
+		for sc in fb.scopes do mark_ptr(sc)
+		mark_ptr(fb.scope)
+	case .Chan:
+		ch := (^Chan_O)(p)
+		for v in ch.items do mark_val(v)
+		for w in ch.waiters do mark_ptr(w)
+	case .Scope:
+		sc := (^Scope_O)(p)
+		for ch in sc.children do mark_ptr(ch)
+		mark_ptr(sc.waiter)
 	}
 }
 
@@ -213,7 +233,19 @@ gc_collect :: proc(vm: ^VM) {
 			prev = &h.next
 		} else {
 			prev^ = next
-			if h.kind == .Inst do delete((^Inst)(rawptr(uintptr(h) + size_of(Header))).clauses)
+			obj := rawptr(uintptr(h) + size_of(Header))
+			#partial switch h.kind {
+			case .Inst:
+				delete((^Inst)(obj).clauses)
+			case .Fiber:
+				delete((^Fiber)(obj).waiters)
+				delete((^Fiber)(obj).scopes)
+			case .Chan:
+				delete((^Chan_O)(obj).items)
+				delete((^Chan_O)(obj).waiters)
+			case .Scope:
+				delete((^Scope_O)(obj).children)
+			}
 			mem.free(h, runtime.heap_allocator())
 		}
 		h = next
@@ -242,6 +274,9 @@ obj_size :: proc(h: ^Header) -> int {
 	case .Cont:   return size_of(Header) + size_of(Cont_O)
 	case .Caps:   return size_of(Header) + size_of(Caps)
 	case .Inst:   return size_of(Header) + size_of(Inst)
+	case .Fiber:  return size_of(Header) + size_of(Fiber)
+	case .Chan:   return size_of(Header) + size_of(Chan_O)
+	case .Scope:  return size_of(Header) + size_of(Scope_O)
 	}
 	return size_of(Header)
 }

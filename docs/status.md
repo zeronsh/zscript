@@ -30,7 +30,8 @@ The spec (`spec/zlang-design.md`) describes the design. This file describes the 
 | T0 reclaims memory | Popped frames are recycled; environments and values are never freed (one process arena) | T0 is the oracle, not a production tier. Perceus belongs to the real tiers. In practice about 0.5 KB per function call. |
 | ZVM memory (§10) | Precise mark-sweep collection at instruction safepoints: objects carry headers, roots are the live register window, frames, capability chains, continuations and cached values, and stale registers are cleared at every collection. Verified with `ZVM_GC_STRESS=1` (collect at every safepoint) under AddressSanitizer across the suite. **Deviation:** the spec calls for Perceus RC with reuse and no tracing collector. | Perceus needs ownership analysis on a Core IR; the collector is the interim. |
 | ZBC as a serialized, verified artifact (§8.7); T1 generated interpreter; T2/T3 | The bytecode exists only in memory | Spec §18 M3 and M6–M7. |
-| Concurrency, fibers, hot reload, embedding ABI | Not started | Spec §18 milestones M4, M5 and M8. |
+| Fibers and structured concurrency (§6) | Root effect `Async`: `spawn`, `join`, `yield`, `sleep`, `now`, `cancel`, `status`, unbounded channels, `Async.scope` (waits for its children), `Async.all`; the program is the root scope. Suspended fibers are frozen continuations on the shared register stack, resumed one-shot. Scheduling is deterministic (FIFO plus a virtual clock; `--real-time` really sleeps). Deadlock is defect Z0915 and points at a waiting fiber. Identical semantics in both engines. | Cancellation is cooperative only at suspension points, and a scope does *not* yet cancel its siblings when one fails (§6.2 fail-fast); single worker thread; no I/O effects yet. |
+| Hot reload, embedding ABI | Not started | Spec §18 milestones M5 and M8. |
 
 ## Measurements (this machine, 2026-11-27; `/usr/bin/time`, single runs)
 

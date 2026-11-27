@@ -1,0 +1,37 @@
+-- Fibers and structured concurrency (spec §6): deterministic scheduling, virtual time.
+fn worker(name: String, delay, log: Channel<String>)
+    Async.sleep(delay)
+    log.send("{name} woke at {Async.now()}")
+    name.len()
+end
+
+fn producer(ch: Channel<Int>, n)
+    for(0..n) do |i|
+        ch.send(i * 10)
+        Async.yield()
+    end
+end
+
+fn main()
+    log = Channel.new()
+    a = Async.spawn do worker("slow", 30, log) end
+    b = Async.spawn do worker("fast", 10, log) end
+    print(a.join() + b.join())
+    print(log.receive())
+    print(log.receive())
+    -- a scope returns only after every fiber spawned inside it has finished
+    total = Async.scope do
+        ch = Channel.new()
+        _p = Async.spawn do producer(ch, 4) end
+        ch.receive() + ch.receive() + ch.receive() + ch.receive()
+    end
+    print(total)
+    print(Async.all([=> 1 + 1, => 2 * 3, => 10]))
+    c = Async.spawn do
+        Async.sleep(1000)
+        "never"
+    end
+    c.cancel()
+    print(c.status())
+    print("elapsed {Async.now()}")
+end

@@ -30,6 +30,8 @@ Value :: union {
 	^Closure_V,
 	^Cont_V,
 	^Ref_V,
+	^Fiber_T,
+	^Chan_T,
 }
 
 Ref_V :: struct {
@@ -187,6 +189,10 @@ write_value :: proc(b: ^strings.Builder, v: Value, top: bool) {
 		strings.write_string(b, "Ref(")
 		write_value(b, x.value, false)
 		strings.write_byte(b, ')')
+	case ^Fiber_T:
+		strings.write_string(b, "<fiber>")
+	case ^Chan_T:
+		strings.write_string(b, "<channel>")
 	}
 }
 
@@ -235,6 +241,12 @@ values_equal :: proc(a, b: Value) -> bool {
 	case ^Ref_V:
 		y, ok := b.(^Ref_V)
 		return ok && x == y
+	case ^Fiber_T:
+		y, ok := b.(^Fiber_T)
+		return ok && x == y
+	case ^Chan_T:
+		y, ok := b.(^Chan_T)
+		return ok && x == y
 	}
 	return false
 }
@@ -250,7 +262,7 @@ compare :: proc(a, b: Value) -> int {
 	case string:
 		y := b.(string)
 		return strings.compare(x, y)
-	case Unit_V, bool, ^List_V, ^Record_V, ^Ctor_V, ^Closure_V, ^Cont_V, ^Ref_V:
+	case Unit_V, bool, ^List_V, ^Record_V, ^Ctor_V, ^Closure_V, ^Cont_V, ^Ref_V, ^Fiber_T, ^Chan_T:
 	}
 	return 0
 }

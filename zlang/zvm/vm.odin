@@ -43,6 +43,7 @@ Frame :: struct {
 	serial:     u64, // prompt: boxes newer than this belong to the computation above it
 	wait:       int, // register receiving a perform's result (relative)
 	stop:       bool, // returning from this frame ends the current `run`
+	fiber_root: bool, // the bottom frame of a fiber
 }
 
 Cont_O :: struct {
@@ -73,6 +74,7 @@ VM :: struct {
 	high_water: int, // highest register window end since the last collection
 	scratch:   [dynamic]Val,
 	safepoints: int,
+	sched:     Sched,
 }
 
 @(private)
@@ -86,8 +88,17 @@ gc_initial_threshold :: proc() -> int {
 	return 8 << 20
 }
 
-// Extra GC roots (fibers, when present).
-mark_extra_roots :: proc(vm: ^VM) {}
+// Extra GC roots: every fiber the scheduler knows about.
+mark_extra_roots :: proc(vm: ^VM) {
+	s := &vm.sched
+	mark_ptr(s.current)
+	mark_ptr(s.main)
+	mark_val(s.main_result)
+	for fb in s.live do mark_ptr(fb)
+	for fb in s.queue do mark_ptr(fb)
+	for fb in s.timers do mark_ptr(fb)
+	for sc in s.scopes do mark_ptr(sc)
+}
 
 STACK_REGS :: 1 << 20 // 16 MiB of registers; exceeding it is a defect, never corruption
 
@@ -101,7 +112,9 @@ vm_init :: proc(vm: ^VM, p: ^Program) {
 	heap.perm_mode = true
 	console := gc_new(Inst, .Inst)
 	console^ = Inst{effect = "Console", native = true}
-	vm.root_caps = push_cap(nil, "Console", console)
+	async := gc_new(Inst, .Inst)
+	async^ = Inst{effect = "Async", native = true}
+	vm.root_caps = push_cap(push_cap(nil, "Console", console), "Async", async)
 	heap.perm_mode = false
 	if heap.threshold == 0 do heap.threshold = gc_initial_threshold()
 }
@@ -173,7 +186,7 @@ run_fn :: proc(vm: ^VM, key: string) -> (Val, bool) {
 		fail(vm, "Z0910", "no function `%s`", key)
 		return UNIT, false
 	}
-	return run_proto(vm, vm.p.fns[id], vm.root_caps)
+	return run_main_fiber(vm, vm.p.fns[id], vm.root_caps)
 }
 
 run_proto :: proc(vm: ^VM, proto: ^Proto, caps: ^Caps) -> (Val, bool) {
@@ -596,6 +609,7 @@ call_value :: proc(vm: ^VM, fi: int, b: int, n: int, dest: int, tail: bool) -> (
 @(private)
 return_from :: proc(vm: ^VM, v: Val) -> (done: bool, result: Val) {
 	f := pop(&vm.frames)
+	if f.fiber_root do return fiber_finished(vm, v)
 	if f.prompt != nil && f.value_clo != nil {
 		// the handled computation finished normally: apply the `value` clause
 		args := [1]Val{v}
@@ -730,6 +744,7 @@ perform :: proc(vm: ^VM, caps: ^Caps, effect, op: string, args: []Val, dest: int
 		fail(vm, "Z0907", "`%s.%s` performed with no handler in scope", effect, op)
 		return false
 	}
+	if inst.native && effect == "Async" do return native_async(vm, op, args, dest)
 	if inst.native {
 		v, ok := native_op(vm, effect, op, args)
 		if !ok do return false

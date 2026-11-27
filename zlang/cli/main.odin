@@ -36,6 +36,7 @@ usage:
 
 // Execution engine: "vm" (the bytecode VM, default) or "t0" (the reference evaluator).
 engine := "vm"
+real_time := false // `--real-time`: Async.sleep really sleeps (default: a virtual clock)
 
 Run_Result :: struct {
 	out:    string,
@@ -58,12 +59,13 @@ execute :: proc(s: ^Session, body: ^syntax.Expr, fuel: i64) -> Run_Result {
 	vm := new(zvm.VM)
 	zvm.vm_init(vm, s.program)
 	vm.fuel = fuel
+	vm.sched.real_time = real_time
 	ok: bool
 	if body == nil {
 		_, ok = zvm.run_fn(vm, "main")
 	} else {
 		pr := zvm.compile_entry(s.program, &s.checker, body, s.user, "test")
-		_, ok = zvm.run_proto(vm, pr, vm.root_caps)
+		_, ok = zvm.run_main_fiber(vm, pr, vm.root_caps)
 	}
 	r := Run_Result{out = strings.to_string(vm.out), steps = vm.steps, ok = ok}
 	if d, has := vm.defect.?; has do r.defect = t0.Defect{code = d.code, message = d.message, span = d.span, file = d.file}
@@ -99,6 +101,10 @@ main :: proc() {
 	for i := 1; i < len(args); i += 1 {
 		a := args[i]
 		if a == "--json" do continue
+		if a == "--real-time" {
+			real_time = true
+			continue
+		}
 		if a == "--engine" && i + 1 < len(args) {
 			engine = args[i + 1]
 			i += 1

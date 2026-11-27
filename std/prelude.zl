@@ -30,6 +30,23 @@ effect Escape<T>
     exit(value: T) -> Never
 end
 
+--- Concurrency (spec §6), provided by the runtime's scheduler (available everywhere).
+--- Fibers are cheap; scheduling is deterministic; `sleep` uses a virtual clock in tests.
+effect Async
+    spawn(body: () -> a) -> Fiber<a>
+    join(fiber: Fiber<a>) -> a
+    yield() -> Unit
+    sleep(ms: Int) -> Unit
+    now() -> Int
+    cancel(fiber: Fiber<a>) -> Unit
+    status(fiber: Fiber<a>) -> String
+    channel() -> Channel<a>
+    send(channel: Channel<a>, item: a) -> Unit
+    receive(channel: Channel<a>) -> a
+    open() -> Int
+    close(scope: Int) -> Unit
+end
+
 --- An optional value.
 type Option<T>
     Some(T)
@@ -272,6 +289,51 @@ end
 --- Applies `f` to the value.
 fn Ref.update(r, f)
     ref_set(r, f(ref_get(r)))
+end
+
+-- ------------------------------------------------------------------ concurrency
+
+--- Waits for the fiber and returns its result.
+fn Fiber.join(f)
+    Async.join(f)
+end
+
+--- Stops the fiber at its next suspension point.
+fn Fiber.cancel(f)
+    Async.cancel(f)
+end
+
+--- "running", "done" or "cancelled".
+fn Fiber.status(f)
+    Async.status(f)
+end
+
+--- A new unbounded channel.
+fn Channel.new()
+    Async.channel()
+end
+
+--- Sends `item`; never blocks.
+fn Channel.send(ch, item)
+    Async.send(ch, item)
+end
+
+--- Receives the next item, waiting until one is sent.
+fn Channel.receive(ch)
+    Async.receive(ch)
+end
+
+--- Runs `body`; returns only after every fiber it spawned has finished (structured concurrency).
+fn Async.scope(body: () -> a) -> a
+    s = Async.open()
+    result = body()
+    Async.close(s)
+    result
+end
+
+--- Runs every thunk concurrently and returns their results in order.
+fn Async.all(bodies: List<() -> a>) -> List<a>
+    bodies.map(b => Async.spawn(b)).map(f => f.join())
 end
 
 -- ------------------------------------------------------------------ Option

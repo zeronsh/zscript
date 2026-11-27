@@ -1,0 +1,8 @@
+-- expect-exit: 3
+-- expect-defect: Z0915
+fn main()
+    ch = Channel.new()
+    print("waiting")
+    n = ch.receive()
+    print(n + 1)
+end

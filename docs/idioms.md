@@ -202,6 +202,24 @@ Rules worth knowing:
 - `main` and tests may perform only `Console`. Every other effect needs a `handle`.
 - `print(x)` is `Console.print(show(x))`.
 
+## Concurrency
+
+Plain calls never need `await`: a function that sleeps or waits simply suspends. Concurrency is explicit, and every fiber belongs to a scope.
+
+```
+f = Async.spawn do fetch(url) end       -- start a fiber
+r = f.join()                            -- wait for its result
+results = Async.all([=> load(1), => load(2)])
+total = Async.scope do                  -- returns only after its fibers finish
+    ch = Channel.new()
+    _ = Async.spawn do ch.send(42) end
+    ch.receive()
+end
+Async.sleep(100)   Async.now()   Async.yield()   f.cancel()   f.status()
+```
+
+Scheduling is deterministic. `sleep` uses a virtual clock (pass `zl run --real-time` to really sleep), so concurrent tests are reproducible. When every fiber is blocked, the program stops with a deadlock defect (Z0915) that points at a waiting fiber.
+
 ## Tests
 
 ```

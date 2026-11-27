@@ -26,6 +26,8 @@ Tag :: enum u8 {
 	Box,
 	Cont,
 	Ref,
+	Fiber,
+	Chan,
 }
 
 Val :: struct {
@@ -195,6 +197,10 @@ write_val :: proc(b: ^strings.Builder, v: Val, top: bool) {
 		}
 	case .Clo:
 		strings.write_string(b, "<fn>")
+	case .Fiber:
+		strings.write_string(b, "<fiber>")
+	case .Chan:
+		strings.write_string(b, "<channel>")
 	case .Cont:
 		strings.write_string(b, "<continuation>")
 	case .Box:
@@ -231,7 +237,7 @@ equal :: proc(a, b: Val) -> bool {
 		if x.ctor != y.ctor || len(x.args) != len(y.args) do return false
 		for i in 0 ..< len(x.args) do if !equal(x.args[i], y.args[i]) do return false
 		return true
-	case .Clo, .Cont, .Ref, .Box:
+	case .Clo, .Cont, .Ref, .Box, .Fiber, .Chan:
 		return a.p == b.p
 	}
 	return false
@@ -260,6 +266,8 @@ runtime_head :: proc(v: Val) -> string {
 	case .Clo, .Cont: return "fn"
 	case .Box:   return runtime_head(as_box(v).v)
 	case .Ref:   return "Ref"
+	case .Fiber: return "Fiber"
+	case .Chan:  return "Channel"
 	}
 	return ""
 }

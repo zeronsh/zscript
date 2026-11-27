@@ -28,6 +28,7 @@ Frame_Kind :: enum u8 {
 	Handle_Args, // evaluating named handler arguments
 	Prompt,      // installed handler
 	Return_Global, // value of a top-level constant being computed
+	Fiber_Root,    // bottom frame of a fiber
 }
 
 Frame :: struct {
@@ -62,6 +63,7 @@ Machine :: struct {
 	out:        strings.Builder,
 	defect:     Maybe(Defect),
 	fuel:       i64, // < 0: unlimited
+	sched:      Sched,
 	steps:      i64,
 	file_of:    map[rawptr]int,
 	cur_file:   int,
@@ -74,7 +76,9 @@ machine_init :: proc(m: ^Machine, modules: []^syntax.Module, ctor_arity: map[str
 	m.globals = new_env(m, nil, nil)
 	console := new(Instance)
 	console^ = Instance{effect = "Console", native = true}
-	m.root_caps = push_cap(nil, "Console", console)
+	async := new(Instance)
+	async^ = Instance{effect = "Async", native = true}
+	m.root_caps = push_cap(push_cap(nil, "Console", console), "Async", async)
 	for mod in modules {
 		for item in mod.items {
 			#partial switch it in item {
@@ -184,13 +188,13 @@ call_main :: proc(m: ^Machine, name: string) -> (Value, bool) {
 		return nil, false
 	}
 	env := new_env(m, m.globals, m.root_caps)
-	return run(m, decl.body, env, nil)
+	return run_main_fiber(m, decl.body, env)
 }
 
 // Evaluates an expression (e.g. a test body) with the root capabilities.
 eval_root :: proc(m: ^Machine, e: ^syntax.Expr) -> (Value, bool) {
 	env := new_env(m, m.globals, m.root_caps)
-	return run(m, e, env, nil)
+	return run_main_fiber(m, e, env)
 }
 
 State :: struct {
@@ -520,7 +524,7 @@ apply_frame :: proc(m: ^Machine, st: ^State, f: ^Frame) {
 			ret(st, -x)
 		case f64:
 			ret(st, -x)
-		case Unit_V, bool, string, ^List_V, ^Record_V, ^Ctor_V, ^Closure_V, ^Cont_V, ^Ref_V:
+		case Unit_V, bool, string, ^List_V, ^Record_V, ^Ctor_V, ^Closure_V, ^Cont_V, ^Ref_V, ^Fiber_T, ^Chan_T:
 			fail(m, "Z0911", e.span, "internal: negation of a non-number")
 		}
 	case .If:
@@ -582,6 +586,8 @@ apply_frame :: proc(m: ^Machine, st: ^State, f: ^Frame) {
 		ret(st, v)
 	case .Return_Global:
 		ret(st, v)
+	case .Fiber_Root:
+		fiber_finished(m, st, v)
 	}
 }
 
@@ -701,7 +707,7 @@ apply_value :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, f: Value, args: []
 		}
 	case ^Cont_V:
 		resume(m, st, fv, len(args) > 0 ? args[0] : Unit_V{}, k)
-	case Unit_V, i64, f64, bool, string, ^List_V, ^Record_V, ^Ctor_V, ^Ref_V:
+	case Unit_V, i64, f64, bool, string, ^List_V, ^Record_V, ^Ctor_V, ^Ref_V, ^Fiber_T, ^Chan_T:
 		fail(m, "Z0911", e.span, "internal: calling a non-function value `%s`", show(f))
 	}
 }
@@ -799,6 +805,8 @@ runtime_head :: proc(m: ^Machine, v: Value) -> string {
 	case ^Closure_V:  return "fn"
 	case ^Cont_V:     return "fn"
 	case ^Ref_V:      return "Ref"
+	case ^Fiber_T:    return "Fiber"
+	case ^Chan_T:     return "Channel"
 	}
 	return ""
 }
@@ -838,6 +846,10 @@ perform_caps :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, effect, op: strin
 	inst := lookup_cap(caps, effect)
 	if inst == nil {
 		fail(m, "Z0907", e.span, "`%s.%s` performed with no handler in scope", effect, op)
+		return
+	}
+	if inst.native && effect == "Async" {
+		native_async(m, st, e, op, args, k)
 		return
 	}
 	if inst.native {

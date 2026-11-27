@@ -192,6 +192,15 @@ after its handle expression finished, e.g. from a stored callback.`},
 	{"Z0908", "out of fuel", `The program exceeded the --fuel step budget given to zl run.`},
 	{"Z0909", "no match arm", `A value matched no arm. This indicates a value from an older code generation.`},
 	{"Z0910", "missing entry point", `zl run calls fn main().`},
+	{"Z0912", "stack overflow (defect)", `Recursion went too deep for the register stack. Calls in tail position never
+grow the stack; make the recursive call the last thing the function does, or loop
+with for/while/each.`},
+	{"Z0913", "self-dependent top-level value", `A top-level value refers to itself while being computed. Compute it in a function.`},
+	{"Z0914", "joined a cancelled fiber (defect)", `fiber.join() on a cancelled fiber has no result. Check fiber.status() first, or
+don't cancel fibers you still need.`},
+	{"Z0915", "deadlock (defect)", `Every fiber is waiting (join, receive, or a scope) and nothing can wake any of
+them. The report points at one waiting fiber. Typical causes: receiving from a
+channel nobody sends to, or two fibers joining each other.`},
 	{"Z0911", "internal evaluator error", `This is a bug in the T0 evaluator; please report it with the program.`},
 }
 

@@ -132,7 +132,7 @@ Checker :: struct {
 	needs_first:  map[string]map[string]Needs, // fn/handler key → capabilities its stored callbacks capture
 }
 
-ROOT_EFFECTS := []string{"Console"}
+ROOT_EFFECTS := []string{"Console", "Async"}
 
 // ---------------------------------------------------------------- errors
 
@@ -252,6 +252,12 @@ type_from_ann :: proc(c: ^Checker, te: ^syntax.Type_Expr, tvars: ^map[string]Typ
 			return new_var(s, c.level)
 		case "Error":
 			return con(s, "Error") // any error value (only `show` applies)
+		case "Fiber", "Channel":
+			if len(args) != 1 {
+				err(c, "Z0207", te.span, "`%s` takes one type argument: `%s<T>`", t.name, t.name)
+				return con(s, t.name, new_var(s, c.level))
+			}
+			return con(s, t.name, args[0])
 		case "Ref":
 			if len(args) != 1 {
 				err(c, "Z0207", te.span, "`Ref` takes one type argument: `Ref<T>`")
@@ -987,8 +993,8 @@ owner_type :: proc(c: ^Checker, owner: string) -> Type_Id {
 		return list_of(&c.s, new_var(&c.s, c.level))
 	case "String", "Int", "Float", "Bool":
 		return con(&c.s, owner)
-	case "Ref":
-		return con(&c.s, "Ref", new_var(&c.s, c.level))
+	case "Ref", "Fiber", "Channel":
+		return con(&c.s, owner, new_var(&c.s, c.level))
 	}
 	if ti, ok := c.types[owner]; ok {
 		args := make([]Type_Id, ti.nparams)
@@ -1013,10 +1019,11 @@ infer_fn :: proc(c: ^Checker, f: ^syntax.Fn_Decl, fty: Type_Id) {
 		p.ty = fnode.args[i]
 		declare_local(c, p.name, fnode.args[i], p.span, true)
 	}
-	if f.owner != "" && (len(f.params) == 0 || f.params[0].ann == nil) {
-		if len(f.params) == 0 {
-			err(c, "Z0209", f.name_span, "method `%s.%s` needs the value as its first parameter", f.owner, f.name)
-		} else if ot := owner_type(c, f.owner); ot != 0 {
+	_, owner_is_effect := c.effects[f.owner]
+	if f.owner != "" && !owner_is_effect && len(f.params) > 0 && f.params[0].ann == nil {
+		// a method: the first parameter is the receiver. (`fn T.new()` with no parameters,
+		// an annotated first parameter, or an effect owner make a static function.)
+		if ot := owner_type(c, f.owner); ot != 0 {
 			expect_type(c, fnode.args[0], ot, f.params[0].span, "the receiver of a method")
 		} else {
 			err(c, "Z0207", f.name_span, "unknown type `%s` for method", f.owner)

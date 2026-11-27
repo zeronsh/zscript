@@ -476,11 +476,14 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> Type_Id {
 			}
 		}
 		if id, ok := cv.object.v.(syntax.Ident_E); ok && is_upper(id.name) {
-			if _, isfx := c.effects[id.name]; isfx {
-				v.kind = .Op
-				v.effect = id.name
-				v.op = cv.name
-				return perform_op(c, id.name, cv.name, v.args[:], e.span, cv.name_span)
+			if ei, isfx := c.effects[id.name]; isfx {
+				if _, is_op := ei.ops[cv.name]; is_op || !(fmt.tprintf("%s.%s", id.name, cv.name) in c.globals) {
+					v.kind = .Op
+					v.effect = id.name
+					v.op = cv.name
+					return perform_op(c, id.name, cv.name, v.args[:], e.span, cv.name_span)
+				}
+				// otherwise a static library function on the effect, e.g. `Async.scope`
 			}
 			key := fmt.tprintf("%s.%s", id.name, cv.name)
 			if g, ok2 := c.globals[key]; ok2 && g.kind == .Fn {
@@ -575,7 +578,14 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 				for o in owners do append(&cands, fmt.tprintf("%s.%s", o, f.name))
 				d := err(c, "Z0210", f.name_span, "`.%s` is ambiguous here (%s): the type of the receiver is not known yet", f.name, strings.join(cands[:], ", ", context.temp_allocator))
 				if id, isid := f.object.v.(syntax.Ident_E); isid {
-					diag.with_help(d, "annotate where `%s` is introduced, e.g. `%s: List<a>`", id.name, id.name)
+					opts := make([dynamic]string, context.temp_allocator)
+					for o in owners {
+						ti, isty := c.types[o]
+						arity := isty ? ti.nparams : (o == "List" || o == "Ref" || o == "Fiber" || o == "Channel" || o == "Option" ? 1 : 0)
+						if arity == 0 do append(&opts, fmt.tprintf("`%s: %s`", id.name, o))
+						else do append(&opts, fmt.tprintf("`%s: %s<a>`", id.name, o))
+					}
+					diag.with_help(d, "annotate where `%s` is introduced: %s", id.name, strings.join(opts[:], " or ", context.temp_allocator))
 				} else {
 					diag.with_help(d, "annotate the value's type where it is introduced")
 				}
