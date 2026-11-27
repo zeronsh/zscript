@@ -41,6 +41,8 @@ builtin_arity :: proc(name: string) -> int {
 		return 1
 	case "bytes_get", "base64_enc", "base64_dec", "f64_to_bytes":
 		return 2
+	case "repl_cell":
+		return 1
 	case "bytes_slice", "bytes_index", "int_to_bytes", "bytes_read_f64":
 		return 3
 	case "bytes_read_int":

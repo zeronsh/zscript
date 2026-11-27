@@ -1,0 +1,4 @@
+"x = 6 * 7"
+"nope + x"
+"fn half(n: Int) -> Int\n    n / 2\nend"
+"half(x)"

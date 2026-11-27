@@ -125,6 +125,9 @@ fi
 prof=$(mktemp --suffix=.folded)
 if $ZL run tests/io/profile.zl --profile "$prof" --profile-alloc 64K >/dev/null 2>&1 && grep -q '^main' "$prof" && grep -q '^\[alloc\];main' "$prof" && awk '{ if ($NF !~ /^[0-9]+$/) exit 1 }' "$prof"; then pass=$((pass+1)); echo "PASS profile"; else fail=$((fail+1)); echo "FAIL profile"; head -3 "$prof"; fi
 rm -f "$prof"
+# zl repl (spec §20.4): a session that grows one input at a time, published through reload
+if [[ "$($ZL repl < tests/io/repl.in 2>&1)" == "$(cat tests/io/repl.out)" ]]; then pass=$((pass+1)); echo "PASS zl repl"; else fail=$((fail+1)); echo "FAIL zl repl"; diff <($ZL repl < tests/io/repl.in 2>&1) tests/io/repl.out | head; fi
+if [[ "$($ZL repl --json < tests/io/repl_json.in)" == "$(cat tests/io/repl_json.out)" ]]; then pass=$((pass+1)); echo "PASS zl repl --json"; else fail=$((fail+1)); echo "FAIL zl repl --json"; fi
 # Regex differential fuzz against Go's regexp (RE2), when a Go toolchain is available
 if command -v go >/dev/null 2>&1; then
   oracle_dir=$(mktemp -d)

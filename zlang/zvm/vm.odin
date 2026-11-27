@@ -183,6 +183,7 @@ VM :: struct {
 	run_depth:   int,               // nested runs (instances, migrations) inside an outer run
 	pinned:      [dynamic]Val,      // extra roots (a parallel worker's results)
 	profiler:    ^Profiler,         // `--profile` (profile.odin), or nil
+	repl_cells:  [dynamic]Val,      // `zl repl` bindings (`repl_cell(i)`)
 	max_memory:  int,               // bytes live after a collection; 0 = no budget (spec §12.4)
 	stack_regs:  int,               // register stack size (workers use a smaller one)
 	replay:      [dynamic]Replay_Event, // `--replay`: recorded results of host-boundary inputs
@@ -294,6 +295,7 @@ gc_initial_threshold :: proc() -> int {
 mark_extra_roots :: proc(vm: ^VM) {
 	for _, list in vm.ui_cells do for v in list do mark_val(v)
 	for v in vm.pinned do mark_val(v)
+	for v in vm.repl_cells do mark_val(v)
 	for &saved in vm.saved_scheds do mark_sched(&saved)
 	mark_sched(&vm.sched)
 }
@@ -1448,6 +1450,8 @@ builtin_arity :: proc(name: string) -> int {
 		return 1
 	case "bytes_get", "base64_enc", "base64_dec", "f64_to_bytes":
 		return 2
+	case "repl_cell":
+		return 1
 	case "bytes_slice", "bytes_index", "int_to_bytes", "bytes_read_f64":
 		return 3
 	case "bytes_read_int":
@@ -1658,6 +1662,10 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		return vint(n), true
 	case "bytes_index":
 		return vint(native.bytes_index(as_str(args[0]), as_str(args[1]), args[2].i)), true
+	case "repl_cell":
+		i := int(args[0].i)
+		if i < 0 || i >= len(vm.repl_cells) {fail(vm, "Z0903", "no REPL value %d", i); return UNIT, false}
+		return vm.repl_cells[i], true
 	case "bytes_slice":
 		r, ok := native.bytes_slice(as_str(args[0]), args[1].i, args[2].i)
 		if !ok {fail(vm, "Z0903", "byte slice %d..%d out of bounds (length %d)", args[1].i, args[2].i, len(as_str(args[0]))); return UNIT, false}
@@ -2181,4 +2189,10 @@ decode_as :: proc(vm: ^VM, n: native.Json_Node, sch: ^native.Schema, set: ^nativ
 		return UNIT, fmt.tprintf("at %s: `%s` has no constructor `%s`", native.path_string(path, context.temp_allocator), def.name, name)
 	}
 	return UNIT, "internal: unknown schema"
+}
+
+// Keeps a value for `zl repl` (a binding); `repl_cell(i)` reads it back.
+repl_store :: proc(vm: ^VM, v: Val) -> int {
+	append(&vm.repl_cells, v)
+	return len(vm.repl_cells) - 1
 }

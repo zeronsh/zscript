@@ -1,0 +1,19 @@
+x = 1 + 2
+x * 10
+fn double(n: Int) -> Int
+    n * 2
+end
+double(x)
+print("hi {x}")
+fn double(n: Int) -> Int
+    n * 3
+end
+double(x)
+ys = [1, 2, 3].map(double)
+ys.len()
+type Point = { x: Int, y: Int }
+p: Point = { x: 1, y: 2 }
+p.x + p.y
+1 / 0
+x
+:decls

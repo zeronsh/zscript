@@ -780,6 +780,8 @@ register_builtins :: proc(c: ^Checker) {
 	builtin(c, "bytes_get", {S, I}, I)
 	builtin(c, "bytes_slice", {S, I, I}, S)
 	builtin(c, "bytes_index", {S, S, I}, I)
+	cell := gv(c)
+	builtin(c, "repl_cell", {I}, cell) // `zl repl` bindings: typed by the annotation the session writes
 	builtin(c, "bytes_of_list", {list_of(s, I)}, S)
 	builtin(c, "bytes_to_list", {S}, list_of(s, I))
 	builtin(c, "utf8_valid", {S}, B)
@@ -1549,7 +1551,16 @@ infer_scc_pass :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int) {
 			g := &c.globals[n.key]
 			c.eff = new_var(&c.s, c.level, true)
 			mark := push_scope(c)
-			g.ty = infer(c, g.val.value)
+			if g.val.ann != nil {
+				// `limit: Int = …`: the annotation is the binding's type (and the expected type)
+				tvars := make(map[string]Type_Id, 4, context.temp_allocator)
+				at := type_from_ann(c, g.val.ann, &tvars)
+				vt := infer(c, g.val.value, at)
+				expect_type(c, vt, at, g.val.value.span, fmt.tprintf("`%s` (annotated `%s`)", n.key, ann_text(c, g.val.ann)))
+				g.ty = at
+			} else {
+				g.ty = infer(c, g.val.value)
+			}
 			pop_scope(c, mark)
 			labels := row_labels(&c.s, c.eff)
 			if len(labels) > 0 {

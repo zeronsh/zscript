@@ -1,0 +1,6 @@
+-- expect-codes: Z0301
+-- A top-level binding's annotation is its type (it used to be ignored).
+limit: String = 3
+
+fn main()
+end

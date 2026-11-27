@@ -325,6 +325,8 @@ main :: proc() {
 		os.exit(cmd_diff(positional[:], json))
 	case "mcp":
 		os.exit(cmd_mcp())
+	case "repl":
+		os.exit(cmd_repl(json))
 	case "lsp":
 		os.exit(cmd_lsp())
 	case "fix":

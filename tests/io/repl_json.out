@@ -1,0 +1,4 @@
+{"ok":true,"value":"x = 42","type":"Int"}
+{"ok":false,"errors":"error[Z0201]: unknown name `nope`\n  --> <repl>:2:5\n    2 |     nope + x\n      |     ^^^^\n  explain: zl explain Z0201\n\n1 error(s)\n","diagnostics":[{"code":"Z0201","severity":"error","message":"unknown name `nope`","file":"<repl>","span":{"start":{"offset":21,"line":2,"col":5},"end":{"offset":25,"line":2,"col":9}},"fixes":[],"explain":"zl explain Z0201"}]}
+{"ok":true,"defined":"half"}
+{"ok":true,"value":"21","type":"Int"}

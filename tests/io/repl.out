@@ -1,0 +1,21 @@
+Zlang REPL: declarations and expressions; `:quit` to leave, `:decls` to list what is defined.
+zl> x = 3 : Int
+zl> 30 : Int
+zl> ... ... defined double
+zl> 6 : Int
+zl> hi 3
+zl> ... ... defined double
+zl> 9 : Int
+zl> ys = [3, 6, 9] : List<Int>
+zl> 3 : Int
+zl> defined Point
+zl> p = { x: 1, y: 2 } : { x: Int, y: Int }
+zl> 3 : Int
+zl> defect[Z0902]: division by zero
+zl> 3 : Int
+zl> double
+Point
+x : Int
+ys : List<Int>
+p : { x: Int, y: Int }
+zl> 
