@@ -159,6 +159,7 @@ Checker :: struct {
 	cur_decl:       string, // the top-level declaration being inferred
 	in_union_ann: bool,   // reading a member of `Fail<...>`, where `T[A | B]` sets are allowed
 	rec_fields:   [dynamic]string, // exhaustiveness: the field universe of the current match
+	or_alt:       bool, // checking a later alternative of an or-pattern: its binders reuse the first's
 	modules:      []^syntax.Module,
 	s:            Store,
 	sink:         ^diag.Sink,
@@ -1264,6 +1265,8 @@ collect_expr :: proc(e: ^syntax.Expr, refs: ^map[string]bool, bound: ^map[string
 		case syntax.List_P:
 			for x in v.elems do pat_bind(x, b, names)
 			pat_bind(v.rest, b, names)
+		case syntax.Or_P:
+			pat_bind(v.alts[0], b, names) // every alternative binds the same names
 		}
 	}
 	switch v in e.v {
@@ -2166,6 +2169,8 @@ reset_spans :: proc(e: ^syntax.Expr, span: Span) {
 		#partial switch &v in p.v {
 		case syntax.Ctor_P:
 			for a in v.args do reset_pat(a, span)
+		case syntax.Or_P:
+			for a in v.alts do reset_pat(a, span)
 		}
 	}
 }

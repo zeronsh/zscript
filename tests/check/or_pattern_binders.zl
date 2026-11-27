@@ -1,0 +1,18 @@
+-- expect-codes: Z0311
+-- Every alternative must bind the same names: the body can't know which one matched.
+type Shape
+    Circle(r: Float)
+    Square(side: Float)
+    Dot
+end
+
+fn size(s: Shape) -> Float
+    match s with
+        Circle(x) | Square(y) then x + y
+        Dot then 0.0
+    end
+end
+
+fn main()
+    print(size(Dot))
+end

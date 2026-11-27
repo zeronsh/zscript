@@ -675,6 +675,8 @@ pattern_binds_tracked :: proc(c: ^Checker, p: ^syntax.Pattern) -> bool {
 	case syntax.List_P:
 		for x in v.elems do if pattern_binds_tracked(c, x) do return true
 		return pattern_binds_tracked(c, v.rest)
+	case syntax.Or_P:
+		for a in v.alts do if pattern_binds_tracked(c, a) do return true
 	}
 	return false
 }
@@ -692,6 +694,8 @@ declare_binders :: proc(lv: ^Lv, p: ^syntax.Pattern, owned: bool, arm: ^syntax.A
 	case syntax.List_P:
 		for x in v.elems do declare_binders(lv, x, owned, arm)
 		declare_binders(lv, v.rest, owned, arm)
+	case syntax.Or_P:
+		declare_binders(lv, v.alts[0], owned, arm) // every alternative binds the same names
 	}
 }
 
@@ -736,6 +740,8 @@ pattern_drops :: proc(lv: ^Lv, p: ^syntax.Pattern) {
 	case syntax.List_P:
 		for x in v.elems do pattern_drops(lv, x)
 		pattern_drops(lv, v.rest)
+	case syntax.Or_P:
+		for a in v.alts do pattern_drops(lv, a)
 	}
 }
 

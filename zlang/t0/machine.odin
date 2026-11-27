@@ -1362,6 +1362,9 @@ match_pattern :: proc(p: ^syntax.Pattern, v: Value, env: ^Env) -> bool {
 			if !found || !match_pattern(f.pat, fv, env) do return false
 		}
 		return true
+	case syntax.Or_P:
+		for a in pv.alts do if match_pattern(a, v, env) do return true
+		return false
 	case syntax.List_P:
 		l, ok := v.(^List_V)
 		if !ok do return false

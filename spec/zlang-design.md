@@ -145,6 +145,7 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 96 | `Eval` passed capabilities to a module as values from the start | **Staged (§20.4)** | `Eval.compile` ships with the strictest form of the rule first: the module gets *no* capabilities, so every function in it must be pure (a function that would print is a compile error), and calls cross the boundary as `Json` decoded against inferred parameter types. That is already the plugin and rules-engine use. Handing capabilities explicitly (`module.run(main, { Console: console })`) needs capabilities as first-class values across VMs. *Trigger:* a real embedding needs an evaluated module to perform an effect. |
 | 97 | Native extensions needed a binding generator and a descriptor format of their own | **Staged (§20.4, §12.2)** | The first form is a host effect in a shared library: its descriptor is an ordinary `effect` declaration (so the checker types every call, and the library can't do anything its signature hides), its implementation the `zl_register_effect` callback with the rich `zl_value`s. That reuses the embedding ABI, traces and replays for free, and keeps the authority rule: `--allow +Native:path` names the library. *Trigger for §12.2's full descriptors:* a binding needs ownership transfer, suspension or thread affinity annotations. |
 | 98 | Foreign-idiom recovery was diagnosis-only: report, skip the line, and let the body cascade (`for x in xs {` gave an unknown `x`; `len(xs)` and `str(x)` had help but no fix; the C-style `for` produced one error per semicolon) | **Changed (§13.3)** | Recovery parses the construct as its rewrite, so the fix and the checked program are the same thing, and every machine fix is held to `zl fix` producing a program that runs (`tests/fix/idioms.zl`). An idiom probe of 30 drafts from nine languages drove the additions. *Trigger to extend:* any foreign construct an agent writes that `zl fix` leaves broken is a bug in this table. |
+| 99 | The spec listed or-patterns (`A \| B then`) but nothing implemented them, so `case 1, 2:` and `Red \| Blue` had no Zlang form to be rewritten into | **Done (§5)** | Or-patterns everywhere a pattern goes (arms, nested arguments, handler clause parameters), compiled as sequential alternatives that share their binders' registers, and checked by Maranget's rule (an or-row expands into one row per alternative). Alternatives must bind the same names at the same types (Z0311): the body can't know which one matched, and OCaml, Rust and Swift agree. A `Fail.raise` clause may list constructors of one error type. *Fallback if a measured program's match is slower than its hand-split arms:* compile or-patterns of constructors into the decision tree's jump table instead of sequential tests. |
 
 ---
 
@@ -371,7 +372,7 @@ fn area(shape)
 end
 ```
 
-Patterns: constructors, literals, records (`{ name, age: a }`), tuples, lists (`[first, ...rest]`), or-patterns (`A | B`), guards (`Some(x) if x > 0 then`), and `_`. Matching must be exhaustive *relative to the scrutinee's constructor set* (§5.3). Matches compile to Maranget decision trees, which become jump tables over dense tags.
+Patterns: constructors, literals, records (`{ name, age: a }`), tuples, lists (`[first, ...rest]`), or-patterns (`A | B`, nested as `Some(1 | 2)`; every alternative binds the same names at the same types, Z0311), guards (`Some(x) if x > 0 then`), and `_`. Matching must be exhaustive *relative to the scrutinee's constructor set* (§5.3). Matches compile to Maranget decision trees, which become jump tables over dense tags.
 
 ## 2.6 Loops and non-local exit come from the library
 
@@ -1367,7 +1368,9 @@ What a model expects comes from Python, JavaScript, TypeScript, Rust, Go, Lua, R
 | `while x {` | Z0111: `while(=> x) do … end` |
 | `for x in xs { … }` / `do … end` / `:`, `for i in range(a, b)` | Z0111: `xs.each do \|x\| … end`, `for(a..b) do \|i\| … end` (machine fix, `}` becomes `end`) |
 | `for (i = 0; i < n; i++) { … }` | Z0110: `for(0..n) do \|i\| … end` (machine fix; the header's `;` are not reported again) |
-| `try`/`catch`/`throw`, `switch`/`case` | Z0111: `fail` / `handle … with`, `match … with` |
+| `switch (x) { case A: … break; case B, C: … default: … }` | Z0111: `match x with A then … B \| C then … _ then … end` (machine fix; empty cases fall through into an or-pattern, `break` lines go, a missing `default` becomes `_ then ()` unless every case is a constructor) |
+| `\| Pattern then` (OCaml, F#) | Z0110: remove the `\|` (machine fix) |
+| `try`/`catch`/`throw` | Z0111: `fail` / `handle … with` |
 | `async`/`await` (anywhere), `null`/`nil`, `class`/`struct` | Z0111: transparent suspension (machine fix removes `await`), `None`, `type` + `fn Type.method` |
 | `lambda x, y: e`, `c ? a : b`, `f"…{x}"` | Z0111/Z0110: `(x, y) => e`, `if c then a else b end`, `"…{x}"` (machine fixes) |
 | `elif`/`elseif` (also on one line), `'text'`, `{ … }` blocks | Z0111/Z0102/Z0112 with fixes |

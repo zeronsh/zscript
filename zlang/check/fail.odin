@@ -295,8 +295,9 @@ check_fail_clauses :: proc(c: ^Checker, clauses: []^syntax.Clause, eargs: Type_I
 		if p.ann != nil {
 			tvars := make(map[string]Type_Id, 2, context.temp_allocator)
 			t = type_from_ann(c, p.ann, &tvars)
-		} else if _, isc := pat.v.(syntax.Ctor_P); isc {
-			if ci, ok := resolve_ctor_pattern(c, pat, raised_type_hint(c, pat.v.(syntax.Ctor_P).name, members)); ok {
+		} else if cpat := clause_ctor(pat); cpat != nil {
+			// a constructor, or alternatives of one error type: `NotFound(_) | Gone`
+			if ci, ok := resolve_ctor_pattern(c, cpat, raised_type_hint(c, cpat.v.(syntax.Ctor_P).name, members)); ok {
 				inst := instantiate(s, ci.scheme, c.level)
 				n := node(s, inst)
 				t = n.kind == .Fun ? n.a : inst
@@ -325,7 +326,7 @@ check_fail_clauses :: proc(c: ^Checker, clauses: []^syntax.Clause, eargs: Type_I
 				// the handled code calls a function parameter: its open union gains this type,
 				// so the parameter's type declares it latent (inferred, as if annotated)
 				ctor := ""
-				if cp, isc := pat.v.(syntax.Ctor_P); isc do ctor = cp.name
+				if cp := clause_ctor(pat); cp != nil && cp == pat do ctor = cp.v.(syntax.Ctor_P).name
 				union_add(c, union_of(c, eargs), t, pat.span, ctor)
 				found = true
 			}
@@ -340,7 +341,7 @@ check_fail_clauses :: proc(c: ^Checker, clauses: []^syntax.Clause, eargs: Type_I
 				latent_param_fix(c, d, body)
 			}
 			r := make([]^SPat, 1, context.temp_allocator)
-			if _, isc := pat.v.(syntax.Ctor_P); isc do r[0] = lower_pat(c, pat)
+			if clause_ctor(pat) != nil do r[0] = lower_pat(c, pat)
 			else do r[0] = &WILD
 			list := rows[head]
 			append(&list, r)
@@ -427,3 +428,17 @@ clauses_exhaustive :: proc(c: ^Checker, clauses: []^syntax.Clause) -> bool {
 
 @(private)
 fail_label :: proc() -> string {return fmt.tprintf("%s", UNION_EFFECT)}
+
+// The constructor pattern a `Fail.raise` clause names: the pattern itself, or the first
+// alternative of an or-pattern whose alternatives are all constructors (checking the clause
+// then holds them to one error type). nil for any other pattern.
+@(private)
+clause_ctor :: proc(pat: ^syntax.Pattern) -> ^syntax.Pattern {
+	#partial switch v in pat.v {
+	case syntax.Ctor_P: return pat
+	case syntax.Or_P:
+		for a in v.alts do if _, isc := a.v.(syntax.Ctor_P); !isc do return nil
+		return v.alts[0]
+	}
+	return nil
+}

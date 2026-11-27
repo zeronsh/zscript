@@ -25,6 +25,7 @@ FnC :: struct {
 	cap_boxed: map[string]bool,
 	next:      int,
 	boxed:     ^map[string]bool,
+	or_regs:   map[string]int, // inside an or-pattern: the registers its binders share
 	self_name: string,
 	file:      int,
 	pseudo:    bool, // stands for a named handler's parameters; children analyse their own boxes
@@ -470,6 +471,8 @@ pat_binders :: proc(p: ^syntax.Pattern, out: ^[dynamic]string) {
 	case syntax.List_P:
 		for x in v.elems do pat_binders(x, out)
 		pat_binders(v.rest, out)
+	case syntax.Or_P:
+		pat_binders(v.alts[0], out) // every alternative binds the same names
 	}
 }
 
@@ -1337,6 +1340,12 @@ compile_pattern :: proc(f: ^FnC, p: ^syntax.Pattern, src: int, fails: ^[dynamic]
 	switch v in p.v {
 	case syntax.Wild_P, syntax.Unit_P:
 	case syntax.Bind_P:
+		if r, shared := f.or_regs[v.name]; shared {
+			// an or-pattern's binder: whichever alternative matches fills the same register
+			emit(f, .Move, r, src, 0, p.span)
+			if f.boxed[v.name] do emit(f, .Box, r, 0, 0, p.span)
+			return
+		}
 		reg := alloc(f)
 		emit(f, .Move, reg, src, 0, p.span)
 		boxed := f.boxed[v.name]
@@ -1372,6 +1381,34 @@ compile_pattern :: proc(f: ^FnC, p: ^syntax.Pattern, src: int, fails: ^[dynamic]
 			emit(f, .GetField, t, src, str_const(f, fp.name), fp.pat.span)
 			compile_pattern(f, fp.pat, t, fails)
 		}
+	case syntax.Or_P:
+		// The binders get their registers once; each alternative is tried in turn and jumps
+		// past the rest when it matches; the last one's failures fail the whole pattern.
+		names := make([dynamic]string, context.temp_allocator)
+		pat_binders(v.alts[0], &names)
+		saved := f.or_regs
+		regs := make(map[string]int, len(names), context.temp_allocator)
+		for k, r in saved do regs[k] = r
+		for n in names {
+			if n in regs do continue
+			r := alloc(f)
+			regs[n] = r
+			append(&f.locals, Slot{name = n, reg = r, boxed = f.boxed[n]})
+		}
+		f.or_regs = regs
+		done := make([dynamic]int, context.temp_allocator)
+		for alt, i in v.alts {
+			if i == len(v.alts) - 1 {
+				compile_pattern(f, alt, src, fails)
+				break
+			}
+			alt_fails := make([dynamic]int, context.temp_allocator)
+			compile_pattern(f, alt, src, &alt_fails)
+			append(&done, emit(f, .Jmp, 0, 0, 0, alt.span))
+			for j in alt_fails do patch(f, j)
+		}
+		for j in done do patch(f, j)
+		f.or_regs = saved
 	case syntax.List_P:
 		n := len(v.elems)
 		if v.rest == nil {

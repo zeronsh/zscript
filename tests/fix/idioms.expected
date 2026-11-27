@@ -26,4 +26,13 @@ fn main()
     if n > 5 then print(5) else if n > 0 then print(0) end
     print(xs.len())
     xs.each(x => print(x))
+    xs.each do |k|
+        match k with
+            1 | 2 then
+                print("low")
+            3 then ()
+            _ then
+                print("other")
+        end
+    end
 end

@@ -1,0 +1,27 @@
+-- expect-codes: Z0307 Z0308
+-- Alternatives count toward exhaustiveness, and an arm whose alternatives are all covered
+-- earlier can never match.
+type Shape
+    Circle(r: Float)
+    Square(side: Float)
+    Dot
+end
+
+fn size(s: Shape) -> Float
+    match s with
+        Circle(r) | Square(r) then r
+    end
+end
+
+fn kind(n: Int) -> Int
+    match n with
+        1 | 2 then 1
+        2 | 1 then 2
+        _ then 3
+    end
+end
+
+fn main()
+    print(size(Dot))
+    print(kind(1))
+end

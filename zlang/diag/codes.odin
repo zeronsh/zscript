@@ -282,6 +282,15 @@ the others must be given:
 	{"Z0307", "non-exhaustive match", `Every possible value must match some arm. Add the missing case reported in
 the message, or end with a catch-all ` + "`_ then ...`" + ` arm.`},
 	{"Z0308", "unreachable arm", `An earlier arm already matches everything this arm would.`},
+	{"Z0311", "or-pattern alternatives bind different names", `In ` + "`A | B then body`" + `, the body runs after whichever alternative matched, so every
+alternative must bind the same names, at the same types:
+
+    match shape with
+        Circle(r) | Square(r) then r * 2.0
+        Rect(w, _) then w
+    end
+
+Replace a name with ` + "`_`" + ` where it isn't needed.`},
 	{"Z0401", "unhandled effect", `Effects bubble up to the caller until a handler handles them. ` + "`main`" + ` and tests may
 only perform effects the runtime provides (Console). Handle the rest:
 

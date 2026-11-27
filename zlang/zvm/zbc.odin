@@ -78,6 +78,10 @@ w_pattern :: proc(w: ^Writer, p: ^syntax.Pattern) {
 		w_u32(w, u32(len(v.elems)))
 		for x in v.elems do w_pattern(w, x)
 		w_pattern(w, v.rest)
+	case syntax.Or_P:
+		append(&w.buf, 10)
+		w_u32(w, u32(len(v.alts)))
+		for a in v.alts do w_pattern(w, a)
 	}
 }
 
@@ -342,6 +346,17 @@ r_pattern :: proc(r: ^Reader, depth := 0) -> ^syntax.Pattern {
 		for _ in 0 ..< n3 do append(&lp.elems, r_pattern(r, depth + 1))
 		lp.rest = r_pattern(r, depth + 1)
 		return syntax.new_pat({}, lp)
+	case 10:
+		op := syntax.Or_P{}
+		n4 := r_count(r)
+		if n4 < 2 do break
+		for _ in 0 ..< n4 {
+			a := r_pattern(r, depth + 1)
+			if a == nil do break
+			append(&op.alts, a)
+		}
+		if len(op.alts) != n4 do break
+		return syntax.new_pat({}, op)
 	}
 	r.bad = true
 	return nil

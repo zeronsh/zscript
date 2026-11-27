@@ -13,6 +13,7 @@ Pat_Kind :: enum u8 {
 	Wild,
 	Ctor, // includes Bool (true/false), List ([] and ::), user constructors
 	Lit,  // infinite domains: Int, String
+	Or,   // alternatives (args); expanded into one row each wherever it heads a row
 }
 
 SPat :: struct {
@@ -72,7 +73,35 @@ lower_pat :: proc(c: ^Checker, p: ^syntax.Pattern) -> ^SPat {
 			tail = cons
 		}
 		return tail
+	case syntax.Or_P:
+		alts := make([]^SPat, len(v.alts), context.temp_allocator)
+		for a, i in v.alts do alts[i] = lower_pat(c, a)
+		out^ = SPat{kind = .Or, args = alts}
 	}
+	return out
+}
+
+// Rows with an or-pattern at their head become one row per alternative (Maranget's rule).
+@(private)
+expand_or :: proc(rows: [dynamic]Row) -> [dynamic]Row {
+	has := false
+	for r in rows do if len(r) > 0 && r[0].kind == .Or do has = true
+	if !has do return rows
+	out: [dynamic]Row
+	out.allocator = context.temp_allocator
+	add :: proc(out: ^[dynamic]Row, r: Row) {
+		if r[0].kind != .Or {
+			append(out, r)
+			return
+		}
+		for alt in r[0].args {
+			nr := make([]^SPat, len(r), context.temp_allocator)
+			copy(nr, r)
+			nr[0] = alt
+			add(out, nr)
+		}
+	}
+	for r in rows do add(&out, r)
 	return out
 }
 
@@ -97,6 +126,8 @@ set_record_universe :: proc(c: ^Checker, pats: []^syntax.Pattern) {
 		case syntax.List_P:
 			for x in v.elems do walk(c, x)
 			walk(c, v.rest)
+		case syntax.Or_P:
+			for a in v.alts do walk(c, a)
 		}
 	}
 	for p in pats do walk(c, p)
@@ -138,10 +169,11 @@ Row :: []^SPat
 // Returns a witness vector of length n not matched by any row (found = true), or found =
 // false if the rows are exhaustive.
 @(private)
-missing :: proc(c: ^Checker, rows: [dynamic]Row, n: int) -> (witness: []^SPat, found: bool) {
+missing :: proc(c: ^Checker, rows0: [dynamic]Row, n: int) -> (witness: []^SPat, found: bool) {
 	if n == 0 {
-		return nil, len(rows) == 0
+		return nil, len(rows0) == 0
 	}
+	rows := expand_or(rows0)
 	// constructors present in the first column
 	group := ""
 	present := make(map[string]bool, 8, context.temp_allocator)
@@ -225,6 +257,11 @@ spat_string :: proc(c: ^Checker, b: ^strings.Builder, p: ^SPat) {
 	switch p.kind {
 	case .Wild, .Lit:
 		strings.write_string(b, "_")
+	case .Or:
+		for a, i in p.args {
+			if i > 0 do strings.write_string(b, " | ")
+			spat_string(c, b, a)
+		}
 	case .Ctor:
 		if p.group == "List" {
 			if p.name == "[]" {
@@ -313,10 +350,19 @@ missing_with :: proc(c: ^Checker, rows: [dynamic]Row, r: Row) -> bool {
 }
 
 @(private)
-useful :: proc(c: ^Checker, rows: [dynamic]Row, q: Row) -> bool {
-	if len(q) == 0 do return len(rows) == 0
+useful :: proc(c: ^Checker, rows0: [dynamic]Row, q: Row) -> bool {
+	if len(q) == 0 do return len(rows0) == 0
+	rows := expand_or(rows0)
 	h := q[0]
 	switch h.kind {
+	case .Or:
+		for alt in h.args {
+			nq := make([]^SPat, len(q), context.temp_allocator)
+			copy(nq, q)
+			nq[0] = alt
+			if useful(c, rows, nq) do return true
+		}
+		return false
 	case .Ctor:
 		spec := specialize(c, rows, h.name, len(h.args))
 		nq := make([]^SPat, len(h.args) + len(q) - 1, context.temp_allocator)

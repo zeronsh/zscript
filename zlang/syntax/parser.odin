@@ -17,6 +17,8 @@ Parser :: struct {
 	chain_end:      Span, // the `end` that closed the last `else if` chain
 	open_brace_blocks: int, // foreign `{` blocks diagnosed and not yet closed
 	next_block_is_clause: bool, // the next block parsed is a handler clause's body
+	in_switch:     int,          // parsing a foreign `switch` body: `case`/`default` end a block
+	switch_breaks: [dynamic]Span, // `break`s dropped from that body (the rewrite deletes them)
 	clause_cut:           bool, // that body was ended by the next clause's header (missing `end`)
 }
 
@@ -727,6 +729,7 @@ foreign_statement :: proc(p: ^Parser) -> bool {
 			return true
 		}
 	case "switch", "case", "when":
+		if w == "switch" && switch_opener(p) > p.pos + 1 do return false // parse_primary rewrites it
 		d := diag.error(p.sink, "Z0111", t.span, "Zlang uses `match`, not `%s`", w)
 		diag.with_help(d, "write `match value with Pattern then ... end`")
 		skip_until_end(p)
@@ -834,6 +837,17 @@ parse_block_ex :: proc(p: ^Parser, terms: Terminators, arm_mode: bool) -> ^Expr 
 		k := peek(p).kind
 		if k == .EOF || k in terms do break
 		if .Else in terms && at_elif(p) do break // `elif`: parse_if_rest reports it and goes on
+		if p.in_switch > 0 && at(p, .Ident) {
+			w := text(p, peek(p))
+			if w == "case" || w == "default" do break
+			if w == "break" && (peek(p, 1).kind == .Newline || peek(p, 1).kind == .RBrace || peek(p, 1).kind == .EOF) {
+				// a C `break` ends the case; in a `match` arm the arm just ends
+				t := advance(p)
+				prev := p.toks[p.pos - 2]
+				append(&p.switch_breaks, prev.kind == .Newline ? Span{prev.span.lo, t.span.hi} : t.span)
+				continue
+			}
+		}
 		if is_clause_body && k == .Fn && peek(p, 1).kind == .Upper && peek(p, 2).kind == .Dot && len(b.stmts) > 0 {
 			// `fn Fail.raise(e) "msg"` then the next clause: the first one is missing its `end`
 			missing_clause_end(p, "the next clause starts on the following line")
@@ -1016,7 +1030,7 @@ parse_binary :: proc(p: ^Parser, min_prec: int) -> ^Expr {
 	for {
 		k := peek(p).kind
 		// a line starting with a binary operator continues the expression
-		if k == .Newline && binary_prec(peek(p, 1).kind) > 0 && peek(p, 1).kind != .Minus {
+		if k == .Newline && binary_prec(peek(p, 1).kind) > 0 && peek(p, 1).kind != .Minus && !pipe_arm_line(p, p.pos + 1) {
 			skip_nl(p)
 			k = peek(p).kind
 		}
@@ -1378,6 +1392,9 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 		if w == "for" && peek(p, 1).kind == .Ident && peek(p, 2).kind == .Ident && text(p, peek(p, 2)) == "in" {
 			return foreign_for_in(p)
 		}
+		if w == "switch" && switch_opener(p) > p.pos + 1 {
+			return foreign_switch(p)
+		}
 		if w == "for" && peek(p, 1).kind == .LParen && c_style_for(p) {
 			// `for (i = 0; i < n; i++) { … }`: report once, skip the header and the braces
 			t := advance(p)
@@ -1662,6 +1679,12 @@ parse_match :: proc(p: ^Parser) -> ^Expr {
 	for {
 		skip_nl(p)
 		if at(p, .End) || at(p, .EOF) do break
+		if at(p, .Pipe) {
+			// OCaml's and F#'s `| Pattern`: Zlang arms start with the pattern
+			t := advance(p)
+			d := diag.error(p.sink, "Z0110", t.span, "match arms start with their pattern, not `|`")
+			diag.with_fix(d, "remove the `|`", Span{t.span.lo, peek(p).span.lo}, "", .Machine)
+		}
 		pat := parse_pattern(p)
 		guard: ^Expr
 		if accept(p, .If) do guard = parse_expr(p)
@@ -1926,8 +1949,22 @@ qualified_ctor :: proc(p: ^Parser, t: Token) -> (string, Span) {
 	return text(p, t), t.span
 }
 
+// A pattern, with alternatives: `Red | Green`, `Some(1 | 2)` (spec §5).
 @(private)
 parse_pattern :: proc(p: ^Parser) -> ^Pattern {
+	first := parse_pattern1(p)
+	if !at(p, .Pipe) do return first
+	o := Or_P{}
+	append(&o.alts, first)
+	for accept(p, .Pipe) {
+		skip_nl(p) // a long alternative list may wrap after `|`
+		append(&o.alts, parse_pattern1(p))
+	}
+	return new_pat(diag.span_join(first.span, o.alts[len(o.alts) - 1].span), o)
+}
+
+@(private)
+parse_pattern1 :: proc(p: ^Parser) -> ^Pattern {
 	t := peek(p)
 	#partial switch t.kind {
 	case .Ident:
@@ -2275,4 +2312,150 @@ c_for_header :: proc(h: string) -> (header: string, ok: bool) {
 	step_ok := step == fmt.tprintf("%s++", name) || step == fmt.tprintf("++%s", name) || step == fmt.tprintf("%s += 1", name) || step == fmt.tprintf("%s = %s + 1", name, name)
 	if name == "" || lo == "" || hi == "" || !step_ok do return "", false
 	return fmt.tprintf("for(%s%s%s) do |%s|", lo, op, hi, name), true
+}
+
+// The `{` that ends a `switch x {` line (the token index), or -1.
+@(private)
+switch_opener :: proc(p: ^Parser) -> int {
+	depth := 0
+	for i := p.pos + 1; i < len(p.toks); i += 1 {
+		#partial switch p.toks[i].kind {
+		case .LParen, .LBracket: depth += 1
+		case .RParen, .RBracket: depth -= 1
+		case .Newline, .EOF:     return -1
+		case .LBrace:
+			if depth == 0 && i + 1 < len(p.toks) && p.toks[i + 1].kind == .Newline do return i
+		}
+	}
+	return -1
+}
+
+// `switch x { case A: … break; case B, C: … default: … }` (C, Java, JavaScript, Go, Swift):
+// parsed as `match x with A then … B | C then … _ then … end`, with that machine rewrite.
+// Empty cases fall through into the next (`case 1: case 2:` is `1 | 2`), `break` lines are
+// dropped, and a switch without `default` gets `_ then ()` (it did nothing on a miss) unless
+// every case is a constructor, which usually covers the type.
+@(private)
+foreign_switch :: proc(p: ^Parser) -> ^Expr {
+	opener := switch_opener(p)
+	kw := advance(p)
+	p.toks[opener].kind = .Newline // the scrutinee ends here
+	scrut := parse_expr(p)
+	p.toks[opener].kind = .LBrace
+	p.pos = opener + 1
+	brace := p.toks[opener].span
+	src_of :: proc(p: ^Parser, lo, hi: u32) -> string {return strings.trim_space(p.src[lo - p.base:hi - p.base])}
+	scrut_text := src_of(p, kw.span.hi, brace.lo)
+	if len(scrut_text) >= 2 && scrut_text[0] == '(' && scrut_text[len(scrut_text) - 1] == ')' && scrut.span.lo > kw.span.hi {
+		scrut_text = src_of(p, scrut.span.lo, scrut.span.hi) // `switch (x)`: the parentheses go
+	}
+	d := diag.error(p.sink, "Z0111", kw.span, "Zlang uses `match`, not `switch`: `match %s with Pattern then ... end`", scrut_text)
+	diag.with_help(d, "arms don't fall through, so there is no `break`; `case A, B:` is the or-pattern `A | B then`; `default:` is `_ then`")
+	fix := diag.Fix{title = "rewrite as `match`", applicability = .Machine}
+	append(&fix.edits, diag.Edit{Span{kw.span.lo, brace.hi}, fmt.tprintf("match %s with", scrut_text)})
+	m := Match_E{scrutinee = scrut}
+	ok := true
+	has_default := false
+	all_ctors := true
+	group: [dynamic]^Pattern
+	group.allocator = context.temp_allocator
+	group_lo: u32
+	saved_breaks := p.switch_breaks
+	p.switch_breaks = make([dynamic]Span, context.temp_allocator)
+	p.in_switch += 1
+	end_span := brace
+	for {
+		skip_nl(p)
+		if at(p, .RBrace) {
+			close := advance(p)
+			end_span = close.span
+			if !has_default && (!all_ctors || len(m.arms) == 0) {
+				append(&fix.edits, diag.Edit{close.span, "_ then ()\nend"})
+				append(&m.arms, Arm{pat = new_pat(close.span, Wild_P{}), body = new_expr(close.span, Unit_E{})})
+			} else {
+				append(&fix.edits, diag.Edit{close.span, "end"})
+			}
+			break
+		}
+		if at(p, .EOF) {
+			expect(p, .RBrace, "to close the `switch`")
+			ok = false
+			break
+		}
+		head := peek(p)
+		w := at(p, .Ident) ? text(p, head) : ""
+		if w != "case" && w != "default" {
+			e := diag.error(p.sink, "Z0110", head.span, "expected `case` or `default` in the `switch`")
+			_ = e
+			ok = false
+			skip_line(p)
+			continue
+		}
+		advance(p)
+		if len(group) == 0 do group_lo = head.span.lo
+		if w == "default" {
+			has_default = true
+			append(&group, new_pat(head.span, Wild_P{}))
+		} else {
+			for {
+				pat := parse_pattern(p)
+				if _, isc := pat.v.(Ctor_P); !isc do all_ctors = false
+				append(&group, pat)
+				if !accept(p, .Comma) do break
+			}
+		}
+		colon := expect(p, .Colon, "after the `case` patterns")
+		breaks_before := len(p.switch_breaks)
+		body := parse_block(p, {.RBrace})
+		empty := false
+		if b, isb := body.v.(Block_E); isb && len(b.stmts) == 0 {
+			if len(p.switch_breaks) == breaks_before && !at(p, .RBrace) {
+				continue // an empty case falls through: its patterns join the next case's
+			}
+			empty = true // `case 1: break`: does nothing
+		}
+		pat := group[0]
+		texts := make([dynamic]string, context.temp_allocator)
+		wild := false
+		for g in group {
+			if _, isw := g.v.(Wild_P); isw do wild = true
+			append(&texts, src_of(p, g.span.lo, g.span.hi))
+		}
+		if wild {
+			// `case 1: default:` is just `_`
+			pat = new_pat(head.span, Wild_P{})
+			clear(&texts)
+			append(&texts, "_")
+		} else if len(group) > 1 {
+			o := Or_P{}
+			for g in group do append(&o.alts, g)
+			pat = new_pat(diag.span_join(group[0].span, group[len(group) - 1].span), o)
+		}
+		header := fmt.tprintf("%s then%s", strings.join(texts[:], " | ", context.temp_allocator), empty ? " ()" : "")
+		append(&fix.edits, diag.Edit{Span{group_lo, colon.span.hi}, header})
+		append(&m.arms, Arm{pat = pat, body = body})
+		clear(&group)
+	}
+	p.in_switch -= 1
+	for b in p.switch_breaks do append(&fix.edits, diag.Edit{b, ""})
+	p.switch_breaks = saved_breaks
+	if ok && len(m.arms) > 0 do append(&d.fixes, fix)
+	return new_expr(diag.span_join(kw.span, end_span), m)
+}
+
+// Whether the line starting at token i is `| Pattern then ...`: an OCaml-style match arm (its
+// `|` reported by parse_match), not a bitwise-or continuing the line before.
+@(private)
+pipe_arm_line :: proc(p: ^Parser, i: int) -> bool {
+	if i >= len(p.toks) || p.toks[i].kind != .Pipe do return false
+	depth := 0
+	for j := i + 1; j < len(p.toks); j += 1 {
+		#partial switch p.toks[j].kind {
+		case .LParen, .LBracket, .LBrace: depth += 1
+		case .RParen, .RBracket, .RBrace: depth -= 1
+		case .Newline, .EOF:              return false
+		case .Then:                       if depth == 0 do return true
+		}
+	}
+	return false
 }

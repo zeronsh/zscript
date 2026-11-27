@@ -135,6 +135,8 @@ pat_names :: proc(p: ^syntax.Pattern, out: ^map[string]bool) {
 	case syntax.List_P:
 		for x in v.elems do pat_names(x, out)
 		pat_names(v.rest, out)
+	case syntax.Or_P:
+		pat_names(v.alts[0], out) // every alternative binds the same names
 	}
 }
 

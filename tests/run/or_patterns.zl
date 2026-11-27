@@ -1,0 +1,88 @@
+-- Or-patterns: `A | B then`, nested, with shared binders, in handler clauses.
+type Shape
+    Circle(r: Float)
+    Square(side: Float)
+    Rect(w: Float, h: Float)
+    Dot
+end
+
+type Fetch
+    NotFound(id: Int)
+    Gone(id: Int)
+    Timeout
+end
+
+fn size(s: Shape) -> Float
+    match s with
+        Circle(x) | Square(x) then x
+        Rect(w, _) then w
+        Dot then 0.0
+    end
+end
+
+fn kind(n: Int) -> String
+    match n with
+        0 then "zero"
+        1 | 2 | 3 then "small"
+        _ then "big"
+    end
+end
+
+fn weekend(day: String) -> Bool
+    match day with
+        "sat" | "sun" then true
+        _ then false
+    end
+end
+
+fn inner(o: Option<Int>) -> String
+    match o with
+        Some(1 | 2) then "one or two"
+        Some(n) then "some {n}"
+        None then "none"
+    end
+end
+
+fn pairs(xs: List<Int>) -> String
+    match xs with
+        [] | [_] then "short"
+        [a, b] | [a, b, _] then "starts {a}, {b}"
+        _ then "long"
+    end
+end
+
+fn load(id: Int) -> Int ! {Fail<Fetch>}
+    if id == 1 then fail(NotFound(id))
+    else if id == 2 then fail(Gone(id))
+    else if id == 3 then fail(Timeout)
+    else id * 10 end
+end
+
+fn tryLoad(id: Int) -> String
+    handle "ok {load(id)}" with
+        fn Fail.raise(NotFound(i) | Gone(i)) "missing {i}" end
+        fn Fail.raise(Timeout) "timeout" end
+    end
+end
+
+fn main()
+    print(size(Circle(2.0)))
+    print(size(Square(3.0)))
+    print(size(Rect(4.0, 1.0)))
+    print([0, 2, 9].map(kind))
+    print(weekend("sun"))
+    print(weekend("mon"))
+    print(inner(Some(2)))
+    print(inner(Some(5)))
+    print(inner(None))
+    print(pairs([1]))
+    print(pairs([1, 2, 3]))
+    print(pairs([1, 2, 3, 4]))
+    print([1, 2, 3, 4].map(tryLoad))
+    -- a closure over an or-bound name
+    f = match Square(7.0) with
+        Circle(x) | Square(x) then () => x * 2.0
+        _ then () => 0.0
+    end
+    print(f())
+end

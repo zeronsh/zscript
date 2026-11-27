@@ -1282,6 +1282,9 @@ match_value :: proc(p: ^syntax.Pattern, v: Val) -> bool {
 			if !ok || !match_value(fp.pat, fv) do return false
 		}
 		return true
+	case syntax.Or_P:
+		for a in pv.alts do if match_value(a, v) do return true
+		return false
 	case syntax.List_P:
 		if v.tag != .List do return false
 		items := as_list(v).items

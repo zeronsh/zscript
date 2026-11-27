@@ -247,9 +247,14 @@ Pattern_V :: union {
 	Ctor_P,
 	Record_P,
 	List_P,
+	Or_P,
 }
 
 Wild_P :: struct {}
+// `A | B`: matches when any alternative does; every alternative binds the same names
+Or_P :: struct {
+	alts: [dynamic]^Pattern,
+}
 Bind_P :: struct {
 	name: string,
 }

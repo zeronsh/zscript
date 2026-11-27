@@ -1448,7 +1448,8 @@ infer_match :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Match_E, expected: 
 		expect_type(c, bt, result, last_expr_span(arm.body), "a match arm (all arms must have the same type)")
 		pop_scope(c, mark)
 	}
-	check_exhaustive(c, e, v, st)
+	// a scrutinee already reported as ill-typed has no constructor set to cover
+	if node(s, st).kind != .Error do check_exhaustive(c, e, v, st)
 	return result
 }
 
@@ -1458,7 +1459,16 @@ check_pattern :: proc(c: ^Checker, p: ^syntax.Pattern, ty: Type_Id) {
 	switch v in p.v {
 	case syntax.Wild_P:
 	case syntax.Bind_P:
+		if c.or_alt {
+			// a later alternative binds the name the first one declared, at the same type
+			if l := lookup_local(c, v.name); l != nil {
+				expect_type(c, ty, l.ty, p.span, fmt.tprintf("`%s` in this alternative", v.name))
+				return
+			}
+		}
 		declare_local(c, v.name, ty, p.span)
+	case syntax.Or_P:
+		check_or_pattern(c, p, v, ty)
 	case syntax.Int_P:
 		expect_type(c, ty, s.t_int, p.span, "an integer pattern")
 	case syntax.Str_P:
@@ -1499,6 +1509,49 @@ check_pattern :: proc(c: ^Checker, p: ^syntax.Pattern, ty: Type_Id) {
 		expect_type(c, ty, list_of(s, elem), p.span, "a list pattern")
 		for x in v.elems do check_pattern(c, x, elem)
 		if v.rest != nil do check_pattern(c, v.rest, list_of(s, elem))
+	}
+}
+
+// `A | B`: every alternative matches the same type and binds the same names (at the same
+// types), so the arm's body sees one set of variables whichever alternative matched.
+@(private)
+check_or_pattern :: proc(c: ^Checker, p: ^syntax.Pattern, v: syntax.Or_P, ty: Type_Id) {
+	first := make([dynamic]string, context.temp_allocator)
+	pattern_names(v.alts[0], &first)
+	saved := c.or_alt
+	defer c.or_alt = saved
+	c.or_alt = saved
+	check_pattern(c, v.alts[0], ty)
+	for alt in v.alts[1:] {
+		names := make([dynamic]string, context.temp_allocator)
+		pattern_names(alt, &names)
+		missing, extra: [dynamic]string
+		missing.allocator, extra.allocator = context.temp_allocator, context.temp_allocator
+		for n in first do if !slice.contains(names[:], n) do append(&missing, n)
+		for n in names do if !slice.contains(first[:], n) do append(&extra, n)
+		if len(missing) > 0 || len(extra) > 0 {
+			which := len(missing) > 0 ? missing[0] : extra[0]
+			d := err(c, "Z0311", alt.span, "every alternative of an or-pattern must bind the same names: `%s` is bound in %s", which, len(missing) > 0 ? "the first alternative but not this one" : "this alternative but not the first")
+			diag.with_help(d, "bind it in every alternative, or replace it with `_` where it isn't needed")
+		}
+		c.or_alt = true
+		check_pattern(c, alt, ty)
+		c.or_alt = saved
+	}
+}
+
+// The names a pattern binds, in order.
+@(private)
+pattern_names :: proc(p: ^syntax.Pattern, out: ^[dynamic]string) {
+	if p == nil do return
+	#partial switch v in p.v {
+	case syntax.Bind_P:   append(out, v.name)
+	case syntax.Ctor_P:   for a in v.args do pattern_names(a, out)
+	case syntax.Record_P: for f in v.fields do pattern_names(f.pat, out)
+	case syntax.List_P:
+		for x in v.elems do pattern_names(x, out)
+		pattern_names(v.rest, out)
+	case syntax.Or_P:     pattern_names(v.alts[0], out)
 	}
 }
 

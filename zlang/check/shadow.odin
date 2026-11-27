@@ -256,6 +256,8 @@ r_pat :: proc(r: ^Renamer, p: ^syntax.Pattern) {
 	case syntax.List_P:
 		for x in v.elems do r_pat(r, x)
 		r_pat(r, v.rest)
+	case syntax.Or_P:
+		for a in v.alts do r_pat(r, a)
 	}
 }
 
