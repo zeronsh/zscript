@@ -127,6 +127,9 @@ new_fiber :: proc(vm: ^VM, body: ^Clo_O) -> ^Fiber {
 run_main_fiber :: proc(vm: ^VM, proto: ^Proto, caps: ^Caps) -> (Val, bool) {
 	s := &vm.sched
 	s.start = time.tick_now()
+	// the main fiber has no parent: `current` may still name the previous run's fiber, which
+	// a reload's collection has since freed (`zl repl` runs once per input)
+	s.current = nil
 	fb := new_fiber(vm, nil)
 	fb.is_main = true
 	fb.state = .Running
