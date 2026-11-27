@@ -1,0 +1,23 @@
+-- Async.parallel runs thunks with bounded concurrency; Semaphore limits holders.
+
+fn job(n)
+    Async.sleep(10)
+    print("job {n} done at {Async.now()}")
+    n * n
+end
+
+fn main()
+    jobs = [1, 2, 3, 4, 5].map(n => => job(n))
+    print(Async.parallel(jobs, limit: 2))
+    gate = Semaphore.new(1)
+    Async.scope do
+        [1, 2].each do |k|
+            _ = Async.spawn do
+                gate.hold do
+                    print("{k} enters at {Async.now()}")
+                    Async.sleep(5)
+                end
+            end
+        end
+    end
+end

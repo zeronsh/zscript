@@ -554,6 +554,51 @@ fn sleepThenNone(ms)
     None
 end
 
+--- A counting semaphore: at most `permits` holders at a time (fibers wait in arrival order).
+type Semaphore
+    Semaphore(Channel<Unit>)
+end
+
+--- A semaphore with `permits` free permits.
+fn Semaphore.new(permits: Int) -> Semaphore ! {Async}
+    tokens = Channel.new()
+    for(0..permits) do |_i|
+        tokens.send(())
+    end
+    Semaphore(tokens)
+end
+
+--- Waits for a permit.
+fn Semaphore.acquire(s: Semaphore) -> Unit ! {Async}
+    match s with
+        Semaphore(tokens) then tokens.receive()
+    end
+end
+
+--- Returns a permit.
+fn Semaphore.release(s: Semaphore) -> Unit ! {Async}
+    match s with
+        Semaphore(tokens) then tokens.send(())
+    end
+end
+
+--- Runs `body` holding a permit.
+fn Semaphore.hold(s: Semaphore, body: () -> a ! {Fail<e>}) -> a ! {Async, Fail<e>}
+    s.acquire()
+    result = body()
+    s.release()
+    result
+end
+
+--- Runs the thunks concurrently, at most `opts.limit` at a time, and returns their results
+--- in order: `Async.parallel(jobs, limit: 4)`. The first failure cancels the rest.
+fn Async.parallel(bodies: List<() -> a ! {Fail<e>}>, opts: { limit: Int }) -> List<a> ! {Async, Fail<e>}
+    Async.scope do
+        permits = Semaphore.new(opts.limit)
+        bodies.map(b => Async.spawn(=> permits.hold(b))).map(f => f.join())
+    end
+end
+
 --- Runs every thunk concurrently and returns their results in order. The first failure
 --- cancels the rest and is re-raised.
 fn Async.all(bodies: List<() -> a ! {Fail<e>}>) -> List<a> ! {Async, Fail<e>}

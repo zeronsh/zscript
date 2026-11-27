@@ -177,7 +177,7 @@ infer_ident :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Ident_E) -> Type_Id
 			fnode := node(s, t)
 			if fnode.kind == .Fun {
 				require_row(c, fnode.b, e.span, fmt.tprintf("the effects of `%s`", v.name))
-				return fun(s, fnode.args, fnode.a, s.t_empty_row)
+				return fun(s, fnode.args, fnode.a, new_var(s, c.level, true)) // nothing latent (see infer_lambda)
 			}
 			return t
 		case .Val:
@@ -519,7 +519,9 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> Type_Id {
 				return infer_call(c, e, v)
 			}
 		}
-		if id, ok := cv.object.v.(syntax.Ident_E); ok && is_upper(id.name) && !(id.name in c.ctors) {
+		// `T.f(args)`: a static function of type `T` (also when `T` names its constructor,
+		// as in `type Semaphore  Semaphore(...) end` with `fn Semaphore.new`)
+		if id, ok := cv.object.v.(syntax.Ident_E); ok && is_upper(id.name) && (!(id.name in c.ctors) || fmt.tprintf("%s.%s", id.name, cv.name) in c.globals) {
 			if ei, isfx := c.effects[id.name]; isfx {
 				if _, is_op := ei.ops[cv.name]; is_op || !(fmt.tprintf("%s.%s", id.name, cv.name) in c.globals) {
 					v.kind = .Op
@@ -532,7 +534,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> Type_Id {
 			key := fmt.tprintf("%s.%s", id.name, cv.name)
 			if g, ok2 := c.globals[key]; ok2 && g.kind == .Fn {
 				// static call `Type.fn(args)`
-				t := instantiate(s, g.ty, c.level)
+				t := instantiate_global(c, key, g.ty, e.span)
 				fn := node(s, t)
 				v.kind = .Global
 				v.target = strings.clone(key)
@@ -985,7 +987,9 @@ infer_lambda :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Lambda_E, expected
 	}
 	// Latent effects: concrete labels in the expected function type are provided by the callee
 	// when it calls this function. Everything else is captured from the creation site.
-	latent_row := s.t_empty_row
+	// with no expected function type, nothing is latent: every effect is captured, so the
+	// value fits any latent expectation later (an open row it never draws on)
+	latent_row := exp_fn == nil ? new_var(s, c.level, true) : s.t_empty_row
 	// captured effects get their own row so the escape pass knows exactly what was captured
 	cap_row := new_var(s, c.level, true)
 	body_eff := cap_row

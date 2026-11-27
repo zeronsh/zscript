@@ -295,6 +295,8 @@ results = Async.all([=> load(1), => load(2)])        -- first failure cancels th
 page = Async.retry(attempts: 3) do fetch(url) end    -- keeps fetch's exact error types
 fastest = Async.race([=> primary(), => backup()])    -- first to finish wins
 maybe = Async.timeout(500, => slowCall())            -- Some(result) or None
+pages = Async.parallel(jobs, limit: 4)               -- at most 4 at once, results in order
+gate = Semaphore.new(1)   gate.hold do ... end       -- mutual exclusion between fibers
 Async.sleep(100)   Async.now()   Async.yield()   f.cancel()   f.status()
 ```
 
