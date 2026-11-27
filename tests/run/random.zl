@@ -16,4 +16,7 @@ fn main()
     print([1, 2, 3].choose().isSome())
     print([].choose())
     Random.seeded(1) do print("other effects pass through: {Random.int(0, 10)}") end
+    -- random bytes: the same under a seed, on both engines
+    print(Random.seeded(7, => Random.bytes(4)).len())
+    print(Random.seeded(7, => Random.bytes(4)) == Random.seeded(7, => Random.bytes(4)))
 end

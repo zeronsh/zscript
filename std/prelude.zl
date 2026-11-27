@@ -304,6 +304,12 @@ fn Random.bool() -> Bool ! {Random}
     Random.int(0, 2) == 1
 end
 
+--- `n` random bytes (not for secrets: use `Crypto.randomBytes`, from the OS's secure generator).
+--- Under `Random.seeded` they are the same on every run.
+fn Random.bytes(n: Int) -> Bytes ! {Random}
+    Bytes.fromList((0..n).toList().map(_ => Random.int(0, 256)))
+end
+
 --- Runs `body` with a deterministic generator (SplitMix64) seeded with `seed`, so tests and
 --- simulations see the same numbers on every run and on both engines.
 fn Random.seeded(seed: Int, body: () -> a ! {Random}) -> a
