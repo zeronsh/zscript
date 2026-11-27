@@ -191,6 +191,7 @@ trace :: proc(h: ^Header) {
 		for w in fb.waiters do mark_ptr(w)
 		for sc in fb.scopes do mark_ptr(sc)
 		mark_ptr(fb.scope)
+		mark_vals(fb.args)
 	case .Chan:
 		ch := (^Chan_O)(p)
 		for v in ch.items do mark_val(v)

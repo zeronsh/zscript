@@ -172,3 +172,40 @@ zl_last_defect :: proc "c" (z: ^ZL) -> cstring {return z.defect}
 
 @(export, link_name = "zl_output")
 zl_output :: proc "c" (z: ^ZL) -> cstring {return z.output}
+
+// Starts top-level fn `name` as a fiber without running it; returns its id or -1.
+@(export, link_name = "zl_spawn")
+zl_spawn :: proc "c" (z: ^ZL, name: cstring, args: [^]zvm.Host_Value, nargs: i32) -> i32 {
+	context = runtime.default_context()
+	if z.vm == nil do return -1
+	vals := make([]zvm.Val, nargs, context.temp_allocator)
+	for i in 0 ..< int(nargs) do vals[i] = zvm.from_host(args[i])
+	id, ok := zvm.host_spawn(z.vm, strings.clone_from_cstring(name), vals)
+	return ok ? i32(id) : -1
+}
+
+// Runs fibers until none is runnable; never blocks. 0 = done, 1 = idle (call again by
+// zl_next_deadline), 3 = defect (zl_last_defect).
+@(export, link_name = "zl_step")
+zl_step :: proc "c" (z: ^ZL) -> i32 {
+	context = runtime.default_context()
+	if z.vm == nil do return 3
+	strings.builder_reset(&z.vm.out)
+	st := zvm.host_step(z.vm)
+	out := strings.to_string(z.vm.out)
+	if z.print_fn != nil && len(out) > 0 do z.print_fn(z.print_ctx, strings.clone_to_cstring(out, context.temp_allocator))
+	if st == .Defect {
+		if d, has := z.vm.defect.?; has {
+			z.defect = strings.clone_to_cstring(fmt.tprintf(`{{"code":%q,"message":%q}}`, d.code, d.message))
+		}
+	}
+	return i32(st)
+}
+
+// Milliseconds until the scheduler needs to run again: 0 = now, -1 = nothing pending.
+@(export, link_name = "zl_next_deadline")
+zl_next_deadline :: proc "c" (z: ^ZL) -> i64 {
+	context = runtime.default_context()
+	if z.vm == nil do return -1
+	return zvm.host_next_deadline(z.vm)
+}

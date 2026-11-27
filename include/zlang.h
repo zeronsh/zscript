@@ -33,6 +33,12 @@ const char *zl_diagnostics(zl_vm *vm);
 int32_t     zl_call(zl_vm *vm, const char *fn, const zl_value *args, int32_t nargs, zl_value *result);
 const char *zl_last_defect(zl_vm *vm);
 const char *zl_output(zl_vm *vm);
+/* Host-driven scheduling: the VM never blocks and starts no threads (spec §12.3).
+   zl_spawn starts a function as a fiber; zl_step runs until nothing is runnable and returns
+   0 = done, 1 = idle (call again within zl_next_deadline ms), 3 = defect. */
+int32_t     zl_spawn(zl_vm *vm, const char *fn, const zl_value *args, int32_t nargs);
+int32_t     zl_step(zl_vm *vm);
+int64_t     zl_next_deadline(zl_vm *vm);
 /* Hot reload: compiles and publishes new source; running state is kept. 0 = published. */
 int32_t     zl_reload(zl_vm *vm, const char *source);
 

@@ -31,6 +31,7 @@ Fiber :: struct {
 	scopes:     [dynamic]^Scope_O, // scopes opened by this fiber, innermost last
 	scope:      ^Scope_O,          // the scope this fiber was spawned into
 	is_main:    bool,
+	args:       []Val,             // arguments for a host-spawned fiber's function
 	pending:    string,            // defect to raise when it next runs
 	blocked_at: diag.Span,         // where it last suspended (for deadlock reports)
 	blocked_in: int,               // file of blocked_at
@@ -56,6 +57,8 @@ Sched :: struct {
 	scopes:      [dynamic]^Scope_O,
 	clock:       i64,
 	real_time:   bool,
+	host_driven: bool, // embedding: never sleep; report idle and let the host call back
+	idle:        bool, // set when dispatch stopped because only future timers remain
 	next_id:     int,
 	main_result: Val,
 	start:       time.Tick,
@@ -137,8 +140,10 @@ make_ready :: proc(vm: ^VM, fb: ^Fiber, v: Val) {
 @(private)
 dispatch :: proc(vm: ^VM) -> (done: bool, result: Val) {
 	s := &vm.sched
+	s.idle = false
 	for {
 		if vm.reload_hook != nil do vm.reload_hook(vm)
+		if s.host_driven do s.clock = max(s.clock, i64(time.duration_milliseconds(time.tick_since(s.start))))
 		if len(s.queue) > 0 {
 			fb := s.queue[0]
 			ordered_remove(&s.queue, 0)
@@ -152,6 +157,12 @@ dispatch :: proc(vm: ^VM) -> (done: bool, result: Val) {
 			fb := s.timers[best]
 			ordered_remove(&s.timers, best)
 			if fb.state != .Waiting do continue
+			if fb.wake_at > s.clock && s.host_driven {
+				// the host drives time: hand control back until the deadline
+				append(&s.timers, fb)
+				s.idle = true
+				return true, UNIT
+			}
 			if fb.wake_at > s.clock {
 				if s.real_time {
 					elapsed := i64(time.duration_milliseconds(time.tick_since(s.start)))
@@ -191,7 +202,8 @@ start_fiber :: proc(vm: ^VM, fb: ^Fiber) {
 	if fb.cont == nil {
 		fb.state = .Running
 		body := fb.body
-		if !push_frame(vm, body.proto, body, nil, -1, body.caps) do return
+		target := body.kind == .Global ? resolve_fn(vm, body.proto) : body.proto
+		if !push_frame(vm, target, body, fb.args, -1, body.caps) do return
 		vm.frames[len(vm.frames) - 1].fiber_root = true
 		return
 	}
@@ -386,4 +398,61 @@ suspend_then :: proc(vm: ^VM, fb: ^Fiber) -> bool {
 
 mark_fiber :: proc(fb: ^Fiber) {
 	mark_ptr(fb)
+}
+
+// ---------------------------------------------------------------- host-driven scheduling
+
+// Starts top-level fn `key` as a fiber without running it (embedding: zl_spawn).
+host_spawn :: proc(vm: ^VM, key: string, args: []Val) -> (int, bool) {
+	s := &vm.sched
+	if !s.host_driven {
+		s.host_driven = true
+		s.start = time.tick_now()
+	}
+	id, ok := vm.p.fn_ids[key]
+	if !ok do return -1, false
+	pr := resolve_fn(vm, vm.p.fns[id])
+	c := gc_new(Clo_O, .Clo)
+	c^ = Clo_O{kind = .Global, proto = pr, caps = vm.root_caps, arity = pr.nparams}
+	fb := new_fiber(vm, c)
+	fb.state = .New
+	fb.args = gc_vals(len(args))
+	copy(fb.args, args)
+	append(&s.queue, fb)
+	return fb.id, true
+}
+
+Step_Status :: enum i32 {
+	Done   = 0, // no fibers left
+	Idle   = 1, // fibers wait on timers: call again by the deadline
+	Defect = 3,
+}
+
+// Runs fibers until none is runnable (embedding: zl_step). Never blocks.
+host_step :: proc(vm: ^VM) -> Step_Status {
+	s := &vm.sched
+	vm.defect = nil
+	if len(vm.frames) == 0 {
+		done, _ := dispatch(vm)
+		if !done do run(vm)
+	} else {
+		run(vm)
+	}
+	if vm.defect != nil {
+		clear(&vm.frames)
+		return .Defect
+	}
+	if s.idle || len(s.timers) > 0 do return .Idle
+	return .Done
+}
+
+// Milliseconds until the earliest timer, 0 if work is runnable, -1 if nothing is pending.
+host_next_deadline :: proc(vm: ^VM) -> i64 {
+	s := &vm.sched
+	if len(s.queue) > 0 do return 0
+	if len(s.timers) == 0 do return -1
+	now := i64(time.duration_milliseconds(time.tick_since(s.start)))
+	best := s.timers[0].wake_at
+	for t in s.timers do best = min(best, t.wake_at)
+	return max(best - now, 0)
 }

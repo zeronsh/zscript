@@ -94,10 +94,15 @@ run_fn_args :: proc(vm: ^VM, key: string, args: []Val) -> (Val, bool) {
 		fail(vm, "Z0910", "`%s` takes %d argument(s), %d given", key, pr.nparams, len(args))
 		return UNIT, false
 	}
+	// a synchronous call runs on its own scheduler; host-driven fibers wait meanwhile
+	append(&vm.saved_scheds, vm.sched)
+	defer {
+		vm.sched = pop(&vm.saved_scheds)
+	}
+	saved_frames := len(vm.frames)
 	vm.sched = {}
 	vm.defect = nil
-	clear(&vm.frames) // a previous call may have ended in a defect mid-execution
-	vm.high_water = max(vm.high_water, 0)
+	if saved_frames > 0 && !vm.frames[saved_frames - 1].fiber_root do clear(&vm.frames) // left over from a defect
 	s := &vm.sched
 	fb := new_fiber(vm, nil)
 	fb.is_main = true
@@ -172,6 +177,7 @@ VM :: struct {
 	scratch:   [dynamic]Val,
 	safepoints: int,
 	sched:     Sched,
+	saved_scheds: [dynamic]Sched, // host-driven schedulers suspended during synchronous calls
 }
 
 // Gives every top-level fn of `p` a slot (new keys get new slots) and makes it the newest.
@@ -237,7 +243,12 @@ gc_initial_threshold :: proc() -> int {
 
 // Extra GC roots: every fiber the scheduler knows about.
 mark_extra_roots :: proc(vm: ^VM) {
-	s := &vm.sched
+	for &saved in vm.saved_scheds do mark_sched(&saved)
+	mark_sched(&vm.sched)
+}
+
+@(private)
+mark_sched :: proc(s: ^Sched) {
 	mark_ptr(s.current)
 	mark_ptr(s.main)
 	mark_val(s.main_result)

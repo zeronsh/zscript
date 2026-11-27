@@ -9,4 +9,5 @@ mkdir -p bin
 "$ODIN" build zlang/embed -build-mode:shared -out:bin/libzl.so "-o:${OPT:-speed}"
 if command -v "${CC:-cc}" >/dev/null 2>&1; then
   "${CC:-cc}" -Iinclude examples/embed/host.c -Lbin -lzl -Wl,-rpath,'$ORIGIN' -o bin/embed_host
+  "${CC:-cc}" -Iinclude examples/embed/loop.c -Lbin -lzl -Wl,-rpath,'$ORIGIN' -o bin/embed_loop
 fi

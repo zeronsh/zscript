@@ -47,6 +47,10 @@ if [[ -x bin/embed_host ]]; then
   if [[ "$(bin/embed_host)" == "$(cat examples/embed/host.out)" ]]; then pass=$((pass+1)); echo "PASS embed host (C ABI)"; else fail=$((fail+1)); echo "FAIL embed host"; diff <(bin/embed_host) examples/embed/host.out | head; fi
 fi
 
+if [[ -x bin/embed_loop ]]; then
+  if [[ "$(bin/embed_loop)" == "$(cat examples/embed/loop.out)" ]]; then pass=$((pass+1)); echo "PASS embed host-driven loop"; else fail=$((fail+1)); echo "FAIL embed host-driven loop"; fi
+fi
+
 # MCP server: a scripted JSON-RPC session must list the tools and run code
 mcp_out=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"zl_run","arguments":{"source":"fn main()\n    print(6 * 7)\nend\n"}}}' | $ZL mcp)
 if grep -q '"zl_check"' <<<"$mcp_out" && grep -q '42' <<<"$mcp_out"; then pass=$((pass+1)); echo "PASS zl mcp session"; else fail=$((fail+1)); echo "FAIL zl mcp session"; echo "$mcp_out" | head -5; fi
