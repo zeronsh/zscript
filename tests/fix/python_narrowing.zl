@@ -1,0 +1,9 @@
+def main():
+    users = [{"name": "ada", "age": 36}, {"name": "alan", "age": 41}]
+    user = next((u for u in users if u["age"] > 40), None)
+    if user is not None:
+        print(user["name"])
+    else:
+        print("nobody")
+    names = [u["name"].upper() for u in users]
+    print(names)

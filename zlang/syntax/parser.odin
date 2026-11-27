@@ -1461,6 +1461,22 @@ parse_binary :: proc(p: ^Parser, min_prec: int) -> ^Expr {
 		}
 		shift, ntok := shift_at(p)
 		if ntok > 0 do k = shift
+		if k == .Ident && text(p, peek(p)) == "is" && 4 >= min_prec {
+			// `x is None`, `x is not None` (Python): Zlang compares values with `==` and `!=`
+			is_tok := peek(p)
+			negated := peek(p, 1).kind == .Not
+			last := negated ? peek(p, 1) : is_tok
+			span := diag.span_join(is_tok.span, last.span)
+			op_text := negated ? "!=" : "=="
+			d := diag.error(p.sink, "Z0103", span, "Zlang compares with `%s`, not `%s`", op_text, negated ? "is not" : "is")
+			diag.with_fix(d, fmt.tprintf("write `%s`", op_text), span, op_text, .Machine)
+			advance(p)
+			if negated do advance(p)
+			// re-read as the operator
+			p.pos -= 1
+			p.toks[p.pos] = Token{kind = negated ? .Neq : .Eq, span = span}
+			k = p.toks[p.pos].kind
+		}
 		prec := binary_prec(k)
 		if prec == 0 || prec < min_prec do break
 		op := advance(p)
@@ -2009,6 +2025,10 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 		}
 		inner := parse_expr(p)
 		skip_nl(p)
+		if at(p, .Ident) && text(p, peek(p)) == "for" && peek(p, 1).kind == .Ident {
+			// `(f(x) for x in xs if c)` (Python's generator expression): the list it yields
+			return comprehension(p, t, inner, .RParen)
+		}
 		if at(p, .Comma) {
 			// a tuple `(a, b)` is the record `{ _0: a, _1: b }`
 			r := Record_E{}
@@ -2058,7 +2078,7 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 			skip_nl(p)
 			if len(l.elems) == 1 && at(p, .Colon) do return map_entries(p, t.span, l.elems[0], .RBracket)
 			if len(l.elems) == 1 && at(p, .Ident) && text(p, peek(p)) == "for" && peek(p, 1).kind == .Ident {
-				return comprehension(p, t, l.elems[0])
+				return comprehension(p, t, l.elems[0], .RBracket)
 			}
 			if !accept(p, .Comma) do break
 			skip_nl(p)
@@ -2197,8 +2217,12 @@ quoted_record :: proc(p: ^Parser, open: Token) -> (^Expr, bool) {
 	d := diag.error(p.sink, "Z0129", span, "a record's field names are not quoted: `{{ %s: … }}`", r.fields[0].name)
 	diag.with_help(d, "its values are of different kinds, so this is a record; a map (all values of one type) is written `[\"key\": value]`")
 	f := diag.Fix{title = "unquote the field names", applicability = .Machine}
-	// with the spaces inside the braces a record literal is written with
-	if p.src[open.span.hi - p.base] != ' ' do append(&f.edits, diag.Edit{Span{open.span.hi, open.span.hi}, " "})
+	// with the spaces inside the braces a record literal is written with (the first one joins
+	// the first name's edit: two edits may not start at one offset)
+	if p.src[open.span.hi - p.base] != ' ' {
+		if unquote[0].span.lo == open.span.hi do unquote[0].replace = fmt.tprintf(" %s", unquote[0].replace)
+		else do append(&f.edits, diag.Edit{Span{open.span.hi, open.span.hi}, " "})
+	}
 	for u in unquote do append(&f.edits, u)
 	if p.src[e.span.lo - p.base - 1] != ' ' do append(&f.edits, diag.Edit{Span{e.span.lo, e.span.lo}, " "})
 	append(&d.fixes, f)
@@ -2329,8 +2353,12 @@ narrowing_if :: proc(p: ^Parser, start: Token, cond, then_b, else_b: ^Expr, clos
 	body := p.src[then_b.span.lo - p.base:then_b.span.hi - p.base]
 	reads := false
 	for i := 0; i + len(name) + 1 < len(body); i += 1 {
-		if !strings.has_prefix(body[i:], name) || body[i + len(name)] != '.' do continue
+		if !strings.has_prefix(body[i:], name) || (body[i + len(name)] != '.' && body[i + len(name)] != '[') do continue
 		if i > 0 && (is_ident_byte(body[i - 1]) || body[i - 1] == '.') do continue
+		if body[i + len(name)] == '[' {
+			reads = true // an `Option` can't be indexed: `user["name"]`
+			continue
+		}
 		j := i + len(name) + 1
 		k := j
 		for k < len(body) && is_ident_byte(body[k]) do k += 1
@@ -3660,22 +3688,22 @@ foreign_stdlib_module :: proc(name: string) -> bool {
 // `[f(x) for x in xs if p(x)]` (Python): a comprehension is `xs.filter(x => p(x)).map(x => f(x))`,
 // reported with that machine rewrite and parsed as it.
 @(private)
-comprehension :: proc(p: ^Parser, open: Token, elem: ^Expr) -> ^Expr {
+comprehension :: proc(p: ^Parser, open: Token, elem: ^Expr, close_kind: Tok) -> ^Expr {
 	kw := advance(p) // `for`
 	name := advance(p)
 	src :: proc(p: ^Parser, x: ^Expr) -> string {return p.src[x.span.lo - p.base:x.span.hi - p.base]}
 	if !(at(p, .Ident) && text(p, peek(p)) == "in") {
 		d := diag.error(p.sink, "Z0111", kw.span, "Zlang has no list comprehensions: write `xs.map(x => …)`")
 		_ = d
-		for !at(p, .RBracket) && !at(p, .EOF) && !at(p, .Newline) do advance(p)
-		accept(p, .RBracket)
+		for !at(p, close_kind) && !at(p, .EOF) && !at(p, .Newline) do advance(p)
+		accept(p, close_kind)
 		return new_expr(open.span, List_E{})
 	}
 	advance(p) // `in`
 	iter := parse_expr(p)
 	cond: ^Expr
 	if accept(p, .If) do cond = parse_expr(p)
-	close := expect(p, .RBracket, "to close the list")
+	close := expect(p, close_kind, close_kind == .RBracket ? "to close the list" : "to close the generator expression")
 	x := text(p, name)
 	recv := src(p, iter)
 	if _, isbin := iter.v.(Binary_E); isbin do recv = fmt.tprintf("(%s)", recv)

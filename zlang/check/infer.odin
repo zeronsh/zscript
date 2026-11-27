@@ -914,6 +914,37 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 				}
 			}
 		}
+		if name == "next" && len(v.args) == 2 && lookup_local(c, name) == nil {
+			// `next((x for x in xs if c), None)` (Python): the first such element, an `Option`
+			if dflt, isid := v.args[1].v.(syntax.Ident_E); isid && dflt.name == "None" {
+				if _, _, ok := resolve_global(c, name); !ok {
+					obj := v.args[0]
+					recv := expr_text(c, obj)
+					#partial switch _ in obj.v {
+					case syntax.Ident_E, syntax.Call_E, syntax.Field_E, syntax.List_E:
+					case: recv = fmt.tprintf("(%s)", recv)
+					}
+					repl := fmt.tprintf("%s.first()", recv)
+					// `xs.filter(p)` as written (not one a comprehension stands for): `xs.find(p)`
+					if fc, isc := obj.v.(syntax.Call_E); isc && len(fc.args) == 1 {
+						if ff, isf := fc.callee.v.(syntax.Field_E); isf && ff.name == "filter" && expr_text(c, &syntax.Expr{span = ff.name_span}) == "filter" {
+							repl = fmt.tprintf("%s.find(%s)", expr_text(c, ff.object), expr_text(c, fc.args[0]))
+							d := rerr(c, "Z0201", v.callee.span, "unknown name `next`: Zlang writes `%s`", repl)
+							diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Machine)
+							v.callee = syntax.new_expr(v.callee.span, syntax.Field_E{object = ff.object, name = "find", name_span = v.callee.span})
+							clear(&v.args)
+							append(&v.args, fc.args[0])
+							return infer_call(c, e, v, expected)
+						}
+					}
+					d := rerr(c, "Z0201", v.callee.span, "unknown name `next`: Zlang writes `%s`", repl)
+					diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Machine)
+					v.callee = syntax.new_expr(v.callee.span, syntax.Field_E{object = obj, name = "first", name_span = v.callee.span})
+					clear(&v.args)
+					return infer_call(c, e, v, expected)
+				}
+			}
+		}
 		if foreign_free_call(c, e, v, name) do return c.s.t_error
 		if foreign_open(c, e, v, name) do return infer(c, e, expected)
 		if foreign_collection(c, e, v, name) do return infer(c, e, expected)

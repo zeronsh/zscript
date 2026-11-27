@@ -1,0 +1,12 @@
+fn main()
+    users = [{ name: "ada", age: 36 }, { name: "alan", age: 41 }]
+    user = users.find(u => u.age > 40)
+    match user with
+        Some(user) then
+            print(user.name)
+        None then
+            print("nobody")
+    end
+    names = users.map(u => u.name.upper())
+    print(names)
+end
