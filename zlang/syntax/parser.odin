@@ -13,6 +13,7 @@ Parser :: struct {
 	base:  u32,
 	attrs: [dynamic]string,
 	foreign_braces: int, // `{` opened by a skipped foreign construct, awaiting its `}`
+	chain_end:      Span, // the `end` that closed the last `else if` chain
 }
 
 parse_module :: proc(src: string, sink: ^diag.Sink, file: int) -> Module {
@@ -67,6 +68,10 @@ expect :: proc(p: ^Parser, k: Tok, ctx: string) -> Token {
 	found := tok_text(t.kind)
 	if t.kind == .Ident || t.kind == .Upper do found = fmt.tprintf("`%s`", text(p, t))
 	d := diag.error(p.sink, "Z0110", t.span, "expected %s %s, found %s", tok_text(k), ctx, found)
+	if surplus_chain_end(p, d, t) {
+		advance(p) // recover: drop the surplus `end`
+		if at(p, k) do return advance(p)
+	}
 	if k == .End {
 		diag.with_help(d, "every `fn`, `if`, `match`, `handle`, `do`, `type`, `effect` and `handler` block is closed by `end`")
 	}
@@ -1024,7 +1029,11 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 	}
 	found := tok_text(t.kind)
 	d := diag.error(p.sink, "Z0110", t.span, "expected an expression, found %s", found)
-	if t.kind == .End do diag.with_help(d, "this `end` has nothing to close, or the block above is missing its expression")
+	if t.kind == .End && p.chain_end.hi != 0 && strings.trim_space(p.src[p.chain_end.hi - p.base:t.span.lo - p.base]) == "" {
+		surplus_chain_end(p, d, t)
+	} else if t.kind == .End {
+		diag.with_help(d, "this `end` has nothing to close, or the block above is missing its expression")
+	}
 	if t.kind == .Else do diag.with_help(d, "`else` must follow `if cond then ...`")
 	return new_expr(t.span, Unit_E{})
 }
@@ -1103,7 +1112,20 @@ parse_if :: proc(p: ^Parser) -> ^Expr {
 @(private)
 parse_if_chain :: proc(p: ^Parser) -> ^Expr {
 	start := advance(p) // `if`
-	return parse_if_rest(p, start.span)
+	e := parse_if_rest(p, start.span)
+	p.chain_end = prev_span(p)
+	return e
+}
+
+// An `end` right after an `else if` chain's `end` is the classic nested-if mistake.
+@(private)
+surplus_chain_end :: proc(p: ^Parser, d: ^diag.Diagnostic, t: Token) -> bool {
+	if t.kind != .End || p.chain_end.hi == 0 do return false
+	between := strings.trim_space(p.src[p.chain_end.hi - p.base:t.span.lo - p.base])
+	if between != "" do return false
+	diag.with_help(d, "`else if` chains share one `end`: `if a then x else if b then y else z end`")
+	diag.with_fix(d, "remove the extra `end`", Span{p.chain_end.hi, t.span.hi}, "", .Machine)
+	return true
 }
 
 @(private)
