@@ -1,0 +1,16 @@
+-- A higher-order helper that uses Fail internally for its own purposes.
+-- With Koka-style dynamic handlers it would accidentally swallow the callback's failure.
+-- With Zlang's lexical capabilities (spec §4.2) the callback's Fail goes to *its* handler.
+
+fn tryEach(xs: List<Int>, f)
+    xs.map(x => handle f(x) with
+        fn Fail.raise(_e) -1 end       -- meant only for failures raised *here*
+    end)
+end
+
+fn main()
+    outcome = handle show(tryEach([1, 2, 3], x => if x == 2 then fail("callback failed") else x * 10 end)) with
+        fn Fail.raise(e) "outer handler saw: {e}" end
+    end
+    print(outcome)
+end

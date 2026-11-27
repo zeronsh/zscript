@@ -1,0 +1,1374 @@
+package syntax
+
+import "../diag"
+import "core:fmt"
+import "core:strconv"
+import "core:strings"
+
+Parser :: struct {
+	src:   string,
+	toks:  [dynamic]Token,
+	pos:   int,
+	sink:  ^diag.Sink,
+	base:  u32,
+	attrs: [dynamic]string,
+	foreign_braces: int, // `{` opened by a skipped foreign construct, awaiting its `}`
+}
+
+parse_module :: proc(src: string, sink: ^diag.Sink, file: int) -> Module {
+	p := Parser{src = src, sink = sink}
+	p.toks = lex(src, sink)
+	m := Module{file = file}
+	for {
+		skip_nl(&p)
+		if at(&p, .EOF) do break
+		before := p.pos
+		if item, ok := parse_item(&p); ok do append(&m.items, item)
+		if p.pos == before do advance(&p) // guarantee progress
+	}
+	return m
+}
+
+// ---------------------------------------------------------------- token helpers
+
+@(private)
+peek :: proc(p: ^Parser, n := 0) -> Token {
+	i := min(p.pos + n, len(p.toks) - 1)
+	return p.toks[i]
+}
+@(private)
+at :: proc(p: ^Parser, k: Tok) -> bool {return peek(p).kind == k}
+@(private)
+advance :: proc(p: ^Parser) -> Token {
+	t := peek(p)
+	if p.pos < len(p.toks) - 1 do p.pos += 1
+	return t
+}
+@(private)
+text :: proc(p: ^Parser, t: Token) -> string {
+	return p.src[t.span.lo - p.base:t.span.hi - p.base]
+}
+@(private)
+skip_nl :: proc(p: ^Parser) {
+	for at(p, .Newline) do p.pos += 1
+}
+@(private)
+accept :: proc(p: ^Parser, k: Tok) -> bool {
+	if at(p, k) {
+		advance(p)
+		return true
+	}
+	return false
+}
+@(private)
+expect :: proc(p: ^Parser, k: Tok, ctx: string) -> Token {
+	if at(p, k) do return advance(p)
+	t := peek(p)
+	found := tok_text(t.kind)
+	if t.kind == .Ident || t.kind == .Upper do found = fmt.tprintf("`%s`", text(p, t))
+	d := diag.error(p.sink, "Z0110", t.span, "expected %s %s, found %s", tok_text(k), ctx, found)
+	if k == .End {
+		diag.with_help(d, "every `fn`, `if`, `match`, `handle`, `do`, `type`, `effect` and `handler` block is closed by `end`")
+	}
+	if k == .Then && t.kind == .LBrace {
+		diag.with_help(d, "Zlang blocks are written `if cond then ... end`, not with braces")
+	}
+	return Token{kind = k, span = t.span}
+}
+@(private)
+prev_span :: proc(p: ^Parser) -> Span {
+	if p.pos == 0 do return peek(p).span
+	return p.toks[p.pos - 1].span
+}
+@(private)
+ident_is :: proc(p: ^Parser, t: Token, s: string) -> bool {
+	return t.kind == .Ident && text(p, t) == s
+}
+
+// ---------------------------------------------------------------- items
+
+@(private)
+parse_item :: proc(p: ^Parser) -> (Item, bool) {
+	t := peek(p)
+	#partial switch t.kind {
+	case .Hash:
+		advance(p)
+		name := expect(p, .Ident, "after `#`")
+		append(&p.attrs, text(p, name))
+		return nil, false
+	case .Fn:
+		f := parse_fn(p, false)
+		return f, f != nil
+	case .Type:
+		return parse_type_decl(p), true
+	case .Effect:
+		return parse_effect_decl(p), true
+	case .Handler:
+		return parse_handler_decl(p), true
+	case .Ident:
+		if text(p, t) == "test" && peek(p, 1).kind == .LParen {
+			return parse_test(p), true
+		}
+		if peek(p, 1).kind == .Assign {
+			name := advance(p)
+			advance(p)
+			v := parse_expr(p)
+			l := new(Let_S)
+			l^ = Let_S{name = text(p, name), name_span = name.span, value = v, kind = .Declare, span = diag.span_join(name.span, v.span)}
+			end_of_stmt(p)
+			return l, true
+		}
+	}
+	before_pos, before_kind := p.pos, peek(p).kind
+	if foreign_statement(p) {
+		return nil, false
+	}
+	if p.pos != before_pos || peek(p).kind != before_kind {
+		return parse_item(p) // the foreign keyword was stripped; parse what follows normally
+	}
+	e := parse_expr(p)
+	d := diag.error(p.sink, "Z0115", e.span, "top-level code must be a declaration")
+	diag.with_help(d, "put statements inside `fn main() ... end`; top-level bindings must be pure values")
+	end_of_stmt(p)
+	return nil, false
+}
+
+@(private)
+doc_before :: proc(p: ^Parser, off: u32) -> string {
+	// Collect contiguous `---` lines immediately above the declaration.
+	src := p.src
+	i := int(off - p.base)
+	// move to start of current line
+	for i > 0 && src[i - 1] != '\n' do i -= 1
+	lines: [dynamic]string
+	for i > 0 {
+		e := i - 1 // the '\n' ending the previous line
+		s := e
+		for s > 0 && src[s - 1] != '\n' do s -= 1
+		line := strings.trim_space(src[s:e])
+		if strings.has_prefix(line, "---") {
+			append(&lines, strings.trim_space(line[3:]))
+			i = s
+		} else do break
+	}
+	if len(lines) == 0 do return ""
+	b := strings.builder_make()
+	for j := len(lines) - 1; j >= 0; j -= 1 {
+		strings.write_string(&b, lines[j])
+		if j > 0 do strings.write_byte(&b, ' ')
+	}
+	return strings.to_string(b)
+}
+
+@(private)
+parse_fn :: proc(p: ^Parser, local: bool) -> ^Fn_Decl {
+	start := expect(p, .Fn, "")
+	f := new(Fn_Decl)
+	f.is_local = local
+	f.doc = doc_before(p, start.span.lo)
+	f.attrs = p.attrs
+	p.attrs = {}
+	if at(p, .Upper) && peek(p, 1).kind == .Dot {
+		f.owner = text(p, advance(p))
+		advance(p)
+	}
+	name := expect(p, .Ident, "for the function name")
+	f.name = text(p, name)
+	f.name_span = name.span
+	expect(p, .LParen, "after the function name")
+	f.params = parse_params(p, .RParen)
+	expect(p, .RParen, "to close the parameter list")
+	if accept(p, .Arrow) {
+		f.ret_ann = parse_type(p)
+		if accept(p, .Bang) do f.eff_ann = parse_row(p)
+	}
+	f.body = parse_block(p, {.End})
+	end_tok := expect(p, .End, "to close the `fn`")
+	f.span = diag.span_join(start.span, end_tok.span)
+	return f
+}
+
+@(private)
+parse_params :: proc(p: ^Parser, close: Tok) -> [dynamic]Param {
+	ps: [dynamic]Param
+	skip_nl(p)
+	for !at(p, close) && !at(p, .EOF) {
+		t := peek(p)
+		if t.kind != .Ident {
+			d := diag.error(p.sink, "Z0110", t.span, "expected a parameter name, found %s", tok_text(t.kind))
+			if t.kind == .Upper do diag.with_help(d, "parameter names are lowercase; capitalized names are types and constructors")
+			advance(p)
+			continue
+		}
+		advance(p)
+		pr := Param{name = text(p, t), span = t.span}
+		if accept(p, .Colon) do pr.ann = parse_type(p)
+		append(&ps, pr)
+		skip_nl(p)
+		if !accept(p, .Comma) do break
+		skip_nl(p)
+	}
+	return ps
+}
+
+@(private)
+parse_test :: proc(p: ^Parser) -> ^Test_Decl {
+	start := advance(p) // `test`
+	expect(p, .LParen, "after `test`")
+	name_tok := expect(p, .String, "for the test name")
+	expect(p, .RParen, "after the test name")
+	expect(p, .Do, "to start the test body")
+	body := parse_block(p, {.End})
+	e := expect(p, .End, "to close the test")
+	t := new(Test_Decl)
+	t^ = Test_Decl{name = decode_plain_string(p, name_tok), span = diag.span_join(start.span, e.span), body = body}
+	return t
+}
+
+@(private)
+parse_type_decl :: proc(p: ^Parser) -> ^Type_Decl {
+	start := advance(p)
+	td := new(Type_Decl)
+	td.doc = doc_before(p, start.span.lo)
+	name := expect(p, .Upper, "for the type name (types are capitalized)")
+	td.name = text(p, name)
+	if accept(p, .Lt) {
+		for !at(p, .Gt) && !at(p, .EOF) {
+			t := advance(p)
+			append(&td.params, text(p, t))
+			if !accept(p, .Comma) do break
+		}
+		expect(p, .Gt, "to close the type parameters")
+	}
+	if at(p, .Assign) {
+		d := diag.error(p.sink, "Z0116", peek(p).span, "type aliases (`type X = ...`) are not supported by this bootstrap compiler yet")
+		diag.with_help(d, "declare a record type with fields on separate lines, or variants with constructors")
+		for !at(p, .Newline) && !at(p, .EOF) do advance(p)
+	}
+	for {
+		skip_nl(p)
+		if at(p, .End) || at(p, .EOF) do break
+		t := peek(p)
+		if t.kind == .Upper {
+			advance(p)
+			c := Ctor_Decl{name = text(p, t), span = t.span}
+			if accept(p, .LParen) {
+				for !at(p, .RParen) && !at(p, .EOF) {
+					fname := ""
+					if at(p, .Ident) && peek(p, 1).kind == .Colon {
+						fname = text(p, advance(p))
+						advance(p)
+					}
+					append(&c.fields, parse_type(p))
+					append(&c.names, fname)
+					if !accept(p, .Comma) do break
+				}
+				expect(p, .RParen, "to close the constructor fields")
+			}
+			append(&td.ctors, c)
+		} else if t.kind == .Ident && peek(p, 1).kind == .Colon {
+			advance(p)
+			advance(p)
+			append(&td.fields, Field_T{name = text(p, t), ty = parse_type(p)})
+			td.is_record = true
+		} else {
+			d := diag.error(p.sink, "Z0110", t.span, "expected a constructor (`Name(...)`) or a field (`name: Type`) in type declaration")
+			diag.with_help(d, "variants: `type Shape Circle(Float) Square(Float) end`; records: `type User name: String age: Int end`")
+			for !at(p, .Newline) && !at(p, .EOF) do advance(p)
+		}
+	}
+	e := expect(p, .End, "to close the `type`")
+	td.span = diag.span_join(start.span, e.span)
+	if td.is_record && len(td.ctors) > 0 {
+		diag.error(p.sink, "Z0117", td.span, "a type is either a record (fields) or a variant (constructors), not both")
+	}
+	return td
+}
+
+@(private)
+parse_effect_decl :: proc(p: ^Parser) -> ^Effect_Decl {
+	start := advance(p)
+	ed := new(Effect_Decl)
+	ed.doc = doc_before(p, start.span.lo)
+	name := expect(p, .Upper, "for the effect name (effects are capitalized)")
+	ed.name = text(p, name)
+	if accept(p, .Lt) {
+		for !at(p, .Gt) && !at(p, .EOF) {
+			t := advance(p)
+			append(&ed.params, text(p, t))
+			if !accept(p, .Comma) do break
+		}
+		expect(p, .Gt, "to close the effect parameters")
+	}
+	for {
+		skip_nl(p)
+		if at(p, .End) || at(p, .EOF) do break
+		t := expect(p, .Ident, "for an operation name")
+		op := Op_Decl{name = text(p, t), span = t.span}
+		expect(p, .LParen, "after the operation name")
+		op.params = parse_params(p, .RParen)
+		expect(p, .RParen, "to close the operation parameters")
+		if accept(p, .Arrow) do op.ret = parse_type(p)
+		append(&ed.ops, op)
+		if !at(p, .Newline) && !at(p, .End) {
+			for !at(p, .Newline) && !at(p, .EOF) do advance(p)
+		}
+	}
+	e := expect(p, .End, "to close the `effect`")
+	ed.span = diag.span_join(start.span, e.span)
+	return ed
+}
+
+@(private)
+parse_handler_decl :: proc(p: ^Parser) -> ^Handler_Decl {
+	start := advance(p)
+	hd := new(Handler_Decl)
+	hd.doc = doc_before(p, start.span.lo)
+	name := expect(p, .Upper, "for the handler name (handlers are capitalized)")
+	hd.name = text(p, name)
+	if accept(p, .LParen) {
+		hd.params = parse_params(p, .RParen)
+		expect(p, .RParen, "to close the handler parameters")
+	}
+	expect(p, .Colon, "followed by the effect this handler implements (`handler Name: Effect`)")
+	hd.effect = parse_type(p)
+	eff_name := ""
+	if n, ok := hd.effect.v.(Named_T); ok do eff_name = n.name
+	for {
+		skip_nl(p)
+		if at(p, .End) || at(p, .EOF) do break
+		if !at(p, .Fn) {
+			d := diag.error(p.sink, "Z0110", peek(p).span, "expected `fn op(...) ... end` clause in handler")
+			diag.with_help(d, "a handler body is a list of operation implementations")
+			for !at(p, .Newline) && !at(p, .EOF) do advance(p)
+			continue
+		}
+		c := parse_clause(p, eff_name)
+		append(&hd.clauses, c)
+	}
+	e := expect(p, .End, "to close the `handler`")
+	hd.span = diag.span_join(start.span, e.span)
+	return hd
+}
+
+// Parses `fn op(params) [with resume] body end` (named handler) or
+// `fn Effect.op(params) [with resume] body end` / `fn value(x) body end` (inline).
+@(private)
+parse_clause :: proc(p: ^Parser, default_effect: string) -> ^Clause {
+	start := advance(p) // fn
+	c := new(Clause)
+	c.effect = default_effect
+	if at(p, .Upper) && peek(p, 1).kind == .Dot {
+		c.effect = text(p, advance(p))
+		advance(p)
+	}
+	name := expect(p, .Ident, "for the operation name")
+	c.op = text(p, name)
+	if c.op == "value" && c.effect == default_effect && default_effect == "" {
+		c.effect = ""
+	}
+	expect(p, .LParen, "after the operation name")
+	c.params = parse_params(p, .RParen)
+	expect(p, .RParen, "to close the clause parameters")
+	if accept(p, .With) {
+		r := expect(p, .Ident, "for the continuation name (conventionally `resume`)")
+		c.resume = text(p, r)
+	}
+	c.body = parse_block(p, {.End})
+	e := expect(p, .End, "to close the clause")
+	c.span = diag.span_join(start.span, e.span)
+	return c
+}
+
+// ---------------------------------------------------------------- foreign idioms
+
+// Recognizes constructs from other languages at statement start and explains the Zlang
+// idiom. Returns true if it consumed the statement (after reporting).
+@(private)
+foreign_statement :: proc(p: ^Parser) -> bool {
+	t := peek(p)
+	if t.kind == .LBrace && (peek(p, 1).kind == .Newline || peek(p, 1).kind == .EOF) {
+		// `{` ending a line opens a foreign block; any other `{` starts a record literal
+		d := diag.error(p.sink, "Z0112", t.span, "Zlang has no brace blocks")
+		diag.with_help(d, "blocks run until `end`: `if c then ... end`, `fn f() ... end`, `xs.each do |x| ... end`")
+		skip_line(p)
+		return true
+	}
+	if t.kind == .RBrace {
+		if p.foreign_braces > 0 {
+			// closes a foreign construct we already reported and skipped
+			p.foreign_braces -= 1
+			advance(p)
+			return true
+		}
+		d := diag.error(p.sink, "Z0112", t.span, "unexpected `}`: Zlang blocks are closed with `end`")
+		diag.with_fix(d, "use `end`", t.span, "end", .Review)
+		p.toks[p.pos].kind = .End // recover as if `end` had been written
+		return false
+	}
+	if t.kind != .Ident do return false
+	w := text(p, t)
+	n1 := peek(p, 1)
+	switch w {
+	case "let", "var", "const", "local", "val", "mut", "auto":
+		if n1.kind == .Ident || n1.kind == .LBrace || n1.kind == .LBracket {
+			d := diag.error(p.sink, "Z0111", t.span, "Zlang has no `%s`: `name = value` declares a variable (or reassigns it if it already exists)", w)
+			diag.with_fix(d, fmt.tprintf("remove `%s`", w), Span{t.span.lo, n1.span.lo}, "")
+			advance(p)
+			return false // continue parsing the binding normally
+		}
+	case "function", "def", "func", "fun", "proc", "function*":
+		if n1.kind == .Ident {
+			d := diag.error(p.sink, "Z0111", t.span, "functions are declared with `fn`, not `%s`", w)
+			diag.with_fix(d, "use `fn`", t.span, "fn")
+			p.toks[p.pos].kind = .Fn
+			return false
+		}
+	case "return":
+		d := diag.error(p.sink, "Z0111", t.span, "Zlang has no `return`: the last expression of a block is its value")
+		diag.with_help(d, "for an early exit, wrap the body in `escape do |ret| ... ret(value) ... end`")
+		if n1.kind != .Newline && n1.kind != .End {
+			diag.with_fix(d, "remove `return` (valid when this is the last expression)", Span{t.span.lo, n1.span.lo}, "", .Review)
+		}
+		advance(p)
+		return false
+	case "class", "struct", "interface", "enum", "trait", "impl", "record", "union", "object":
+		d := diag.error(p.sink, "Z0111", t.span, "Zlang has no `%s`", w)
+		diag.with_help(d, "data is a `type` (record fields or variant constructors); behaviour is plain `fn`s, e.g. `fn Point.norm(p) ... end`; interfaces you swap at runtime are `effect`s with `handler`s")
+		skip_until_end(p)
+		return true
+	case "while":
+		if n1.kind != .LParen {
+			d := diag.error(p.sink, "Z0111", t.span, "`while` is a library function in Zlang, not a keyword")
+			diag.with_help(d, "write `while(=> condition) do ... end`")
+			skip_until_end(p)
+			return true
+		}
+	case "for":
+		if n1.kind != .LParen {
+			d := diag.error(p.sink, "Z0111", t.span, "`for` is a library function in Zlang, not a keyword")
+			diag.with_help(d, "iterate a list with `xs.each do |x| ... end`, a range with `for(0..n) do |i| ... end`")
+			skip_until_end(p)
+			return true
+		}
+	case "switch", "case", "when":
+		d := diag.error(p.sink, "Z0111", t.span, "Zlang uses `match`, not `%s`", w)
+		diag.with_help(d, "write `match value with Pattern then ... end`")
+		skip_until_end(p)
+		return true
+	case "try", "catch", "except", "rescue", "finally":
+		d := diag.error(p.sink, "Z0111", t.span, "Zlang has no `%s`: errors are effects", w)
+		diag.with_help(d, "raise with `fail(MyError(...))`; recover with `handle expr() with fn Fail.raise(e) ... end end`")
+		skip_until_end(p)
+		return true
+	case "throw", "raise":
+		if n1.kind != .LParen || w == "throw" {
+			d := diag.error(p.sink, "Z0111", t.span, "raise errors with `fail(...)`, not `%s`", w)
+			diag.with_fix(d, "use `fail(...)`", t.span, "fail", .Review)
+			skip_line(p)
+			return true
+		}
+	case "async", "await", "yield":
+		d := diag.error(p.sink, "Z0111", t.span, "Zlang has no `%s`: suspension is transparent and there are no colored functions", w)
+		diag.with_help(d, "call the function directly; use `Async.spawn do ... end` only when you want concurrency")
+		if n1.kind != .Newline {
+			diag.with_fix(d, fmt.tprintf("remove `%s`", w), Span{t.span.lo, n1.span.lo}, "", .Review)
+		}
+		advance(p)
+		return false
+	case "import", "require", "include", "use", "from":
+		if n1.kind != .LParen {
+			d := diag.error(p.sink, "Z0111", t.span, "modules are imported as values: `name = import(\"path\")`")
+			skip_line(p)
+			return true
+		}
+	}
+	return false
+}
+
+@(private)
+end_of_stmt :: proc(p: ^Parser) {
+	if at(p, .Newline) || at(p, .EOF) do return
+	t := peek(p)
+	diag.error(p.sink, "Z0110", t.span, "expected a newline after this declaration, found %s", tok_text(t.kind))
+	skip_line(p)
+}
+
+@(private)
+skip_line :: proc(p: ^Parser) {
+	for !at(p, .Newline) && !at(p, .EOF) do advance(p)
+}
+
+// Skips a foreign construct, balancing braces/`end` so recovery resumes at a sensible place.
+@(private)
+skip_until_end :: proc(p: ^Parser) {
+	depth := 0
+	for !at(p, .EOF) {
+		k := peek(p).kind
+		if k == .LBrace do depth += 1
+		if k == .RBrace {
+			depth -= 1
+			if depth <= 0 {advance(p); return}
+		}
+		if k == .Newline {
+			// a `{` left open on this line is closed by a later `}` line
+			if depth > 0 do p.foreign_braces += depth
+			return
+		}
+		advance(p)
+	}
+}
+
+// ---------------------------------------------------------------- blocks and statements
+
+Terminators :: bit_set[Tok]
+
+// A line in a match arm body that is itself `Pattern then ...` starts the next arm.
+@(private)
+line_is_arm :: proc(p: ^Parser) -> bool {
+	depth := 0
+	for i := p.pos; i < len(p.toks); i += 1 {
+		k := p.toks[i].kind
+		#partial switch k {
+		case .LParen, .LBracket, .LBrace: depth += 1
+		case .RParen, .RBracket, .RBrace: depth -= 1
+		case .Newline, .EOF: return false
+		case .If, .Assign, .Match, .Handle, .Do, .Fn, .FatArrow: if depth == 0 do return false
+		case .Then: if depth == 0 do return true
+		}
+	}
+	return false
+}
+
+@(private)
+parse_block_ex :: proc(p: ^Parser, terms: Terminators, arm_mode: bool) -> ^Expr {
+	b := Block_E{}
+	start := peek(p).span
+	for {
+		skip_nl(p)
+		k := peek(p).kind
+		if k == .EOF || k in terms do break
+		if arm_mode && line_is_arm(p) do break
+		kind_before := peek(p).kind
+		if foreign_statement(p) do continue
+		if peek(p).kind != kind_before do continue // token rewritten during recovery: re-dispatch
+		before := p.pos
+		s := parse_stmt(p)
+		if s != nil do append(&b.stmts, s)
+		if p.pos == before {
+			advance(p)
+			continue
+		}
+		k = peek(p).kind
+		if k != .Newline && k != .EOF && !(k in terms) {
+			t := peek(p)
+			d := diag.error(p.sink, "Z0110", t.span, "expected a newline after this expression, found %s", tok_text(t.kind))
+			if t.kind == .LParen || t.kind == .LBracket {
+				diag.with_help(d, "a call's `(` must be on the same line as the function name")
+			}
+			skip_line(p)
+		}
+	}
+	end_span := prev_span(p)
+	return new_expr(diag.span_join(start, end_span), b)
+}
+
+@(private)
+parse_block :: proc(p: ^Parser, terms: Terminators) -> ^Expr {
+	return parse_block_ex(p, terms, false)
+}
+
+@(private)
+parse_stmt :: proc(p: ^Parser) -> Stmt {
+	t := peek(p)
+	if t.kind == .Fn && peek(p, 1).kind == .Ident {
+		return parse_fn(p, true)
+	}
+	if t.kind == .Ident {
+		n1 := peek(p, 1)
+		if n1.kind == .Assign {
+			advance(p)
+			advance(p)
+			v := parse_expr(p)
+			l := new(Let_S)
+			l^ = Let_S{name = text(p, t), name_span = t.span, value = v, span = diag.span_join(t.span, v.span)}
+			return l
+		}
+		#partial switch n1.kind {
+		case .PlusAssign, .MinusAssign, .StarAssign, .SlashAssign:
+			name := text(p, t)
+			opch := "+"
+			op := Tok.Plus
+			#partial switch n1.kind {
+			case .MinusAssign: opch = "-"; op = .Minus
+			case .StarAssign:  opch = "*"; op = .Star
+			case .SlashAssign: opch = "/"; op = .Slash
+			}
+			d := diag.error(p.sink, "Z0103", n1.span, "Zlang has no `%s=`; write the assignment out", opch)
+			diag.with_fix(d, fmt.tprintf("write `%s = %s %s ...`", name, name, opch), n1.span, fmt.tprintf("= %s %s", name, opch))
+			advance(p)
+			advance(p)
+			rhs := parse_expr(p)
+			lhs := new_expr(t.span, Ident_E{name = name})
+			v := new_expr(diag.span_join(t.span, rhs.span), Binary_E{op = op, lhs = lhs, rhs = rhs})
+			l := new(Let_S)
+			l^ = Let_S{name = name, name_span = t.span, value = v, span = v.span}
+			return l
+		}
+	}
+	e := parse_expr(p)
+	if at(p, .Assign) {
+		eq := advance(p)
+		v := parse_expr(p)
+		return desugar_assign(p, e, v, eq.span)
+	}
+	return e
+}
+
+// `a.b = v` → `a = { ...a, b: v }`;  `xs[i] = v` → `xs = list_set(xs, i, v)`.
+@(private)
+desugar_assign :: proc(p: ^Parser, target, value: ^Expr, eq: Span) -> Stmt {
+	#partial switch t in target.v {
+	case Ident_E:
+		l := new(Let_S)
+		l^ = Let_S{name = t.name, name_span = target.span, value = value, span = diag.span_join(target.span, value.span)}
+		return l
+	case Field_E:
+		r := Record_E{spread = t.object}
+		append(&r.fields, Field_Init{name = t.name, span = t.name_span, value = value})
+		return desugar_assign(p, t.object, new_expr(diag.span_join(target.span, value.span), r), eq)
+	case Index_E:
+		c := Call_E{callee = new_expr(target.span, Ident_E{name = "list_set"})}
+		append(&c.args, t.object, t.index, value)
+		return desugar_assign(p, t.object, new_expr(diag.span_join(target.span, value.span), c), eq)
+	}
+	d := diag.error(p.sink, "Z0118", eq, "only a variable, a field (`x.f = v`) or an index (`xs[i] = v`) can be assigned")
+	diag.with_help(d, "use `==` to compare values")
+	return target
+}
+
+// ---------------------------------------------------------------- expressions
+
+@(private)
+binary_prec :: proc(k: Tok) -> int {
+	#partial switch k {
+	case .Or: return 1
+	case .And: return 2
+	case .Eq, .Neq, .Lt, .Le, .Gt, .Ge: return 4
+	case .PlusPlus: return 5
+	case .DotDot, .DotDotEq: return 6
+	case .Plus, .Minus, .PlusWrap, .MinusWrap: return 7
+	case .Star, .Slash, .Percent, .StarWrap: return 8
+	}
+	return 0
+}
+
+parse_expr :: proc(p: ^Parser) -> ^Expr {
+	return parse_binary(p, 1)
+}
+
+@(private)
+parse_binary :: proc(p: ^Parser, min_prec: int) -> ^Expr {
+	lhs := parse_unary(p, min_prec)
+	for {
+		k := peek(p).kind
+		// a line starting with a binary operator continues the expression
+		if k == .Newline && binary_prec(peek(p, 1).kind) > 0 && peek(p, 1).kind != .Minus {
+			skip_nl(p)
+			k = peek(p).kind
+		}
+		prec := binary_prec(k)
+		if prec == 0 || prec < min_prec do break
+		op := advance(p)
+		if op.kind == .PlusPlus && (at(p, .Newline) || at(p, .EOF) || at(p, .End)) {
+			d := diag.error(p.sink, "Z0103", op.span, "Zlang has no `++` increment; `++` concatenates strings and lists")
+			if id, ok := lhs.v.(Ident_E); ok {
+				diag.with_fix(d, fmt.tprintf("write `%s = %s + 1`", id.name, id.name), diag.span_join(lhs.span, op.span), fmt.tprintf("%s = %s + 1", id.name, id.name))
+			}
+			return lhs
+		}
+		skip_nl(p)
+		next_min := prec + 1
+		rhs := parse_binary(p, next_min)
+		if op.kind == .DotDot || op.kind == .DotDotEq {
+			// a..b  →  Range(a, b)   (a..=b → Range(a, b + 1))
+			hi := rhs
+			if op.kind == .DotDotEq {
+				one := new_expr(rhs.span, Int_E{value = 1})
+				hi = new_expr(rhs.span, Binary_E{op = .Plus, lhs = rhs, rhs = one})
+			}
+			c := Call_E{callee = new_expr(op.span, Ident_E{name = "Range"})}
+			append(&c.args, lhs, hi)
+			lhs = new_expr(diag.span_join(lhs.span, rhs.span), c)
+			continue
+		}
+		lhs = new_expr(diag.span_join(lhs.span, rhs.span), Binary_E{op = op.kind, lhs = lhs, rhs = rhs})
+		if prec == 4 && binary_prec(peek(p).kind) == 4 {
+			d := diag.error(p.sink, "Z0119", peek(p).span, "comparisons do not chain")
+			diag.with_help(d, "write `a < b and b < c`")
+		}
+	}
+	return lhs
+}
+
+@(private)
+parse_unary :: proc(p: ^Parser, min_prec: int) -> ^Expr {
+	t := peek(p)
+	#partial switch t.kind {
+	case .Not:
+		advance(p)
+		e := parse_binary(p, 3)
+		return new_expr(diag.span_join(t.span, e.span), Unary_E{op = .Not, operand = e})
+	case .Bang:
+		advance(p)
+		d := diag.error(p.sink, "Z0103", t.span, "Zlang uses `not`, not `!`")
+		diag.with_fix(d, "use `not `", t.span, "not ")
+		e := parse_binary(p, 3)
+		return new_expr(diag.span_join(t.span, e.span), Unary_E{op = .Not, operand = e})
+	case .Minus:
+		advance(p)
+		e := parse_unary(p, 9)
+		if lit, ok := e.v.(Int_E); ok {
+			e.v = Int_E{value = -lit.value}
+			e.span = diag.span_join(t.span, e.span)
+			return e
+		}
+		if lit, ok := e.v.(Float_E); ok {
+			e.v = Float_E{value = -lit.value}
+			e.span = diag.span_join(t.span, e.span)
+			return e
+		}
+		return new_expr(diag.span_join(t.span, e.span), Unary_E{op = .Minus, operand = e})
+	}
+	return parse_postfix(p)
+}
+
+@(private)
+parse_postfix :: proc(p: ^Parser) -> ^Expr {
+	e := parse_primary(p)
+	for {
+		k := peek(p).kind
+		if k == .Newline && peek(p, 1).kind == .Dot {
+			skip_nl(p)
+			k = .Dot
+		}
+		#partial switch k {
+		case .Dot:
+			advance(p)
+			name := expect(p, .Ident, "after `.`")
+			e = new_expr(diag.span_join(e.span, name.span), Field_E{object = e, name = text(p, name), name_span = name.span})
+		case .LParen:
+			advance(p)
+			c := Call_E{callee = e}
+			skip_nl(p)
+			for !at(p, .RParen) && !at(p, .EOF) {
+				if at(p, .Ident) && peek(p, 1).kind == .Colon {
+					d := diag.error(p.sink, "Z0120", peek(p).span, "named arguments are not supported by this bootstrap compiler yet")
+					diag.with_help(d, "pass arguments positionally, or pass a record: `f({ gap: 12 })`")
+					advance(p)
+					advance(p)
+				}
+				append(&c.args, parse_expr(p))
+				skip_nl(p)
+				if !accept(p, .Comma) do break
+				skip_nl(p)
+			}
+			close := expect(p, .RParen, "to close the argument list")
+			e = new_expr(diag.span_join(e.span, close.span), c)
+		case .LBracket:
+			advance(p)
+			idx := parse_expr(p)
+			close := expect(p, .RBracket, "to close the index")
+			e = new_expr(diag.span_join(e.span, close.span), Index_E{object = e, index = idx})
+		case .Do:
+			blk := parse_do(p)
+			if c, ok := &e.v.(Call_E); ok {
+				append(&c.args, blk)
+				e.span = diag.span_join(e.span, blk.span)
+			} else {
+				c := Call_E{callee = e}
+				append(&c.args, blk)
+				e = new_expr(diag.span_join(e.span, blk.span), c)
+			}
+		case:
+			return e
+		}
+	}
+}
+
+@(private)
+parse_do :: proc(p: ^Parser) -> ^Expr {
+	start := expect(p, .Do, "")
+	lam := Lambda_E{is_block = true}
+	if accept(p, .Pipe) {
+		lam.params = parse_params(p, .Pipe)
+		expect(p, .Pipe, "to close the block parameters")
+	}
+	lam.body = parse_block(p, {.End})
+	e := expect(p, .End, "to close the `do` block")
+	return new_expr(diag.span_join(start.span, e.span), lam)
+}
+
+@(private)
+is_lambda_parens :: proc(p: ^Parser) -> bool {
+	// at `(`: scan to matching `)` and check for `=>`
+	depth := 0
+	for i := p.pos; i < len(p.toks); i += 1 {
+		#partial switch p.toks[i].kind {
+		case .LParen: depth += 1
+		case .RParen:
+			depth -= 1
+			if depth == 0 do return i + 1 < len(p.toks) && p.toks[i + 1].kind == .FatArrow
+		case .EOF, .Newline: return false
+		}
+	}
+	return false
+}
+
+@(private)
+parse_primary :: proc(p: ^Parser) -> ^Expr {
+	t := peek(p)
+	#partial switch t.kind {
+	case .Int:
+		advance(p)
+		s, _ := strings.replace_all(text(p, t), "_", "", context.temp_allocator)
+		v, ok := strconv.parse_i64(s)
+		if !ok do diag.error(p.sink, "Z0106", t.span, "integer literal does not fit in 64 bits")
+		return new_expr(t.span, Int_E{value = v})
+	case .Float:
+		advance(p)
+		s, _ := strings.replace_all(text(p, t), "_", "", context.temp_allocator)
+		v, _ := strconv.parse_f64(s)
+		return new_expr(t.span, Float_E{value = v})
+	case .String:
+		advance(p)
+		return parse_string_lit(p, t)
+	case .True:
+		advance(p)
+		return new_expr(t.span, Bool_E{value = true})
+	case .False:
+		advance(p)
+		return new_expr(t.span, Bool_E{value = false})
+	case .Ident:
+		w := text(p, t)
+		if peek(p, 1).kind == .FatArrow {
+			advance(p)
+			advance(p)
+			lam := Lambda_E{}
+			append(&lam.params, Param{name = w, span = t.span})
+			lam.body = parse_expr(p)
+			return new_expr(diag.span_join(t.span, lam.body.span), lam)
+		}
+		switch w {
+		case "null", "nil", "undefined", "None_":
+			d := diag.error(p.sink, "Z0111", t.span, "Zlang has no `%s`: absence is `None` (of type `Option<T>`)", w)
+			diag.with_fix(d, "use `None`", t.span, "None", .Review)
+		case "this":
+			d := diag.error(p.sink, "Z0111", t.span, "Zlang has no `this`; methods take the value as their first parameter (`fn Point.norm(p) ... end`)")
+			_ = d
+		}
+		advance(p)
+		return new_expr(t.span, Ident_E{name = w})
+	case .Upper:
+		advance(p)
+		return new_expr(t.span, Ident_E{name = text(p, t)})
+	case .LParen:
+		if is_lambda_parens(p) {
+			advance(p)
+			lam := Lambda_E{}
+			lam.params = parse_params(p, .RParen)
+			expect(p, .RParen, "")
+			expect(p, .FatArrow, "")
+			lam.body = parse_expr(p)
+			return new_expr(diag.span_join(t.span, lam.body.span), lam)
+		}
+		advance(p)
+		skip_nl(p)
+		if at(p, .RParen) {
+			e := advance(p)
+			return new_expr(diag.span_join(t.span, e.span), Unit_E{})
+		}
+		inner := parse_expr(p)
+		skip_nl(p)
+		if at(p, .Comma) {
+			d := diag.error(p.sink, "Z0121", peek(p).span, "tuples are not supported by this bootstrap compiler yet")
+			diag.with_help(d, "use a record: `{ first: a, second: b }`")
+			for !at(p, .RParen) && !at(p, .EOF) && !at(p, .Newline) do advance(p)
+		}
+		expect(p, .RParen, "to close the parenthesis")
+		return inner
+	case .FatArrow:
+		advance(p)
+		lam := Lambda_E{}
+		lam.body = parse_expr(p)
+		return new_expr(diag.span_join(t.span, lam.body.span), lam)
+	case .Dot:
+		// `.name` accessor function
+		advance(p)
+		name := expect(p, .Ident, "after `.` (accessor functions are written `.field`)")
+		lam := Lambda_E{}
+		append(&lam.params, Param{name = "$it", span = name.span})
+		obj := new_expr(name.span, Ident_E{name = "$it"})
+		lam.body = new_expr(name.span, Field_E{object = obj, name = text(p, name), name_span = name.span})
+		return new_expr(diag.span_join(t.span, name.span), lam)
+	case .LBracket:
+		advance(p)
+		l := List_E{}
+		skip_nl(p)
+		for !at(p, .RBracket) && !at(p, .EOF) {
+			append(&l.elems, parse_expr(p))
+			skip_nl(p)
+			if !accept(p, .Comma) do break
+			skip_nl(p)
+		}
+		e := expect(p, .RBracket, "to close the list")
+		return new_expr(diag.span_join(t.span, e.span), l)
+	case .LBrace:
+		return parse_record(p)
+	case .If:
+		return parse_if(p)
+	case .Match:
+		return parse_match(p)
+	case .Handle:
+		return parse_handle(p)
+	case .Do:
+		return parse_do(p)
+	case .Fn:
+		// anonymous `fn(params) ... end`
+		advance(p)
+		lam := Lambda_E{is_block = false}
+		expect(p, .LParen, "after `fn` (anonymous functions are `fn(x) ... end` or `x => ...`)")
+		lam.params = parse_params(p, .RParen)
+		expect(p, .RParen, "")
+		lam.body = parse_block(p, {.End})
+		e := expect(p, .End, "to close the `fn`")
+		return new_expr(diag.span_join(t.span, e.span), lam)
+	case .Question:
+		advance(p)
+		name := ""
+		if at(p, .Ident) && peek(p).span.lo == t.span.hi {
+			name = text(p, advance(p))
+		}
+		return new_expr(diag.span_join(t.span, prev_span(p)), Hole_E{name = name})
+	}
+	found := tok_text(t.kind)
+	d := diag.error(p.sink, "Z0110", t.span, "expected an expression, found %s", found)
+	if t.kind == .End do diag.with_help(d, "this `end` has nothing to close, or the block above is missing its expression")
+	if t.kind == .Else do diag.with_help(d, "`else` must follow `if cond then ...`")
+	return new_expr(t.span, Unit_E{})
+}
+
+@(private)
+parse_record :: proc(p: ^Parser) -> ^Expr {
+	start := advance(p)
+	r := Record_E{}
+	skip_nl(p)
+	for !at(p, .RBrace) && !at(p, .EOF) {
+		if accept(p, .Ellipsis) {
+			if r.spread != nil || len(r.fields) > 0 {
+				diag.error(p.sink, "Z0122", prev_span(p), "`...spread` must come first in a record literal")
+			}
+			r.spread = parse_expr(p)
+		} else {
+			name := expect(p, .Ident, "for a field name")
+			fi := Field_Init{name = text(p, name), span = name.span}
+			if accept(p, .Colon) {
+				fi.value = parse_expr(p)
+			} else if at(p, .Assign) {
+				eq := advance(p)
+				d := diag.error(p.sink, "Z0110", eq.span, "record fields are written `name: value`")
+				diag.with_fix(d, "use `:`", eq.span, ":")
+				fi.value = parse_expr(p)
+			} else {
+				fi.value = new_expr(name.span, Ident_E{name = fi.name}) // punning: `{ name }`
+			}
+			append(&r.fields, fi)
+		}
+		skip_nl(p)
+		if !accept(p, .Comma) do break
+		skip_nl(p)
+	}
+	e := expect(p, .RBrace, "to close the record")
+	return new_expr(diag.span_join(start.span, e.span), r)
+}
+
+@(private)
+parse_if :: proc(p: ^Parser) -> ^Expr {
+	start := advance(p)
+	cond := parse_expr(p)
+	if at(p, .Do) || at(p, .LBrace) {
+		t := peek(p)
+		d := diag.error(p.sink, "Z0110", t.span, "`if` is written `if cond then ... end`")
+		diag.with_fix(d, "use `then`", t.span, "then", t.kind == .Do ? .Machine : .Review)
+		advance(p)
+	} else {
+		expect(p, .Then, "after the `if` condition")
+	}
+	then_b := parse_block(p, {.Else, .End})
+	else_b: ^Expr
+	if at(p, .Else) {
+		advance(p)
+		if at(p, .If) {
+			// `else if` chains share one `end`
+			else_b = parse_if_chain(p)
+			return new_expr(diag.span_join(start.span, else_b.span), If_E{cond = cond, then_b = then_b, else_b = else_b})
+		}
+		else_b = parse_block(p, {.End})
+	} else if at(p, .Ident) {
+		w := text(p, peek(p))
+		if w == "elif" || w == "elseif" || w == "elsif" {
+			t := advance(p)
+			d := diag.error(p.sink, "Z0111", t.span, "Zlang writes `else if`, not `%s`", w)
+			diag.with_fix(d, "use `else if`", t.span, "else if")
+			else_b = parse_if_rest(p, t.span)
+			return new_expr(diag.span_join(start.span, else_b.span), If_E{cond = cond, then_b = then_b, else_b = else_b})
+		}
+	}
+	e := expect(p, .End, "to close the `if`")
+	return new_expr(diag.span_join(start.span, e.span), If_E{cond = cond, then_b = then_b, else_b = else_b})
+}
+
+// Parses `if cond then ... [else ...]` where the final `end` closes the whole chain.
+@(private)
+parse_if_chain :: proc(p: ^Parser) -> ^Expr {
+	start := advance(p) // `if`
+	return parse_if_rest(p, start.span)
+}
+
+@(private)
+parse_if_rest :: proc(p: ^Parser, start: Span) -> ^Expr {
+	cond := parse_expr(p)
+	expect(p, .Then, "after the `if` condition")
+	then_b := parse_block(p, {.Else, .End})
+	else_b: ^Expr
+	if accept(p, .Else) {
+		if at(p, .If) {
+			else_b = parse_if_chain(p)
+			return new_expr(diag.span_join(start, else_b.span), If_E{cond = cond, then_b = then_b, else_b = else_b})
+		}
+		else_b = parse_block(p, {.End})
+	}
+	e := expect(p, .End, "to close the `if`")
+	return new_expr(diag.span_join(start, e.span), If_E{cond = cond, then_b = then_b, else_b = else_b})
+}
+
+@(private)
+parse_match :: proc(p: ^Parser) -> ^Expr {
+	start := advance(p)
+	scrut := parse_expr(p)
+	expect(p, .With, "after the `match` value (`match x with ... end`)")
+	m := Match_E{scrutinee = scrut}
+	for {
+		skip_nl(p)
+		if at(p, .End) || at(p, .EOF) do break
+		pat := parse_pattern(p)
+		if at(p, .FatArrow) || at(p, .Arrow) || at(p, .Colon) {
+			t := advance(p)
+			d := diag.error(p.sink, "Z0110", t.span, "match arms are written `Pattern then ...`")
+			diag.with_fix(d, "use `then`", t.span, "then")
+		} else {
+			expect(p, .Then, "after the pattern")
+		}
+		body := parse_block_ex(p, {.End}, true)
+		append(&m.arms, Arm{pat = pat, body = body})
+	}
+	e := expect(p, .End, "to close the `match`")
+	return new_expr(diag.span_join(start.span, e.span), m)
+}
+
+@(private)
+parse_handle :: proc(p: ^Parser) -> ^Expr {
+	start := advance(p)
+	body := parse_expr(p)
+	expect(p, .With, "after the handled expression (`handle expr with ... end`)")
+	h := Handle_E{body = body}
+	for {
+		skip_nl(p)
+		if at(p, .End) || at(p, .EOF) do break
+		if at(p, .Fn) {
+			c := parse_clause(p, "")
+			append(&h.items, c)
+			continue
+		}
+		if at(p, .Upper) {
+			t := advance(p)
+			r := Handler_Ref{name = text(p, t), span = t.span}
+			if accept(p, .LParen) {
+				for !at(p, .RParen) && !at(p, .EOF) {
+					append(&r.args, parse_expr(p))
+					if !accept(p, .Comma) do break
+				}
+				close := expect(p, .RParen, "")
+				r.span = diag.span_join(t.span, close.span)
+			}
+			append(&h.items, r)
+			continue
+		}
+		d := diag.error(p.sink, "Z0110", peek(p).span, "expected a handler name or an `fn Effect.op(...) ... end` clause")
+		diag.with_help(d, "e.g. `handle run() with LiveUsers fn Fail.raise(e) default end end`")
+		skip_line(p)
+	}
+	e := expect(p, .End, "to close the `handle`")
+	return new_expr(diag.span_join(start.span, e.span), h)
+}
+
+// ---------------------------------------------------------------- strings
+
+@(private)
+decode_plain_string :: proc(p: ^Parser, t: Token) -> string {
+	raw := text(p, t)
+	if len(raw) >= 2 do raw = raw[1:len(raw) - 1]
+	else do return ""
+	b := strings.builder_make()
+	for i := 0; i < len(raw); i += 1 {
+		c := raw[i]
+		if c == '\\' && i + 1 < len(raw) {
+			i += 1
+			switch raw[i] {
+			case 'n': strings.write_byte(&b, '\n')
+			case 't': strings.write_byte(&b, '\t')
+			case 'r': strings.write_byte(&b, '\r')
+			case '0': strings.write_byte(&b, 0)
+			case: strings.write_byte(&b, raw[i])
+			}
+			continue
+		}
+		if c == '{' && i + 1 < len(raw) && raw[i + 1] == '{' {i += 1}
+		if c == '}' && i + 1 < len(raw) && raw[i + 1] == '}' {i += 1}
+		strings.write_byte(&b, c)
+	}
+	return strings.to_string(b)
+}
+
+@(private)
+parse_string_lit :: proc(p: ^Parser, t: Token) -> ^Expr {
+	raw := text(p, t)
+	if len(raw) < 2 || raw[len(raw) - 1] != raw[0] {
+		return new_expr(t.span, Str_E{value = ""})
+	}
+	inner_off := t.span.lo + 1
+	raw = raw[1:len(raw) - 1]
+	parts: [dynamic]^Expr
+	b := strings.builder_make()
+	has_interp := false
+	i := 0
+	for i < len(raw) {
+		c := raw[i]
+		if c == '\\' && i + 1 < len(raw) {
+			switch raw[i + 1] {
+			case 'n': strings.write_byte(&b, '\n')
+			case 't': strings.write_byte(&b, '\t')
+			case 'r': strings.write_byte(&b, '\r')
+			case '0': strings.write_byte(&b, 0)
+			case: strings.write_byte(&b, raw[i + 1])
+			}
+			i += 2
+			continue
+		}
+		if c == '{' && i + 1 < len(raw) && raw[i + 1] == '{' {strings.write_byte(&b, '{'); i += 2; continue}
+		if c == '}' && i + 1 < len(raw) && raw[i + 1] == '}' {strings.write_byte(&b, '}'); i += 2; continue}
+		if c == '{' {
+			// find the matching close brace, skipping nested strings
+			j := i + 1
+			depth := 1
+			for j < len(raw) && depth > 0 {
+				if raw[j] == '"' {
+					j += 1
+					for j < len(raw) && raw[j] != '"' {
+						if raw[j] == '\\' do j += 1
+						j += 1
+					}
+				} else if raw[j] == '{' {
+					depth += 1
+				} else if raw[j] == '}' {
+					depth -= 1
+					if depth == 0 do break
+				}
+				j += 1
+			}
+			if strings.builder_len(b) > 0 {
+				append(&parts, new_expr(t.span, Str_E{value = strings.clone(strings.to_string(b))}))
+				strings.builder_reset(&b)
+			}
+			frag := raw[i + 1:min(j, len(raw))]
+			frag_base := inner_off + u32(i + 1)
+			sub := Parser{src = frag, sink = p.sink, base = frag_base}
+			sub.toks = lex(frag, p.sink, frag_base)
+			e := parse_expr(&sub)
+			if !at(&sub, .EOF) {
+				diag.error(p.sink, "Z0107", peek(&sub).span, "unexpected tokens inside string interpolation")
+			}
+			append(&parts, e)
+			has_interp = true
+			i = j + 1
+			continue
+		}
+		strings.write_byte(&b, c)
+		i += 1
+	}
+	if !has_interp {
+		return new_expr(t.span, Str_E{value = strings.to_string(b)})
+	}
+	if strings.builder_len(b) > 0 {
+		append(&parts, new_expr(t.span, Str_E{value = strings.to_string(b)}))
+	}
+	return new_expr(t.span, Interp_E{parts = parts})
+}
+
+// ---------------------------------------------------------------- patterns
+
+@(private)
+parse_pattern :: proc(p: ^Parser) -> ^Pattern {
+	t := peek(p)
+	#partial switch t.kind {
+	case .Ident:
+		advance(p)
+		w := text(p, t)
+		if w == "_" do return new_pat(t.span, Wild_P{})
+		return new_pat(t.span, Bind_P{name = w})
+	case .Upper:
+		advance(p)
+		c := Ctor_P{name = text(p, t)}
+		end_span := t.span
+		if accept(p, .LParen) {
+			for !at(p, .RParen) && !at(p, .EOF) {
+				append(&c.args, parse_pattern(p))
+				if !accept(p, .Comma) do break
+			}
+			end_span = expect(p, .RParen, "to close the constructor pattern").span
+		}
+		return new_pat(diag.span_join(t.span, end_span), c)
+	case .Int:
+		advance(p)
+		v, _ := strconv.parse_i64(text(p, t))
+		return new_pat(t.span, Int_P{value = v})
+	case .Minus:
+		advance(p)
+		n := expect(p, .Int, "after `-` in a pattern")
+		v, _ := strconv.parse_i64(text(p, n))
+		return new_pat(diag.span_join(t.span, n.span), Int_P{value = -v})
+	case .String:
+		advance(p)
+		return new_pat(t.span, Str_P{value = decode_plain_string(p, t)})
+	case .True:
+		advance(p)
+		return new_pat(t.span, Bool_P{value = true})
+	case .False:
+		advance(p)
+		return new_pat(t.span, Bool_P{value = false})
+	case .LParen:
+		advance(p)
+		e := expect(p, .RParen, "(only `()` is a parenthesized pattern)")
+		return new_pat(diag.span_join(t.span, e.span), Unit_P{})
+	case .LBrace:
+		advance(p)
+		r := Record_P{}
+		for !at(p, .RBrace) && !at(p, .EOF) {
+			n := expect(p, .Ident, "for a field name")
+			fp := Field_Pat{name = text(p, n)}
+			if accept(p, .Colon) do fp.pat = parse_pattern(p)
+			else do fp.pat = new_pat(n.span, Bind_P{name = fp.name})
+			append(&r.fields, fp)
+			if !accept(p, .Comma) do break
+		}
+		e := expect(p, .RBrace, "to close the record pattern")
+		return new_pat(diag.span_join(t.span, e.span), r)
+	case .LBracket:
+		advance(p)
+		l := List_P{}
+		for !at(p, .RBracket) && !at(p, .EOF) {
+			if accept(p, .Ellipsis) {
+				l.rest = parse_pattern(p)
+				break
+			}
+			append(&l.elems, parse_pattern(p))
+			if !accept(p, .Comma) do break
+		}
+		e := expect(p, .RBracket, "to close the list pattern")
+		return new_pat(diag.span_join(t.span, e.span), l)
+	}
+	d := diag.error(p.sink, "Z0110", t.span, "expected a pattern, found %s", tok_text(t.kind))
+	diag.with_help(d, "patterns: `_`, `name`, `Ctor(a, b)`, `42`, `\"s\"`, `{ field }`, `[first, ...rest]`")
+	advance(p)
+	return new_pat(t.span, Wild_P{})
+}
+
+// ---------------------------------------------------------------- type syntax
+
+parse_type :: proc(p: ^Parser) -> ^Type_Expr {
+	t := peek(p)
+	#partial switch t.kind {
+	case .Upper:
+		advance(p)
+		n := Named_T{name = text(p, t)}
+		end_span := t.span
+		if accept(p, .Lt) {
+			for !at(p, .Gt) && !at(p, .EOF) {
+				append(&n.args, parse_type(p))
+				if !accept(p, .Comma) do break
+			}
+			end_span = expect(p, .Gt, "to close the type arguments").span
+		}
+		te := new(Type_Expr)
+		te^ = Type_Expr{span = diag.span_join(t.span, end_span), v = n}
+		return te
+	case .Ident:
+		advance(p)
+		te := new(Type_Expr)
+		te^ = Type_Expr{span = t.span, v = Var_T{name = text(p, t)}}
+		return te
+	case .LParen:
+		advance(p)
+		params: [dynamic]^Type_Expr
+		for !at(p, .RParen) && !at(p, .EOF) {
+			append(&params, parse_type(p))
+			if !accept(p, .Comma) do break
+		}
+		close := expect(p, .RParen, "to close the type")
+		if accept(p, .Arrow) {
+			f := Fun_T{params = params}
+			f.ret = parse_type(p)
+			if accept(p, .Bang) do f.eff = parse_row(p)
+			te := new(Type_Expr)
+			te^ = Type_Expr{span = diag.span_join(t.span, f.ret.span), v = f}
+			return te
+		}
+		if len(params) == 0 {
+			te := new(Type_Expr)
+			te^ = Type_Expr{span = diag.span_join(t.span, close.span), v = Unit_T{}}
+			return te
+		}
+		if len(params) == 1 do return params[0]
+		diag.error(p.sink, "Z0121", t.span, "tuple types are not supported by this bootstrap compiler yet")
+		return params[0]
+	case .LBrace:
+		advance(p)
+		r := Record_T{}
+		for !at(p, .RBrace) && !at(p, .EOF) {
+			n := expect(p, .Ident, "for a field name")
+			expect(p, .Colon, "after the field name")
+			append(&r.fields, Field_T{name = text(p, n), ty = parse_type(p)})
+			if !accept(p, .Comma) do break
+		}
+		e := expect(p, .RBrace, "to close the record type")
+		te := new(Type_Expr)
+		te^ = Type_Expr{span = diag.span_join(t.span, e.span), v = r}
+		return te
+	}
+	diag.error(p.sink, "Z0110", t.span, "expected a type, found %s", tok_text(t.kind))
+	te := new(Type_Expr)
+	te^ = Type_Expr{span = t.span, v = Unit_T{}}
+	return te
+}
+
+parse_row :: proc(p: ^Parser) -> ^Row_T {
+	start := expect(p, .LBrace, "to start the effect row (`! { Console, Fail<E> }`)")
+	r := new(Row_T)
+	for !at(p, .RBrace) && !at(p, .EOF) {
+		append(&r.labels, parse_type(p))
+		if !accept(p, .Comma) do break
+	}
+	e := expect(p, .RBrace, "to close the effect row")
+	r.span = diag.span_join(start.span, e.span)
+	return r
+}

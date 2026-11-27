@@ -1,0 +1,6 @@
+fn main()
+    print("Hello, Zlang!")
+    xs = [1, 2, 3, 4, 5]
+    print(xs.map(x => x * x))
+    print("sum = {xs.sum()}")
+end

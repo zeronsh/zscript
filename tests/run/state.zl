@@ -1,0 +1,29 @@
+-- Parameter-passing state: the handle evaluates to a function of the state.
+effect State
+    get() -> Int
+    set(value: Int) -> Unit
+end
+
+fn counter()
+    State.set(State.get() + 1)
+    State.set(State.get() * 10)
+    State.get()
+end
+
+fn runState(init, body: () -> a ! {State})
+    run = handle body() with
+        fn value(x) _s => x end
+        fn State.get() with resume
+            s => resume(s)(s)
+        end
+        fn State.set(v) with resume
+            _s => resume(())(v)
+        end
+    end
+    run(init)
+end
+
+fn main()
+    print(runState(0, => counter()))
+    print(runState(4, => counter()))
+end

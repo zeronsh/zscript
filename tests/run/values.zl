@@ -1,0 +1,25 @@
+-- Value semantics: updates never affect other copies.
+type User
+    name: String
+    age: Int
+end
+
+fn birthday(user: User)
+    user.age = user.age + 1
+    user
+end
+
+fn main()
+    a = { name: "Ada", age: 36 }
+    b = birthday(a)
+    print("{a.age} {b.age}")
+    xs = [1, 2, 3]
+    ys = xs
+    ys[0] = 100
+    print("{xs} {ys}")
+    c = { ...a, name: "Grace" }
+    print(c)
+    total = 0
+    xs.each do |x| total = total + x end
+    print(total)
+end

@@ -1,0 +1,140 @@
+package t0
+
+import "../diag"
+import "core:math"
+import "core:strings"
+import "core:unicode/utf8"
+
+builtin_arity :: proc(name: string) -> int {
+	switch name {
+	case "show", "panic", "assert", "list_len", "str_len", "str_chars", "str_trim", "to_float", "to_int", "sqrt", "floor", "str_to_upper", "str_to_lower":
+		return 1
+	case "list_get", "list_push", "str_split", "str_join", "str_contains":
+		return 2
+	case "list_set", "list_slice", "str_slice":
+		return 3
+	}
+	return 0
+}
+
+@(private)
+clamp_range :: proc(lo, hi: i64, n: int) -> (int, int) {
+	l := clamp(lo, 0, i64(n))
+	h := clamp(hi, l, i64(n))
+	return int(l), int(h)
+}
+
+call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) -> (Value, bool) {
+	switch name {
+	case "show":
+		return show(args[0]), true
+	case "panic":
+		fail(m, "Z0904", span, "panic: %s", args[0].(string))
+		return nil, false
+	case "assert":
+		if !args[0].(bool) {
+			fail(m, "Z0905", span, "assertion failed")
+			return nil, false
+		}
+		return Unit_V{}, true
+	case "list_len":
+		return i64(len(args[0].(^List_V).items)), true
+	case "list_get":
+		l := args[0].(^List_V)
+		i := args[1].(i64)
+		if i < 0 || i >= i64(len(l.items)) {
+			fail(m, "Z0903", span, "index %d out of bounds for a list of length %d", i, len(l.items))
+			return nil, false
+		}
+		return l.items[i], true
+	case "list_set":
+		l := args[0].(^List_V)
+		i := args[1].(i64)
+		if i < 0 || i >= i64(len(l.items)) {
+			fail(m, "Z0903", span, "index %d out of bounds for a list of length %d", i, len(l.items))
+			return nil, false
+		}
+		// value semantics: T0 always copies (Perceus makes this in-place when unique in later tiers)
+		n := new(List_V)
+		n.items = make([]Value, len(l.items))
+		copy(n.items, l.items)
+		n.items[i] = args[2]
+		return n, true
+	case "list_push":
+		l := args[0].(^List_V)
+		n := new(List_V)
+		n.items = make([]Value, len(l.items) + 1)
+		copy(n.items, l.items)
+		n.items[len(l.items)] = args[1]
+		return n, true
+	case "list_slice":
+		l := args[0].(^List_V)
+		lo, hi := clamp_range(args[1].(i64), args[2].(i64), len(l.items))
+		n := new(List_V)
+		n.items = l.items[lo:hi]
+		return n, true
+	case "str_len":
+		return i64(utf8.rune_count_in_string(args[0].(string))), true
+	case "str_slice":
+		s := args[0].(string)
+		runes := utf8.string_to_runes(s, context.temp_allocator)
+		lo, hi := clamp_range(args[1].(i64), args[2].(i64), len(runes))
+		return utf8.runes_to_string(runes[lo:hi]), true
+	case "str_split":
+		s := args[0].(string)
+		sep := args[1].(string)
+		parts: []string
+		if sep == "" do parts = strings.split(s, "")
+		else do parts = strings.split(s, sep)
+		n := new(List_V)
+		n.items = make([]Value, len(parts))
+		for p, i in parts do n.items[i] = p
+		return n, true
+	case "str_join":
+		l := args[0].(^List_V)
+		strs := make([]string, len(l.items), context.temp_allocator)
+		for x, i in l.items do strs[i] = x.(string)
+		return strings.join(strs, args[1].(string)), true
+	case "str_contains":
+		return strings.contains(args[0].(string), args[1].(string)), true
+	case "str_chars":
+		s := args[0].(string)
+		n := new(List_V)
+		items: [dynamic]Value
+		for r in s do append(&items, utf8.runes_to_string({r}))
+		n.items = items[:]
+		return n, true
+	case "str_trim":
+		return strings.trim_space(args[0].(string)), true
+	case "str_to_upper":
+		return strings.to_upper(args[0].(string)), true
+	case "str_to_lower":
+		return strings.to_lower(args[0].(string)), true
+	case "to_float":
+		return f64(args[0].(i64)), true
+	case "to_int":
+		f := args[0].(f64)
+		if math.is_nan(f) || f >= 9.2233720368547758e18 || f < -9.2233720368547758e18 {
+			fail(m, "Z0901", span, "`to_int` of %v does not fit in an Int", f)
+			return nil, false
+		}
+		return i64(f), true
+	case "sqrt":
+		return math.sqrt(args[0].(f64)), true
+	case "floor":
+		return math.floor(args[0].(f64)), true
+	}
+	fail(m, "Z0911", span, "internal: unknown builtin `%s`", name)
+	return nil, false
+}
+
+// Operations of root effects, implemented by the host.
+native_op :: proc(m: ^Machine, effect, op: string, args: []Value, span: diag.Span) -> (Value, bool) {
+	if effect == "Console" && op == "print" {
+		strings.write_string(&m.out, args[0].(string))
+		strings.write_byte(&m.out, '\n')
+		return Unit_V{}, true
+	}
+	fail(m, "Z0911", span, "internal: no native implementation of `%s.%s`", effect, op)
+	return nil, false
+}

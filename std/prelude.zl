@@ -1,0 +1,344 @@
+-- Zlang prelude: loaded before every program.
+--
+-- Everything here is ordinary Zlang. Loops, `break`, `continue` and early exit are library
+-- functions built on effects (spec §2.6); nothing in this file is compiler magic except the
+-- `list_*`, `str_*`, `show`, `panic` and `assert` builtins it wraps.
+
+--- Text output. The host runtime provides the handler.
+effect Console
+    print(text: String) -> Unit
+end
+
+--- Typed, recoverable failure. Raise with `fail(error)`; recover with
+--- `handle work() with fn Fail.raise(e) ... end end`.
+effect Fail<E>
+    raise(error: E) -> Never
+end
+
+--- Leaves the innermost `loop`, `while`, `for` or `each`.
+effect Break
+    break() -> Never
+end
+
+--- Skips to the next iteration of the innermost loop.
+effect Continue
+    continue() -> Never
+end
+
+--- Early exit with a value; see `escape`.
+effect Escape<T>
+    exit(value: T) -> Never
+end
+
+--- An optional value.
+type Option<T>
+    Some(T)
+    None
+end
+
+--- A value or an error, for when failure is data rather than control flow.
+type Result<T, E>
+    Ok(T)
+    Err(E)
+end
+
+--- A half-open integer range `lo..hi`. Write `a..b` (exclusive) or `a..=b` (inclusive).
+type Range
+    Range(Int, Int)
+end
+
+-- ------------------------------------------------------------------ basics
+
+--- Prints any value on its own line (strings print without quotes).
+fn print(value)
+    Console.print(show(value))
+end
+
+--- Raises a typed error. The caller's signature gains `Fail<E>`.
+fn fail(error)
+    Fail.raise(error)
+end
+
+--- Fails the program (a defect, not an error) unless `actual == expected`.
+fn assertEq(actual, expected)
+    if actual != expected then
+        panic("assertEq failed: expected {expected}, got {actual}")
+    end
+end
+
+-- ------------------------------------------------------------------ control flow
+
+--- Leaves the innermost loop.
+fn break()
+    Break.break()
+end
+
+--- Skips to the next iteration of the innermost loop.
+fn continue()
+    Continue.continue()
+end
+
+--- Early exit: `escape do |done| ... done(value) ... end` returns `value` from the block
+--- as soon as `done` is called; otherwise the block's own result.
+fn escape(body)
+    handle body(x => Escape.exit(x)) with
+        fn Escape.exit(value) value end
+    end
+end
+
+--- Runs `body` until it calls `break()`.
+fn loop(body: () -> Unit ! {Break, Continue})
+    handle loopGo(body) with
+        fn Break.break() () end
+    end
+end
+
+fn loopGo(body: () -> Unit ! {Break, Continue}) -> Unit ! {Break}
+    handle body() with
+        fn Continue.continue() () end
+    end
+    loopGo(body)
+end
+
+--- Runs `body` while `cond()` is true: `while(=> i < n) do ... end`.
+fn while(cond: () -> Bool, body: () -> Unit ! {Break, Continue})
+    handle whileGo(cond, body) with
+        fn Break.break() () end
+    end
+end
+
+fn whileGo(cond: () -> Bool, body: () -> Unit ! {Break, Continue}) -> Unit ! {Break}
+    if cond() then
+        handle body() with
+            fn Continue.continue() () end
+        end
+        whileGo(cond, body)
+    end
+end
+
+--- Numeric loop: `for(0..n) do |i| ... end`.
+fn for(range, body: (Int) -> Unit ! {Break, Continue})
+    match range with
+        Range(lo, hi) then
+            handle forFrom(lo, hi, body) with
+                fn Break.break() () end
+            end
+    end
+end
+
+fn forFrom(i, hi, body: (Int) -> Unit ! {Break, Continue}) -> Unit ! {Break}
+    if i < hi then
+        handle body(i) with
+            fn Continue.continue() () end
+        end
+        forFrom(i + 1, hi, body)
+    end
+end
+
+-- ------------------------------------------------------------------ List
+
+--- Number of elements.
+fn List.len(xs)
+    list_len(xs)
+end
+
+--- True when the list has no elements.
+fn List.isEmpty(xs)
+    list_len(xs) == 0
+end
+
+--- The element at `i`, or `None` when out of range. (`xs[i]` is a defect when out of range.)
+fn List.get(xs, i)
+    if i >= 0 and i < list_len(xs) then Some(list_get(xs, i)) else None end
+end
+
+--- A new list with `x` appended.
+fn List.push(xs, x)
+    list_push(xs, x)
+end
+
+--- Elements `lo..hi` (clamped to the list).
+fn List.slice(xs, lo, hi)
+    list_slice(xs, lo, hi)
+end
+
+--- Calls `body` on each element; supports `break()` and `continue()`.
+fn List.each(xs, body: (a) -> Unit ! {Break, Continue})
+    handle eachFrom(xs, 0, body) with
+        fn Break.break() () end
+    end
+end
+
+fn eachFrom(xs, i, body: (a) -> Unit ! {Break, Continue}) -> Unit ! {Break}
+    if i < list_len(xs) then
+        handle body(list_get(xs, i)) with
+            fn Continue.continue() () end
+        end
+        eachFrom(xs, i + 1, body)
+    end
+end
+
+--- A new list with `f` applied to every element.
+fn List.map(xs, f)
+    mapFrom(xs, f, 0, [])
+end
+
+fn mapFrom(xs, f, i, acc)
+    if i < list_len(xs) then mapFrom(xs, f, i + 1, list_push(acc, f(list_get(xs, i)))) else acc end
+end
+
+--- The elements for which `keep` returns true.
+fn List.filter(xs, keep)
+    filterFrom(xs, keep, 0, [])
+end
+
+fn filterFrom(xs, keep, i, acc)
+    if i >= list_len(xs) then
+        acc
+    else
+        x = list_get(xs, i)
+        filterFrom(xs, keep, i + 1, if keep(x) then list_push(acc, x) else acc end)
+    end
+end
+
+--- Combines elements left to right: `xs.fold(0, (sum, x) => sum + x)`.
+fn List.fold(xs, init, step)
+    foldFrom(xs, step, 0, init)
+end
+
+fn foldFrom(xs, step, i, acc)
+    if i >= list_len(xs) then acc else foldFrom(xs, step, i + 1, step(acc, list_get(xs, i))) end
+end
+
+--- The first element satisfying `pred`, if any.
+fn List.find(xs, pred)
+    escape do |found|
+        xs.each do |x|
+            if pred(x) then found(Some(x)) end
+        end
+        None
+    end
+end
+
+--- True if any element satisfies `pred`.
+fn List.any(xs, pred)
+    match xs.find(pred) with
+        Some(_) then true
+        None then false
+    end
+end
+
+--- True if every element satisfies `pred`.
+fn List.all(xs, pred)
+    not xs.any(x => not pred(x))
+end
+
+--- True if the list contains `value` (structural equality).
+fn List.contains(xs, value)
+    xs.any(x => x == value)
+end
+
+--- The list in reverse order.
+fn List.reverse(xs)
+    xs.fold([], (acc, x) => [x] ++ acc)
+end
+
+--- Sum of a list of numbers.
+fn List.sum(xs)
+    xs.fold(0, (total, x) => total + x)
+end
+
+--- Joins a list of strings with `sep` between them.
+fn List.join(xs, sep)
+    str_join(xs, sep)
+end
+
+-- ------------------------------------------------------------------ Option
+
+--- The contained value, or `default` when `None`.
+fn Option.unwrapOr(o, default)
+    match o with
+        Some(x) then x
+        None then default
+    end
+end
+
+--- Applies `f` to the contained value.
+fn Option.map(o, f)
+    match o with
+        Some(x) then Some(f(x))
+        None then None
+    end
+end
+
+--- True when the option holds a value.
+fn Option.isSome(o)
+    match o with
+        Some(_) then true
+        None then false
+    end
+end
+
+-- ------------------------------------------------------------------ String
+
+--- Number of Unicode scalar values.
+fn String.len(s)
+    str_len(s)
+end
+
+--- Splits on every occurrence of `sep`.
+fn String.split(s, sep)
+    str_split(s, sep)
+end
+
+--- True if `part` occurs in the string.
+fn String.contains(s, part)
+    str_contains(s, part)
+end
+
+--- Removes leading and trailing whitespace.
+fn String.trim(s)
+    str_trim(s)
+end
+
+--- Characters as one-character strings.
+fn String.chars(s)
+    str_chars(s)
+end
+
+--- Characters `lo..hi` (clamped).
+fn String.slice(s, lo, hi)
+    str_slice(s, lo, hi)
+end
+
+--- Upper-case copy.
+fn String.upper(s)
+    str_to_upper(s)
+end
+
+--- Lower-case copy.
+fn String.lower(s)
+    str_to_lower(s)
+end
+
+-- ------------------------------------------------------------------ numbers
+
+--- Converts to `Float`.
+fn Int.toFloat(n)
+    to_float(n)
+end
+
+--- Absolute value.
+fn Int.abs(n)
+    if n < 0 then 0 - n else n end
+end
+
+--- Truncates toward zero.
+fn Float.toInt(x)
+    to_int(x)
+end
+
+--- Square root.
+fn Float.sqrt(x)
+    sqrt(x)
+end

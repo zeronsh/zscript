@@ -1,0 +1,23 @@
+-- A generator: each yield suspends the producer; the handler resumes it.
+effect Yield
+    yield(value: Int) -> Unit
+end
+
+fn produce(n)
+    for(0..n) do |i|
+        Yield.yield(i * i)
+    end
+end
+
+fn collect(n)
+    handle produce(n) with
+        fn value(_x) [] end
+        fn Yield.yield(v) with resume
+            [v] ++ resume(())
+        end
+    end
+end
+
+fn main()
+    print(collect(5))
+end

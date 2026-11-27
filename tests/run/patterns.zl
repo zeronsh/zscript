@@ -1,0 +1,41 @@
+type Tree
+    Leaf
+    Node(Tree, Int, Tree)
+end
+
+fn insert(t, v)
+    match t with
+        Leaf then Node(Leaf, v, Leaf)
+        Node(l, x, r) then
+            if v < x then Node(insert(l, v), x, r) else Node(l, x, insert(r, v)) end
+    end
+end
+
+fn toList(t)
+    match t with
+        Leaf then []
+        Node(l, x, r) then toList(l) ++ [x] ++ toList(r)
+    end
+end
+
+fn describe(xs: List<Int>)
+    match xs with
+        [] then "empty"
+        [only] then "one: {only}"
+        [first, ...rest] then "first {first}, then {rest.len()} more"
+    end
+end
+
+fn main()
+    t = [5, 2, 8, 1, 9].fold(Leaf, (acc, v) => insert(acc, v))
+    print(toList(t))
+    print(describe([]))
+    print(describe([7]))
+    print(describe([1, 2, 3]))
+    point = { x: 3, y: 4 }
+    match point with
+        { x, y } then print("x={x} y={y}")
+    end
+    words = "the quick brown fox".split(" ")
+    print(words.map(w => w.upper()).join("-"))
+end

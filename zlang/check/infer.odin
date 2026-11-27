@@ -1,0 +1,1148 @@
+package check
+
+import "../diag"
+import "../syntax"
+import "core:fmt"
+import "core:slice"
+import "core:strings"
+
+// Infers the type of `e`. `expected` (optional) drives bidirectional checking of lambdas:
+// their parameter types and *latent* effects (spec §4.2 rule 3) come from the expected type.
+infer :: proc(c: ^Checker, e: ^syntax.Expr, expected: Type_Id = 0) -> Type_Id {
+	t := infer_inner(c, e, expected)
+	e.ty = t
+	return t
+}
+
+@(private)
+infer_inner :: proc(c: ^Checker, e: ^syntax.Expr, expected: Type_Id) -> Type_Id {
+	s := &c.s
+	switch &v in e.v {
+	case syntax.Int_E:
+		return s.t_int
+	case syntax.Float_E:
+		return s.t_float
+	case syntax.Str_E:
+		return s.t_string
+	case syntax.Bool_E:
+		return s.t_bool
+	case syntax.Unit_E:
+		return s.t_unit
+	case syntax.Interp_E:
+		for p in v.parts do infer(c, p)
+		return s.t_string
+	case syntax.Hole_E:
+		t := expected != 0 ? expected : new_var(s, c.level)
+		h := Hole_Info{span = e.span, name = v.name, ty = t, eff = c.eff, file = c.cur_file}
+		for l in c.locals do append(&h.in_scope, l)
+		append(&c.holes, h)
+		return t
+	case syntax.Ident_E:
+		return infer_ident(c, e, &v)
+	case syntax.List_E:
+		elem := new_var(s, c.level)
+		for x in v.elems {
+			xt := infer(c, x)
+			expect_type(c, xt, elem, x.span, "a list element (all elements must have the same type)")
+		}
+		return list_of(s, elem)
+	case syntax.Record_E:
+		return infer_record(c, e, &v)
+	case syntax.Field_E:
+		return infer_field(c, e, &v)
+	case syntax.Index_E:
+		ot := infer(c, v.object)
+		elem := new_var(s, c.level)
+		expect_type(c, ot, list_of(s, elem), v.object.span, "indexing (only lists can be indexed)")
+		it := infer(c, v.index)
+		expect_type(c, it, s.t_int, v.index.span, "a list index")
+		return elem
+	case syntax.Call_E:
+		return infer_call(c, e, &v)
+	case syntax.Lambda_E:
+		return infer_lambda(c, e, &v, expected)
+	case syntax.Binary_E:
+		return infer_binary(c, e, &v)
+	case syntax.Unary_E:
+		t := infer(c, v.operand)
+		if v.op == .Not {
+			expect_type(c, t, s.t_bool, v.operand.span, "`not`")
+			return s.t_bool
+		}
+		append(&c.num_cs, Num_C{t, e.span, .Num, c.cur_file})
+		return t
+	case syntax.If_E:
+		ct := infer(c, v.cond)
+		expect_type(c, ct, s.t_bool, v.cond.span, "an `if` condition")
+		if v.else_b == nil {
+			tt := infer(c, v.then_b)
+			if !unify(s, tt, s.t_unit) {
+				n: Namer
+				d := err(c, "Z0306", last_expr_span(v.then_b), "an `if` without `else` must evaluate to `()`, but this branch is `%s`", type_string(s, tt, &n))
+				diag.with_help(d, "add an `else` branch so the `if` produces a value in both cases")
+			}
+			return s.t_unit
+		}
+		tt := infer(c, v.then_b, expected)
+		et := infer(c, v.else_b, expected)
+		expect_type(c, et, tt, last_expr_span(v.else_b), "the `else` branch (both branches must have the same type)")
+		return tt
+	case syntax.Match_E:
+		return infer_match(c, e, &v, expected)
+	case syntax.Block_E:
+		return infer_block(c, &v, expected)
+	case syntax.Handle_E:
+		return infer_handle(c, e, &v)
+	}
+	return s.t_error
+}
+
+// ---------------------------------------------------------------- names
+
+@(private)
+all_names :: proc(c: ^Checker) -> [dynamic]string {
+	out := make([dynamic]string, context.temp_allocator)
+	for l in c.locals do if l.name[0] != '$' do append(&out, l.name)
+	for k, g in c.globals do if !strings.contains(k, ".") do append(&out, k)
+	return out
+}
+
+@(private)
+unknown_name :: proc(c: ^Checker, span: Span, name: string) -> Type_Id {
+	is_upper := len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z'
+	if is_upper {
+		if _, ok := c.effects[name]; ok {
+			d := err(c, "Z0202", span, "`%s` is an effect; call one of its operations: `%s.op(...)`", name, name)
+			_ = d
+			return c.s.t_error
+		}
+		if _, ok := c.types[name]; ok {
+			d := err(c, "Z0202", span, "`%s` is a type, not a value", name)
+			if ti := c.types[name]; len(ti.ctors) > 0 {
+				diag.with_help(d, "construct a value with one of its constructors: %s", strings.join(ti.ctors[:], ", ", context.temp_allocator))
+			}
+			return c.s.t_error
+		}
+		cands := make([dynamic]string, context.temp_allocator)
+		for k in c.ctors do append(&cands, k)
+		d := err(c, "Z0202", span, "unknown constructor `%s`", name)
+		if sug := diag.suggest(name, cands[:]); sug != "" {
+			diag.with_fix(d, fmt.tprintf("did you mean `%s`?", sug), span, sug, .Review)
+		} else {
+			diag.with_help(d, "declare it in a type: `type MyType %s(...) end`", name)
+		}
+		return c.s.t_error
+	}
+	d := err(c, "Z0201", span, "unknown name `%s`", name)
+	switch name {
+	case "console", "println", "printf", "puts", "echo", "log":
+		diag.with_fix(d, "use `print`", span, "print", .Review)
+		return c.s.t_error
+	case "len", "length", "size", "count":
+		diag.with_help(d, "use the method: `xs.len()`")
+		return c.s.t_error
+	case "range":
+		diag.with_help(d, "ranges are written `a..b` (exclusive) or `a..=b` (inclusive)")
+		return c.s.t_error
+	}
+	if sug := diag.suggest(name, all_names(c)[:]); sug != "" {
+		diag.with_fix(d, fmt.tprintf("did you mean `%s`?", sug), span, sug, .Review)
+	}
+	return c.s.t_error
+}
+
+@(private)
+infer_ident :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Ident_E) -> Type_Id {
+	s := &c.s
+	if l := lookup_local(c, v.name); l != nil {
+		l.used = true
+		v.res = .Local
+		if l.is_scheme do return instantiate(s, l.ty, c.level)
+		return l.ty
+	}
+	if g, ok := c.globals[v.name]; ok {
+		t := instantiate(s, g.ty, c.level)
+		switch g.kind {
+		case .Fn:
+			v.res = .Global_Fn
+			// A named function used as a value captures the capabilities in scope here.
+			fnode := node(s, t)
+			if fnode.kind == .Fun {
+				require_row(c, fnode.b, e.span, fmt.tprintf("the effects of `%s`", v.name))
+				return fun(s, fnode.args, fnode.a, s.t_empty_row)
+			}
+			return t
+		case .Val:
+			v.res = .Global_Val
+			return t
+		case .Builtin:
+			v.res = .Builtin
+			return t
+		}
+	}
+	if ci, ok := c.ctors[v.name]; ok {
+		v.res = .Ctor
+		return instantiate(s, ci.scheme, c.level)
+	}
+	v.res = .Unresolved
+	return unknown_name(c, e.span, v.name)
+}
+
+// ---------------------------------------------------------------- records and fields
+
+@(private)
+infer_record :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Record_E) -> Type_Id {
+	s := &c.s
+	seen := make(map[string]bool, 8, context.temp_allocator)
+	for f in v.fields {
+		if seen[f.name] do err(c, "Z0304", f.span, "field `%s` appears twice", f.name)
+		seen[f.name] = true
+	}
+	if v.spread == nil {
+		row := s.t_empty_row
+		for i := len(v.fields) - 1; i >= 0; i -= 1 {
+			ft := infer(c, v.fields[i].value)
+			row = row_ext(s, v.fields[i].name, ft, row)
+		}
+		return record(s, row)
+	}
+	st := infer(c, v.spread)
+	result := st
+	for f in v.fields {
+		ft := infer(c, f.value)
+		sn := node(s, st)
+		existing: Type_Id
+		found := false
+		if sn.kind == .Record do existing, found = row_find(s, sn.a, f.name)
+		if found {
+			expect_type(c, ft, existing, f.value.span, fmt.tprintf("field `%s` (an update keeps the field's type)", f.name))
+		} else {
+			if sn.kind == .Var {
+				// unknown shape: require the field (update semantics)
+				expect_type(c, st, record(s, row_ext(s, f.name, ft, new_var(s, c.level, true))), f.span, "a record update")
+			} else if sn.kind == .Record {
+				result = record(s, row_ext(s, f.name, ft, node(s, result).a))
+			} else {
+				n: Namer
+				err(c, "Z0304", v.spread.span, "`...` spreads a record, found `%s`", type_string(s, st, &n))
+				return s.t_error
+			}
+		}
+	}
+	return result
+}
+
+@(private)
+field_type :: proc(c: ^Checker, obj: Type_Id, name: string, span: Span) -> Type_Id {
+	s := &c.s
+	on := node(s, obj)
+	if on.kind == .Record {
+		if ft, ok := row_find(s, on.a, name); ok do return ft
+	}
+	if on.kind == .Con {
+		n: Namer
+		d := err(c, "Z0208", span, "type `%s` has no field `%s`", type_string(s, obj, &n), name)
+		add_method_list(c, d, on.name)
+		return s.t_error
+	}
+	ft := new_var(s, c.level)
+	if !unify(s, obj, record(s, row_ext(s, name, ft, new_var(s, c.level, true)))) {
+		n: Namer
+		d := err(c, "Z0208", span, "no field `%s` on `%s`", name, type_string(s, obj, &n))
+		if on.kind == .Record {
+			labels := row_labels(s, on.a)
+			diag.with_note(d, "available fields: %s", strings.join(labels[:], ", ", context.temp_allocator))
+			if sug := diag.suggest(name, labels[:]); sug != "" do diag.with_fix(d, fmt.tprintf("did you mean `%s`?", sug), span, sug, .Review)
+		}
+		return s.t_error
+	}
+	return ft
+}
+
+@(private)
+add_method_list :: proc(c: ^Checker, d: ^diag.Diagnostic, owner: string) {
+	ms := make([dynamic]string, context.temp_allocator)
+	for k in c.globals {
+		if strings.has_prefix(k, owner) && len(k) > len(owner) && k[len(owner)] == '.' do append(&ms, k[len(owner) + 1:])
+	}
+	slice.sort(ms[:])
+	if len(ms) > 0 do diag.with_note(d, "methods on `%s`: %s", owner, strings.join(ms[:], ", ", context.temp_allocator))
+}
+
+@(private)
+infer_field :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Field_E) -> Type_Id {
+	s := &c.s
+	if id, ok := v.object.v.(syntax.Ident_E); ok && is_upper(id.name) {
+		if ei, isfx := c.effects[id.name]; isfx {
+			// `Effect.op` used as a value: rewrite to `(args) => Effect.op(args)`
+			op, found := ei.ops[v.name]
+			if !found {
+				return unknown_op(c, v.name_span, id.name, v.name)
+			}
+			lam := syntax.Lambda_E{}
+			call := syntax.Call_E{callee = syntax.new_expr(e.span, v^)}
+			for i in 0 ..< len(op.params) {
+				pname := fmt.aprintf("$a%d", i)
+				append(&lam.params, syntax.Param{name = pname, span = e.span})
+				append(&call.args, syntax.new_expr(e.span, syntax.Ident_E{name = pname}))
+			}
+			lam.body = syntax.new_expr(e.span, call)
+			e.v = lam
+			return infer_lambda(c, e, &e.v.(syntax.Lambda_E), 0)
+		}
+	}
+	ot := infer(c, v.object)
+	on := node(s, ot)
+	if on.kind == .Con {
+		key := fmt.tprintf("%s.%s", on.name, v.name)
+		if _, ok := c.globals[key]; ok {
+			d := err(c, "Z0208", v.name_span, "`%s` is a method; call it: `.%s(...)`", v.name, v.name)
+			_ = d
+			return s.t_error
+		}
+	}
+	return field_type(c, ot, v.name, v.name_span)
+}
+
+@(private)
+is_upper :: proc(name: string) -> bool {
+	return len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z'
+}
+
+// ---------------------------------------------------------------- calls
+
+// Requires every effect of `row` to be available in the current context (row ⊆ c.eff).
+// Equality would be wrong here: a callee with a closed row like `! {Break}` can be called
+// from a context that has more effects.
+require_row :: proc(c: ^Checker, row: Type_Id, span: Span, what: string) {
+	s := &c.s
+	r := resolve(s, row)
+	for s.nodes[r].kind == .Row_Ext {
+		nd := s.nodes[r]
+		if !unify(s, c.eff, row_ext(s, nd.name, nd.a, new_var(s, c.level, true))) {
+			n: Namer
+			d := err(c, "Z0404", span, "%s need `%s`, which is not available here (effects in scope: `%s`)", what, nd.name, type_string(s, c.eff, &n))
+			diag.with_help(d, "a function annotated with `! {...}` may only perform the listed effects")
+		}
+		r = resolve(s, nd.b)
+	}
+	if s.nodes[r].kind == .Var do unify(s, r, c.eff)
+}
+
+@(private)
+check_args :: proc(c: ^Checker, params: []Type_Id, args: []^syntax.Expr, span: Span, what: string) {
+	if len(params) != len(args) {
+		d := err(c, "Z0303", span, "%s takes %d argument(s), but %d were given", what, len(params), len(args))
+		_ = d
+		for a in args do infer(c, a)
+		return
+	}
+	for a, i in args {
+		at := infer(c, a, params[i])
+		expect_type(c, at, params[i], a.span, fmt.tprintf("argument %d of %s", i + 1, what))
+	}
+}
+
+@(private)
+unknown_op :: proc(c: ^Checker, span: Span, effect, op: string) -> Type_Id {
+	ei := c.effects[effect]
+	d := err(c, "Z0203", span, "effect `%s` has no operation `%s`", effect, op)
+	diag.with_note(d, "operations of `%s`: %s", effect, strings.join(ei.op_order[:], ", ", context.temp_allocator))
+	if sug := diag.suggest(op, ei.op_order[:]); sug != "" do diag.with_fix(d, fmt.tprintf("did you mean `%s`?", sug), span, sug, .Review)
+	return c.s.t_error
+}
+
+// Performs `effect.op`: the current function's row must contain the effect.
+@(private)
+perform_op :: proc(c: ^Checker, effect, op_name: string, args: []^syntax.Expr, span, name_span: Span) -> Type_Id {
+	s := &c.s
+	ei := c.effects[effect]
+	op, ok := ei.ops[op_name]
+	if !ok {
+		for a in args do infer(c, a)
+		return unknown_op(c, name_span, effect, op_name)
+	}
+	m := make(map[Type_Id]Type_Id, 4, context.temp_allocator)
+	eargs := make([]Type_Id, len(ei.param_vars))
+	for p, i in ei.param_vars {
+		eargs[i] = new_var(s, c.level)
+		m[p] = eargs[i]
+	}
+	params := make([]Type_Id, len(op.params))
+	for p, i in op.params do params[i] = inst_rec(s, p, c.level, &m)
+	ret := inst_rec(s, op.ret, c.level, &m)
+	if op.never do ret = new_var(s, c.level) // never returns: any type
+	check_args(c, params, args, span, fmt.tprintf("`%s.%s`", effect, op_name))
+	payload := con_slice(s, "$args", eargs)
+	if !unify(s, c.eff, row_ext(s, effect, payload, new_var(s, c.level, true))) {
+		n: Namer
+		d := err(c, "Z0404", span, "`%s.%s` is not allowed here: the effects in scope are `%s`", effect, op_name, type_string(s, c.eff, &n))
+		diag.with_help(d, "a function annotated with `! {...}` may only perform the listed effects")
+	}
+	return ret
+}
+
+@(private)
+infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> Type_Id {
+	s := &c.s
+	#partial switch &cv in v.callee.v {
+	case syntax.Ident_E:
+		name := cv.name
+		if l := lookup_local(c, name); l != nil {
+			if l.is_resume {
+				l.used = true
+				v.kind = .Resume
+				cv.res = .Local
+				ft := l.ty
+				fn := node(s, ft)
+				check_args(c, fn.args, v.args[:], e.span, "`resume`")
+				v.callee.ty = ft
+				return fn.a
+			}
+			break // value call below
+		}
+		if g, ok := c.globals[name]; ok && (g.kind == .Fn || g.kind == .Builtin) {
+			t := instantiate(s, g.ty, c.level)
+			fn := node(s, t)
+			v.kind = g.kind == .Fn ? .Global : .Builtin
+			v.target = name
+			cv.res = g.kind == .Fn ? .Global_Fn : .Builtin
+			v.callee.ty = t
+			check_args(c, fn.args, v.args[:], e.span, fmt.tprintf("`%s`", name))
+			if g.kind == .Fn {
+				require_row(c, fn.b, e.span, fmt.tprintf("the effects of `%s`", name))
+			}
+			return fn.a
+		}
+		if ci, ok := c.ctors[name]; ok {
+			v.kind = .Ctor
+			v.target = name
+			cv.res = .Ctor
+			t := instantiate(s, ci.scheme, c.level)
+			if ci.arity == 0 {
+				d := err(c, "Z0303", e.span, "constructor `%s` takes no arguments; write `%s`", name, name)
+				diag.with_fix(d, "remove the parentheses", e.span, name)
+				return t
+			}
+			fn := node(s, t)
+			check_args(c, fn.args, v.args[:], e.span, fmt.tprintf("constructor `%s`", name))
+			return fn.a
+		}
+	case syntax.Field_E:
+		if id, ok := cv.object.v.(syntax.Ident_E); ok && is_upper(id.name) {
+			if _, isfx := c.effects[id.name]; isfx {
+				v.kind = .Op
+				v.effect = id.name
+				v.op = cv.name
+				return perform_op(c, id.name, cv.name, v.args[:], e.span, cv.name_span)
+			}
+			key := fmt.tprintf("%s.%s", id.name, cv.name)
+			if g, ok2 := c.globals[key]; ok2 && g.kind == .Fn {
+				// static call `Type.fn(args)`
+				t := instantiate(s, g.ty, c.level)
+				fn := node(s, t)
+				v.kind = .Global
+				v.target = strings.clone(key)
+				check_args(c, fn.args, v.args[:], e.span, fmt.tprintf("`%s`", key))
+				require_row(c, fn.b, e.span, fmt.tprintf("the effects of `%s`", key))
+				return fn.a
+			}
+			if lookup_local(c, id.name) == nil {
+				if _, isg := c.globals[id.name]; !isg {
+					cands := make([dynamic]string, context.temp_allocator)
+					for k in c.effects do append(&cands, k)
+					d := err(c, "Z0203", id.name == "" ? e.span : cv.object.span, "unknown effect or type `%s`", id.name)
+					if sug := diag.suggest(id.name, cands[:]); sug != "" do diag.with_fix(d, fmt.tprintf("did you mean `%s`?", sug), cv.object.span, sug, .Review)
+					for a in v.args do infer(c, a)
+					return s.t_error
+				}
+			}
+		}
+		// method call: x.f(args)
+		ot := infer(c, cv.object)
+		if t, handled := try_method(c, e, v, &cv, ot); handled do return t
+	}
+	// call of a function value
+	ft := infer(c, v.callee)
+	v.kind = .Value
+	fn := node(s, ft)
+	if fn.kind == .Fun {
+		check_args(c, fn.args, v.args[:], e.span, "this function")
+		require_row(c, fn.b, e.span, "the latent effects of this function value")
+		return fn.a
+	}
+	if fn.kind == .Error {
+		for a in v.args do infer(c, a)
+		return s.t_error
+	}
+	params := make([]Type_Id, len(v.args))
+	for a, i in v.args do params[i] = infer(c, a)
+	ret := new_var(s, c.level)
+	if !unify(s, ft, fun(s, params, ret, s.t_empty_row)) {
+		n: Namer
+		err(c, "Z0301", v.callee.span, "this is not a function: it has type `%s`", type_string(s, ft, &n))
+		return s.t_error
+	}
+	return ret
+}
+
+// Resolves `x.f(args)`: record field holding a function, `Type.f` method, or UFCS `f(x, args)`.
+@(private)
+try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.Field_E, ot: Type_Id) -> (Type_Id, bool) {
+	s := &c.s
+	on := node(s, ot)
+	if on.kind == .Error {
+		for a in v.args do infer(c, a)
+		return s.t_error, true
+	}
+	// 1. field of a record
+	if on.kind == .Record {
+		if _, ok := row_find(s, on.a, f.name); ok do return 0, false
+	}
+	target := ""
+	if on.kind == .Record {
+		// Records are structural: a method `fn Point.f` applies to any record that fits Point.
+		if owners, ok := c.methods[f.name]; ok {
+			cands := make([dynamic]string, context.temp_allocator)
+			for o in owners {
+				ti, isrec := c.types[o]
+				if !isrec || !ti.is_record do continue
+				if record_fits(s, ot, owner_type(c, o)) do append(&cands, o)
+			}
+			if len(cands) == 1 do target = fmt.aprintf("%s.%s", cands[0], f.name)
+		}
+	}
+	if on.kind == .Con {
+		key := fmt.tprintf("%s.%s", on.name, f.name)
+		if g, ok := c.globals[key]; ok && g.kind == .Fn do target = strings.clone(key)
+	} else if on.kind == .Var {
+		if owners, ok := c.methods[f.name]; ok {
+			if len(owners) == 1 {
+				target = fmt.aprintf("%s.%s", owners[0], f.name)
+			} else {
+				// Ambiguous: several types have this method and the receiver's type is not
+				// known yet. (Deferred resolution is planned; until then, ask for a hint.)
+				cands := make([dynamic]string, context.temp_allocator)
+				for o in owners do append(&cands, fmt.tprintf("%s.%s", o, f.name))
+				d := err(c, "Z0210", f.name_span, "`.%s` is ambiguous here (%s): the type of the receiver is not known yet", f.name, strings.join(cands[:], ", ", context.temp_allocator))
+				if id, isid := f.object.v.(syntax.Ident_E); isid {
+					diag.with_help(d, "annotate where `%s` is introduced, e.g. `%s: List<a>`", id.name, id.name)
+				} else {
+					diag.with_help(d, "annotate the value's type where it is introduced")
+				}
+				for a in v.args do infer(c, a)
+				return s.t_error, true
+			}
+		}
+	}
+	// 3. uniform call syntax: a global fn whose first parameter fits
+	if target == "" {
+		if g, ok := c.globals[f.name]; ok && (g.kind == .Fn || g.kind == .Builtin) {
+			target = f.name
+		}
+	}
+	if target == "" {
+		if on.kind == .Var || on.kind == .Record do return 0, false // treat as a field holding a function
+		n: Namer
+		d := err(c, "Z0208", f.name_span, "no method `%s` on type `%s`", f.name, type_string(s, ot, &n))
+		if on.kind == .Con do add_method_list(c, d, on.name)
+		for a in v.args do infer(c, a)
+		return s.t_error, true
+	}
+	g := c.globals[target]
+	t := instantiate(s, g.ty, c.level)
+	fn := node(s, t)
+	// rewrite into a direct call with the receiver as the first argument
+	obj := f.object
+	inject_at(&v.args, 0, obj)
+	v.kind = g.kind == .Fn ? .Global : .Builtin
+	v.target = target
+	if len(fn.args) == 0 {
+		err(c, "Z0303", e.span, "`%s` takes no receiver", target)
+		return s.t_error, true
+	}
+	expect_type(c, ot, fn.args[0], obj.span, fmt.tprintf("the receiver of `.%s`", f.name))
+	rest := v.args[1:]
+	if len(fn.args) - 1 != len(rest) {
+		err(c, "Z0303", e.span, "`.%s` takes %d argument(s), but %d were given", f.name, len(fn.args) - 1, len(rest))
+		for a in rest do infer(c, a)
+	} else {
+		for a, i in rest {
+			at := infer(c, a, fn.args[i + 1])
+			expect_type(c, at, fn.args[i + 1], a.span, fmt.tprintf("argument %d of `.%s`", i + 1, f.name))
+		}
+	}
+	if g.kind == .Fn do require_row(c, fn.b, e.span, fmt.tprintf("the effects of `%s`", target))
+	return fn.a, true
+}
+
+// Could record type `recv` be the record type `want`? Closed rows need the same labels; open
+// rows need their known labels to be a subset. Field types must be compatible.
+@(private)
+record_fits :: proc(s: ^Store, recv, want: Type_Id) -> bool {
+	rn := node(s, recv)
+	wn := node(s, want)
+	if rn.kind != .Record || wn.kind != .Record do return false
+	rl := row_labels(s, rn.a)
+	wl := row_labels(s, wn.a)
+	open := node(s, row_tail(s, rn.a)).kind == .Var
+	if !open && len(rl) != len(wl) do return false
+	for l in rl {
+		wt, ok := row_find(s, wn.a, l)
+		if !ok do return false
+		rt, _ := row_find(s, rn.a, l)
+		if !compatible(s, rt, wt) do return false
+	}
+	return true
+}
+
+// ---------------------------------------------------------------- lambdas
+
+@(private)
+infer_lambda :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Lambda_E, expected: Type_Id) -> Type_Id {
+	s := &c.s
+	params := make([]Type_Id, len(v.params))
+	exp_fn: ^Node
+	if expected != 0 {
+		en := node(s, expected)
+		if en.kind == .Fun && len(en.args) == len(v.params) do exp_fn = en
+	}
+	tvars := make(map[string]Type_Id, 4, context.temp_allocator)
+	for &p, i in v.params {
+		params[i] = new_var(s, c.level)
+		if exp_fn != nil do unify(s, params[i], exp_fn.args[i])
+		if p.ann != nil do expect_type(c, params[i], type_from_ann(c, p.ann, &tvars), p.ann.span, fmt.tprintf("parameter `%s`", p.name))
+		p.ty = params[i]
+	}
+	// Latent effects: concrete labels in the expected function type are provided by the callee
+	// when it calls this function. Everything else is captured from the creation site.
+	latent_row := s.t_empty_row
+	body_eff := c.eff
+	clear(&v.latent)
+	if exp_fn != nil {
+		labels: [dynamic]string
+		payloads: [dynamic]Type_Id
+		r := resolve(s, exp_fn.b)
+		for s.nodes[r].kind == .Row_Ext {
+			append(&labels, s.nodes[r].name)
+			append(&payloads, s.nodes[r].a)
+			r = resolve(s, s.nodes[r].b)
+		}
+		for i := len(labels) - 1; i >= 0; i -= 1 {
+			latent_row = row_ext(s, labels[i], payloads[i], latent_row)
+			body_eff = row_ext(s, labels[i], payloads[i], body_eff)
+			append(&v.latent, labels[i])
+		}
+	}
+	mark := push_scope(c)
+	for p, i in v.params do declare_local(c, p.name, params[i], p.span, true)
+	saved := c.eff
+	c.eff = body_eff
+	ret := new_var(s, c.level)
+	if exp_fn != nil do unify(s, ret, exp_fn.a)
+	bt := infer(c, v.body, exp_fn != nil ? exp_fn.a : 0)
+	expect_type(c, bt, ret, last_expr_span(v.body), "the result of this function")
+	c.eff = saved
+	pop_scope(c, mark)
+	return fun(s, params, ret, latent_row)
+}
+
+// ---------------------------------------------------------------- operators
+
+@(private)
+infer_binary :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Binary_E) -> Type_Id {
+	s := &c.s
+	lt := infer(c, v.lhs)
+	rt := infer(c, v.rhs)
+	#partial switch v.op {
+	case .And, .Or:
+		expect_type(c, lt, s.t_bool, v.lhs.span, "`and`/`or`")
+		expect_type(c, rt, s.t_bool, v.rhs.span, "`and`/`or`")
+		return s.t_bool
+	case .Eq, .Neq:
+		expect_type(c, rt, lt, v.rhs.span, "a comparison (both sides must have the same type)")
+		return s.t_bool
+	case .Lt, .Le, .Gt, .Ge:
+		expect_type(c, rt, lt, v.rhs.span, "a comparison (both sides must have the same type)")
+		append(&c.num_cs, Num_C{lt, e.span, .Ord, c.cur_file})
+		return s.t_bool
+	case .PlusPlus:
+		expect_type(c, rt, lt, v.rhs.span, "`++` (both sides must have the same type)")
+		append(&c.num_cs, Num_C{lt, e.span, .Concat, c.cur_file})
+		return lt
+	case .PlusWrap, .MinusWrap, .StarWrap:
+		expect_type(c, lt, s.t_int, v.lhs.span, "wrapping arithmetic")
+		expect_type(c, rt, s.t_int, v.rhs.span, "wrapping arithmetic")
+		return s.t_int
+	}
+	if !unify(s, lt, rt) {
+		n: Namer
+		d := err(c, "Z0301", e.span, "arithmetic on different types: `%s` and `%s`", type_string(s, lt, &n), type_string(s, rt, &n))
+		ln := node(s, lt)
+		rn := node(s, rt)
+		if ln.kind == .Con && rn.kind == .Con && (ln.name == "String" || rn.name == "String") {
+			diag.with_help(d, "build text with interpolation: \"{a}{b}\" or `++` between strings")
+		} else {
+			diag.with_help(d, "numbers never convert implicitly: use `to_float(x)` or `to_int(x)`")
+		}
+		return s.t_error
+	}
+	append(&c.num_cs, Num_C{lt, e.span, .Num, c.cur_file})
+	return lt
+}
+
+// ---------------------------------------------------------------- blocks
+
+@(private)
+infer_block :: proc(c: ^Checker, v: ^syntax.Block_E, expected: Type_Id) -> Type_Id {
+	s := &c.s
+	mark := push_scope(c)
+	result := s.t_unit
+	for st, i in v.stmts {
+		last := i == len(v.stmts) - 1
+		switch x in st {
+		case ^syntax.Expr:
+			t := infer(c, x, last ? expected : 0)
+			if last do result = t
+		case ^syntax.Let_S:
+			if l := lookup_local(c, x.name); l != nil && !l.is_scheme && x.name != "_" {
+				if l.is_param && false {
+					// parameters are variables too; reassignment is allowed
+				}
+				x.kind = .Assign
+				vt := infer(c, x.value, l.ty)
+				expect_type(c, vt, l.ty, x.value.span, fmt.tprintf("the assignment to `%s` (a variable keeps its type)", x.name))
+			} else {
+				x.kind = .Declare
+				vt := infer(c, x.value)
+				if x.name != "_" do declare_local(c, x.name, vt, x.name_span)
+			}
+			if last do result = s.t_unit
+		case ^syntax.Fn_Decl:
+			infer_local_fn(c, x)
+			if last do result = s.t_unit
+		}
+	}
+	pop_scope(c, mark)
+	return result
+}
+
+@(private)
+infer_local_fn :: proc(c: ^Checker, f: ^syntax.Fn_Decl) {
+	s := &c.s
+	c.level += 1
+	ps := make([]Type_Id, len(f.params))
+	for _, j in ps do ps[j] = new_var(s, c.level)
+	ret := new_var(s, c.level)
+	// A local fn is a closure: its body's effects are captured from the enclosing scope.
+	fty := fun(s, ps, ret, s.t_empty_row)
+	self := declare_local(c, f.name, fty, f.name_span)
+	self_idx := len(c.locals) - 1
+	mark := push_scope(c)
+	tvars := make(map[string]Type_Id, 4, context.temp_allocator)
+	for &p, i in f.params {
+		if p.ann != nil do expect_type(c, ps[i], type_from_ann(c, p.ann, &tvars), p.ann.span, fmt.tprintf("parameter `%s`", p.name))
+		p.ty = ps[i]
+		declare_local(c, p.name, ps[i], p.span, true)
+	}
+	if f.ret_ann != nil do expect_type(c, ret, type_from_ann(c, f.ret_ann, &tvars), f.ret_ann.span, "the declared return type")
+	bt := infer(c, f.body)
+	expect_type(c, bt, ret, last_expr_span(f.body), fmt.tprintf("the result of `%s`", f.name))
+	used_self := c.locals[self_idx].used
+	pop_scope(c, mark)
+	c.level -= 1
+	generalize(s, fty, c.level)
+	_ = self
+	c.locals[self_idx].is_scheme = true
+	c.locals[self_idx].used = used_self
+	f.scheme = fty
+}
+
+// ---------------------------------------------------------------- match
+
+@(private)
+infer_match :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Match_E, expected: Type_Id) -> Type_Id {
+	s := &c.s
+	st := infer(c, v.scrutinee)
+	result := expected != 0 ? expected : new_var(s, c.level)
+	for arm in v.arms {
+		mark := push_scope(c)
+		check_pattern(c, arm.pat, st)
+		bt := infer(c, arm.body, result)
+		expect_type(c, bt, result, last_expr_span(arm.body), "a match arm (all arms must have the same type)")
+		pop_scope(c, mark)
+	}
+	check_exhaustive(c, e, v, st)
+	return result
+}
+
+check_pattern :: proc(c: ^Checker, p: ^syntax.Pattern, ty: Type_Id) {
+	s := &c.s
+	p.ty = ty
+	switch v in p.v {
+	case syntax.Wild_P:
+	case syntax.Bind_P:
+		declare_local(c, v.name, ty, p.span)
+	case syntax.Int_P:
+		expect_type(c, ty, s.t_int, p.span, "an integer pattern")
+	case syntax.Str_P:
+		expect_type(c, ty, s.t_string, p.span, "a string pattern")
+	case syntax.Bool_P:
+		expect_type(c, ty, s.t_bool, p.span, "a boolean pattern")
+	case syntax.Unit_P:
+		expect_type(c, ty, s.t_unit, p.span, "a `()` pattern")
+	case syntax.Ctor_P:
+		ci, ok := c.ctors[v.name]
+		if !ok {
+			unknown_name(c, p.span, v.name)
+			for a in v.args do check_pattern(c, a, s.t_error)
+			return
+		}
+		t := instantiate(s, ci.scheme, c.level)
+		if ci.arity == 0 {
+			if len(v.args) > 0 do err(c, "Z0303", p.span, "constructor `%s` has no fields", v.name)
+			expect_type(c, ty, t, p.span, fmt.tprintf("pattern `%s`", v.name))
+			return
+		}
+		fn := node(s, t)
+		expect_type(c, ty, fn.a, p.span, fmt.tprintf("pattern `%s`", v.name))
+		if len(v.args) != ci.arity {
+			d := err(c, "Z0303", p.span, "constructor `%s` has %d field(s), but the pattern has %d", v.name, ci.arity, len(v.args))
+			diag.with_help(d, "use `_` for fields you don't need")
+			for a in v.args do check_pattern(c, a, s.t_error)
+			return
+		}
+		for a, i in v.args do check_pattern(c, a, fn.args[i])
+	case syntax.Record_P:
+		for f in v.fields {
+			ft := field_type(c, ty, f.name, p.span)
+			check_pattern(c, f.pat, ft)
+		}
+	case syntax.List_P:
+		elem := new_var(s, c.level)
+		expect_type(c, ty, list_of(s, elem), p.span, "a list pattern")
+		for x in v.elems do check_pattern(c, x, elem)
+		if v.rest != nil do check_pattern(c, v.rest, list_of(s, elem))
+	}
+}
+
+// ---------------------------------------------------------------- handlers
+
+Instance :: struct {
+	effect:   string,
+	eargs:    Type_Id, // $args payload
+	needs:    Type_Id, // row (named handlers)
+	r_in:     Type_Id,
+	r_out:    Type_Id,
+	is_named: bool,
+	has_value: bool,
+}
+
+@(private)
+op_signature :: proc(c: ^Checker, effect: string, op: ^Op_Info, eargs: Type_Id) -> (params: []Type_Id, ret: Type_Id) {
+	s := &c.s
+	ei := c.effects[effect]
+	m := make(map[Type_Id]Type_Id, 4, context.temp_allocator)
+	an := node(s, eargs)
+	for p, i in ei.param_vars do m[p] = an.args[i]
+	params = make([]Type_Id, len(op.params))
+	for p, i in op.params do params[i] = inst_rec(s, p, c.level, &m)
+	ret = inst_rec(s, op.ret, c.level, &m)
+	return
+}
+
+// Checks one clause. `answer` is the type of the whole handle expression.
+@(private)
+check_clause :: proc(c: ^Checker, cl: ^syntax.Clause, effect: string, eargs: Type_Id, answer: Type_Id, clause_eff: Type_Id) {
+	s := &c.s
+	ei := c.effects[effect]
+	op, ok := ei.ops[cl.op]
+	if !ok {
+		unknown_op(c, cl.span, effect, cl.op)
+		return
+	}
+	params, ret := op_signature(c, effect, &op, eargs)
+	mark := push_scope(c)
+	if len(cl.params) != len(params) {
+		err(c, "Z0303", cl.span, "`%s.%s` takes %d parameter(s), but the clause has %d", effect, cl.op, len(params), len(cl.params))
+	}
+	for &p, i in cl.params {
+		pt := i < len(params) ? params[i] : s.t_error
+		if p.ann != nil {
+			tvars := make(map[string]Type_Id, 2, context.temp_allocator)
+			expect_type(c, pt, type_from_ann(c, p.ann, &tvars), p.ann.span, "a clause parameter")
+		}
+		p.ty = pt
+		declare_local(c, p.name, pt, p.span, true)
+	}
+	result_ty := ret
+	if cl.resume != "" {
+		rparams := make([]Type_Id, 1)
+		rparams[0] = op.never ? new_var(s, c.level) : ret
+		k := declare_local(c, cl.resume, fun(s, rparams, answer, s.t_empty_row), cl.span, true)
+		if k != nil do k.is_resume = true
+		result_ty = answer
+	} else if op.never {
+		cl.abortive = true
+		result_ty = answer
+	}
+	saved := c.eff
+	c.eff = clause_eff
+	bt := infer(c, cl.body, result_ty)
+	what := cl.resume != "" || op.never ? "this clause (its value becomes the result of `handle`)" : fmt.tprintf("this clause (its value is returned to the caller of `%s.%s`)", effect, cl.op)
+	expect_type(c, bt, result_ty, last_expr_span(cl.body), what)
+	c.eff = saved
+	pop_scope(c, mark)
+}
+
+@(private)
+fresh_eargs :: proc(c: ^Checker, effect: string) -> Type_Id {
+	ei := c.effects[effect]
+	args := make([]Type_Id, len(ei.param_vars))
+	for i in 0 ..< len(args) do args[i] = new_var(&c.s, c.level)
+	return con_slice(&c.s, "$args", args)
+}
+
+@(private)
+missing_ops_fix :: proc(c: ^Checker, d: ^diag.Diagnostic, effect: string, have: map[string]bool, insert_at: u32, qualified: bool) {
+	ei := c.effects[effect]
+	b := strings.builder_make()
+	missing := make([dynamic]string, context.temp_allocator)
+	for name in ei.op_order {
+		if have[name] do continue
+		append(&missing, name)
+		op := ei.ops[name]
+		params := make([dynamic]string, context.temp_allocator)
+		for p in ei.decl.ops {
+			if p.name == name {
+				for pp in p.params do append(&params, pp.name)
+			}
+		}
+		_ = op
+		q := qualified ? fmt.tprintf("%s.", effect) : ""
+		fmt.sbprintf(&b, "    fn %s%s(%s)\n        ?\n    end\n", q, name, strings.join(params[:], ", ", context.temp_allocator))
+	}
+	if len(missing) == 0 do return
+	diag.with_note(d, "missing: %s", strings.join(missing[:], ", ", context.temp_allocator))
+	diag.with_fix(d, "add stubs for the missing operations (each `?` is a typed hole)", Span{insert_at, insert_at}, strings.to_string(b), .Review)
+}
+
+@(private)
+infer_handler_decl :: proc(c: ^Checker, h: ^Handler_Info) {
+	s := &c.s
+	hd := h.decl
+	n, ok := hd.effect.v.(syntax.Named_T)
+	ei, found := c.effects[n.name]
+	if !ok || !found {
+		d := err(c, "Z0203", hd.effect.span, "`%s` is not an effect", ok ? n.name : "?")
+		_ = d
+		h.scheme = con(s, "$handler", s.t_error, s.t_error, s.t_error, s.t_error, s.t_error)
+		return
+	}
+	tvars := make(map[string]Type_Id, 4, context.temp_allocator)
+	args := make([]Type_Id, len(ei.param_vars))
+	for i in 0 ..< len(args) {
+		if i < len(n.args) do args[i] = type_from_ann(c, n.args[i], &tvars)
+		else do args[i] = new_var(s, c.level)
+	}
+	eargs := con_slice(s, "$args", args)
+	r_in := new_var(s, c.level)
+	r_out := r_in
+	needs := new_var(s, c.level, true)
+	mark := push_scope(c)
+	pts := make([]Type_Id, len(hd.params))
+	for &p, i in hd.params {
+		pts[i] = new_var(s, c.level)
+		if p.ann != nil do expect_type(c, pts[i], type_from_ann(c, p.ann, &tvars), p.ann.span, "a handler parameter")
+		p.ty = pts[i]
+		declare_local(c, p.name, pts[i], p.span, true)
+	}
+	have := make(map[string]bool, 8, context.temp_allocator)
+	for cl in hd.clauses {
+		if cl.op == "value" && cl.effect == n.name {
+			if _, isop := ei.ops["value"]; !isop {
+				h.has_value = true
+				r_out = new_var(s, c.level)
+				break
+			}
+		}
+	}
+	for cl in hd.clauses {
+		if h.has_value && cl.op == "value" {
+			mark2 := push_scope(c)
+			if len(cl.params) != 1 do err(c, "Z0303", cl.span, "the `value` clause takes exactly one parameter")
+			for &p in cl.params {
+				p.ty = r_in
+				declare_local(c, p.name, r_in, p.span, true)
+			}
+			saved := c.eff
+			c.eff = needs
+			bt := infer(c, cl.body, r_out)
+			expect_type(c, bt, r_out, last_expr_span(cl.body), "the `value` clause")
+			c.eff = saved
+			pop_scope(c, mark2)
+			continue
+		}
+		if have[cl.op] do err(c, "Z0206", cl.span, "operation `%s` is implemented twice", cl.op)
+		have[cl.op] = true
+		check_clause(c, cl, n.name, eargs, r_out, needs)
+	}
+	pop_scope(c, mark)
+	if len(have) < len(ei.op_order) {
+		d := err(c, "Z0405", hd.effect.span, "handler `%s` does not implement every operation of `%s`", hd.name, n.name)
+		missing_ops_fix(c, d, n.name, have, hd.span.hi - 3, false)
+	}
+	h.scheme = con(s, "$handler", eargs, r_in, r_out, needs, con_slice(s, "$params", pts))
+	hd.scheme = h.scheme
+}
+
+@(private)
+infer_handle :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Handle_E) -> Type_Id {
+	s := &c.s
+	outer := c.eff
+	insts: [dynamic]Instance
+	inst_index := make(map[string]int, 8, context.temp_allocator)
+	value_clause: ^syntax.Clause
+
+	// named handlers
+	for &item in v.items {
+		ref, ok := item.(syntax.Handler_Ref)
+		if !ok do continue
+		h, found := c.handlers[ref.name]
+		if !found {
+			cands := make([dynamic]string, context.temp_allocator)
+			for k in c.handlers do append(&cands, k)
+			d := err(c, "Z0203", ref.span, "unknown handler `%s`", ref.name)
+			if _, isfx := c.effects[ref.name]; isfx {
+				diag.with_help(d, "`%s` is an effect; list a handler that implements it, or write clauses `fn %s.op(...) ... end`", ref.name, ref.name)
+			} else if sug := diag.suggest(ref.name, cands[:]); sug != "" {
+				diag.with_fix(d, fmt.tprintf("did you mean `%s`?", sug), ref.span, sug, .Review)
+			}
+			continue
+		}
+		hd := h.decl
+		hn := hd.effect.v.(syntax.Named_T)
+		sch := instantiate(s, h.scheme, c.level)
+		sn := node(s, sch)
+		if len(sn.args) < 5 do continue
+		pn := node(s, sn.args[4])
+		if len(pn.args) != len(ref.args) {
+			err(c, "Z0303", ref.span, "handler `%s` takes %d argument(s), but %d were given", ref.name, len(pn.args), len(ref.args))
+		} else {
+			for a, i in ref.args {
+				at := infer(c, a, pn.args[i])
+				expect_type(c, at, pn.args[i], a.span, fmt.tprintf("argument %d of handler `%s`", i + 1, ref.name))
+			}
+		}
+		if _, dupe := inst_index[hn.name]; dupe {
+			err(c, "Z0406", ref.span, "two handlers for `%s` in one `handle`; nest them in separate `handle` expressions to choose the order explicitly", hn.name)
+			continue
+		}
+		inst_index[hn.name] = len(insts)
+		append(&insts, Instance{effect = hn.name, eargs = sn.args[0], r_in = sn.args[1], r_out = sn.args[2], needs = sn.args[3], is_named = true, has_value = h.has_value})
+	}
+	// inline clauses, grouped by effect
+	for &item in v.items {
+		cl, ok := item.(^syntax.Clause)
+		if !ok do continue
+		if cl.effect == "" && cl.op == "value" {
+			if value_clause != nil do err(c, "Z0206", cl.span, "only one `value` clause is allowed")
+			value_clause = cl
+			continue
+		}
+		if cl.effect == "" {
+			d := err(c, "Z0403", cl.span, "inline clauses name their effect: `fn Effect.%s(...)`", cl.op)
+			_ = d
+			continue
+		}
+		if _, found := c.effects[cl.effect]; !found {
+			cands := make([dynamic]string, context.temp_allocator)
+			for k in c.effects do append(&cands, k)
+			d := err(c, "Z0203", cl.span, "unknown effect `%s`", cl.effect)
+			if sug := diag.suggest(cl.effect, cands[:]); sug != "" do diag.with_help(d, "did you mean `%s`?", sug)
+			continue
+		}
+		if idx, found := inst_index[cl.effect]; found {
+			if insts[idx].is_named {
+				err(c, "Z0406", cl.span, "`%s` is already handled by a named handler in this `handle`", cl.effect)
+			}
+			continue
+		}
+		inst_index[cl.effect] = len(insts)
+		append(&insts, Instance{effect = cl.effect, eargs = fresh_eargs(c, cl.effect)})
+	}
+
+	// body: handled effects at the head of its row, everything else flows out
+	body_eff := outer
+	for i := len(insts) - 1; i >= 0; i -= 1 {
+		body_eff = row_ext(s, insts[i].effect, insts[i].eargs, body_eff)
+	}
+	c.eff = body_eff
+	bt := infer(c, v.body)
+	c.eff = outer
+
+	answer := bt
+	named_value := -1
+	for inst, i in insts do if inst.has_value do named_value = i
+	if value_clause != nil {
+		answer = new_var(s, c.level)
+		mark := push_scope(c)
+		if len(value_clause.params) != 1 do err(c, "Z0303", value_clause.span, "the `value` clause takes exactly one parameter")
+		for &p in value_clause.params {
+			p.ty = bt
+			declare_local(c, p.name, bt, p.span, true)
+		}
+		vt := infer(c, value_clause.body, answer)
+		expect_type(c, vt, answer, last_expr_span(value_clause.body), "the `value` clause")
+		pop_scope(c, mark)
+	} else if named_value >= 0 {
+		expect_type(c, bt, insts[named_value].r_in, v.body.span, "the handled expression")
+		answer = insts[named_value].r_out
+	}
+	for inst in insts {
+		if inst.is_named {
+			if !inst.has_value {
+				expect_type(c, inst.r_in, answer, e.span, fmt.tprintf("the answer type of the `%s` handler", inst.effect))
+			}
+			// wire requirements: satisfied by siblings in this list, otherwise by the context
+			r := resolve(s, inst.needs)
+			for s.nodes[r].kind == .Row_Ext {
+				nd := s.nodes[r]
+				if j, sib := inst_index[nd.name]; sib && insts[j].effect != inst.effect {
+					unify(s, nd.a, insts[j].eargs)
+				} else {
+					if !unify(s, outer, row_ext(s, nd.name, nd.a, new_var(s, c.level, true))) {
+						n: Namer
+						err(c, "Z0404", e.span, "the `%s` handler needs `%s`, which is not available here", inst.effect, nd.name)
+						_ = n
+					}
+				}
+				r = resolve(s, nd.b)
+			}
+		}
+	}
+	// inline clauses: run in the handle's context (deep handlers), may use sibling handlers
+	have := make(map[string]map[string]bool, 4, context.temp_allocator)
+	for &item in v.items {
+		cl, ok := item.(^syntax.Clause)
+		if !ok || cl == value_clause || cl.effect == "" do continue
+		idx, found := inst_index[cl.effect]
+		if !found || insts[idx].is_named do continue
+		hs := have[cl.effect]
+		if hs == nil do hs = make(map[string]bool, 4, context.temp_allocator)
+		if hs[cl.op] do err(c, "Z0206", cl.span, "operation `%s.%s` is handled twice", cl.effect, cl.op)
+		hs[cl.op] = true
+		have[cl.effect] = hs
+		check_clause(c, cl, cl.effect, insts[idx].eargs, answer, outer)
+	}
+	for inst in insts {
+		if inst.is_named do continue
+		hs := have[inst.effect]
+		ei := c.effects[inst.effect]
+		if len(hs) < len(ei.op_order) {
+			d := err(c, "Z0405", e.span, "this `handle` does not implement every operation of `%s`", inst.effect)
+			missing_ops_fix(c, d, inst.effect, hs, e.span.hi - 3, true)
+		}
+	}
+	return answer
+}

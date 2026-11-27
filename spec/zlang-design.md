@@ -1,0 +1,1570 @@
+# Zlang — Language Design Specification
+
+*Draft 0.2 · supersedes Draft 0.1 · 2026-11-27*
+
+> The simplicity of Lua, the algebraic effects of Koka, the inference of ML, the composability of Effect.ts, and an execution engine built for instant hot reload and near-native speed, implemented entirely in Odin.
+
+**The standard this document is held to:**
+
+> *To be boundlessly ambitious is to strive for a design without caveats, even knowing perfection is impossible. Challenge every assumption, eliminate every unnecessary compromise, and push the design until there's nothing left you wish you'd done differently.*
+
+How to read it. §0 lists every assumption in Draft 0.1 and the verdict on each. §1–§15 are the revised design. §16 is the decision table. §17 is the regret audit, which names each remaining risk together with the measurable trigger for its fallback. §18 is the build order. Performance figures marked **target** are acceptance criteria, not measurements.
+
+Luau is out of scope entirely: there is no Luau backend and no design constraint inherited from it. Luau and LuaJIT appear only as performance baselines and as prior art.
+
+---
+
+## Contents
+
+- §0 Challenge register
+- §1 Principles and the cost model
+- §2 Surface language
+- §3 Types
+- §4 Effects: semantics
+- §5 Effects: typing (rows, errors, modes, linearity)
+- §6 Concurrency, parallelism, resources, determinism
+- §7 Compiler architecture
+- §8 Execution engine
+- §9 Effect implementation
+- §10 Memory
+- §11 Hot reload
+- §12 Modules, embedding, security
+- §13 Designed for agents
+- §14 Performance targets and benchmarks
+- §15 Verification
+- §16 Decisions
+- §17 Regret audit
+- §18 Build order
+- §19 A complete application
+- §20 References
+
+---
+
+# §0 Challenge register
+
+Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it survived the challenge. **Changed** means the replacement is better on every axis we care about. **Strengthened** means the goal is kept and its guarantee is raised. **Removed** means it was a compromise, or redundant.
+
+| # | Draft 0.1 assumption | Verdict | Why |
+|---|---|---|---|
+| 1 | Luau is an optional backend | **Removed** | It adds semantic drag for no benefit to the goal. |
+| 2 | LLVM is an optional backend | **Removed** | We own every backend. LLVM's compile latency and dependency weight conflict with the goals. An optimizing tier we don't control is a ceiling. |
+| 3 | Twelve structural keywords | **Kept** | `for`, `while`, `return`, `break`, `try`, `async`, `await`, `var`, `let`, `class` and `import` all become library functions or effects (§2.6). |
+| 4 | "Bindings are immutable by default" | **Changed** | Values are immutable, but local variables can be reassigned. This is *mutable value semantics* (Hylo, Swift). Accumulators, loops and `x.field = v` work without aliasing, and in-place updates are guaranteed when a value is uniquely owned (§2.3, §10.2). |
+| 5 | `do name` one-line callback shorthand | **Removed** | It duplicates passing the function: `ui.button("Send", send)`. `do` now always opens a block that `end` closes, so the parser needs no line-sensitivity rule. |
+| 6 | Three lambda forms (`do \|x\|`, `x => e`, named) | **Kept + sharpened** | Added `.field` accessor functions (`users.map(.name)`) and `=> e` thunks. |
+| 7 | PascalCase as a *convention* | **Strengthened** | Capitalization is now *lexical*. Capitalized identifiers name types, effects, constructors and handlers, and lowercase ones name values. Patterns parse without symbol lookup. |
+| 8 | "Tail calls optimized where semantically valid" | **Strengthened** | Every call in tail position is a *guaranteed* proper tail call. Loops are library functions, so this is the language's iteration guarantee. |
+| 9 | HM with let-generalization everywhere | **Changed** | Only `fn` declarations are generalized. Local value bindings stay monomorphic ("Let should not be generalised"). This is faster and more predictable, and almost nothing is lost. |
+| 10 | Koka-style *dynamically scoped* handlers (nearest handler on the stack) | **Changed** | Handlers are now *lexically scoped* and passed as capabilities (Effekt, System C, Lexa), and effect variables *tunnel* (Zhang & Myers). There is no accidental handling and no stack search. Every operation resolves to a known slot, which makes evidence passing exact (§4). |
+| 11 | `Fail<A \| B>` "open variant rows" (left unspecified) | **Changed → specified** | Errors are *restrictable variants*: a nominal type indexed by a set of constructors (Flix). Handling a constructor subtracts it from the set (§5.3). |
+| 12 | Handler composition: "later handlers surround earlier ones" | **Changed** | Handler lists are wired *by dependency* (like Effect.ts Layers): each handler's typed requirements are met by other handlers in the list or by the context. Order matters only when two handlers handle the same effect, and that case must be written out (§4.6). |
+| 13 | First-class handlers (typing left open) | **Changed → specified** | There are three *capability classes*: service, root control and scoped control. Service and root capabilities are first-class and may escape. Scoped-control capabilities are second-class, so the type system forbids them from escaping (§4.4). This resolves 0.1's open "deferred handler lifetimes" problem. |
+| 14 | Multi-shot vs linear resources ("must track", unspecified) | **Changed → specified** | Effect-row entries carry a *control-flow linearity* qualifier (Tang et al., POPL 2024; Affect, POPL 2025). It is inferred, and a multi-shot handler applied where an affine value is live across the operation is a type error (§5.5). |
+| 15 | `Async.all({users: Users.list, ...})` returns an inferred record | **Strengthened** | This needs mapping over rows, which HM plus rows cannot type. We add Rose-style row mapping and folding as a *decidable* primitive (§5.6). 0.1 assumed it without the machinery. |
+| 16 | Overloading via "constrained inference" (unspecified) | **Changed → specified** | *Abilities* (Roc): single-parameter, coherent, no overlap, no higher kinds. Eq, Ord, Hash and Show are derived structurally (§3.8). |
+| 17 | Structural records with polymorphic field access | **Kept + specified** | Canonical layouts. Polymorphic access compiles by *index passing* (Ohori 1995), and the optimizer specializes it away (§8.2). |
+| 18 | Errors only | **Strengthened** | Errors and defects are distinguished, as in Effect.ts's `Cause`. Overflow, out-of-bounds and explicit `panic` are defects: they are kept out of effect rows and handled by supervisors (§5.4). |
+| 19 | `Int` overflow "documented behavior" | **Changed → decided** | `Int` = `I64` and *traps* on overflow. Wrapping operators `+% -% *%` exist (Zig). Floats are IEEE-754 with no contraction and no fast-math, and so are bit-deterministic across backends. |
+| 20 | Async without coloring | **Kept** | It is implemented through capability classes, so suspension costs nothing where it can't happen. |
+| 21 | Four execution tiers | **Changed** | The interpreter and the baseline JIT are *generated from one set of opcode semantics* by our own backend (V8 Ignition, LuaJIT DynASM, Deegen, copy-and-patch). A plain Odin interpreter covers portability, and a definitional evaluator is the oracle (§8.4). |
+| 22 | Bytecode is the hot-reload mechanism | **Kept (0.1 already corrected this)** | Generations are *snapshots*: a fiber observes exactly one code generation at a time, so a half-reloaded program can't be observed by construction (§11.3). |
+| 23 | Stable identity = declaration path | **Strengthened** | Identity is the *name slot*, version is a *content hash* (Unison), and call sites, state cells and perform sites get edit-stable IDs from tree diffing (GumTree) (§11.2). |
+| 24 | Continuations: growable frames, "transfer ownership", COW for multi-shot | **Changed → unified** | *Copy-out continuations* (Loom-style lazy thaw, Go-style stack-pointer relocation). Frames run on a contiguous native stack. On capture, only the *live* slots are frozen into an immutable heap object. One-shot moves it and multi-shot re-thaws it. One mechanism covers both (§9.4). |
+| 25 | Hybrid memory with "incremental cycle collection or tracing" | **Changed** | There is no tracing GC. Perceus RC with borrow inference and reuse, plus *type-directed* cycle collection: only types that can form cycles ever become collection candidates, so code that can't create cycles pays zero (§10.4). |
+| 26 | Selective monomorphization | **Changed → specified** | Code is specialized per *layout class*, not per type (levity polymorphism). Generic code receives layout descriptors, as Swift passes value witnesses. The number of code copies is bounded by the number of distinct layouts, not by the number of type instantiations (§8.3). |
+| 27 | `List<T>` "contiguous where applicable" | **Strengthened** | `List<T>` is *always* a contiguous array with value semantics and is updated in place when unique. Persistent vectors are a library type (§10.2). |
+| 28 | Module init: "no effectful init unexpectedly" | **Strengthened** | Top-level bindings must be *pure* (their effect row is empty), so module initialization *cannot* perform effects. They are evaluated at build time into an mmap-able image (§12.1). There is also no global mutable state (§12.1). |
+| 29 | "Static effects are not sufficient for a sandbox" | **Changed** | With lexical capability passing, no ambient authority, verified bytecode and no FFI in plugins, the language *is* an object-capability system. What remains is resource exhaustion (budgets) and side channels (process isolation tier) (§12.4). |
+| 30 | Hot reload of fibers: preserve, restart, upgrade, drain | **Kept + specified** | Upgrade uses the *same frame-state metadata* as deoptimization, debugging and continuation capture. Four features share one mechanism (§11.5). |
+| 31 | Concurrency only | **Strengthened** | The design adds *parallelism*, made data-race-free by construction: shared values are immutable and atomically refcounted only when actually shared, mutable state is fiber-confined, and parallel work must have `Send` captures (§6.4). |
+| 32 | Not addressed | **Added** | *Deterministic replay.* All nondeterminism goes through handlers, so recording effect results at the host boundary reproduces any session exactly. This enables time-travel debugging, edit-and-replay and simulation testing (§6.6). |
+| 33 | Incremental compilation "similar to rustc" | **Changed** | Content-addressed, query-based, with early cutoff on *interface hashes* and inlining dependencies recorded per optimized body (Salsa, Unison, Build Systems à la Carte) (§7.2). |
+| 34 | Seven-stage IR pipeline | **Changed** | The cold path is Source → flat tree → typed tree → Core → bytecode. SSA is built *only* for code that tiers up, from bytecode plus profile, as JSC and V8 do. The fewest IRs on the hot path give the fastest edit loop (§7.4). |
+| 35 | Minimal VM < 256 KB, suspended fiber < 512 B | **Strengthened** | **Targets:** VM < 32 KB, suspended fiber ≤ 128 B in the reference case (§14). |
+| 36 | Scheduler owns the event loop | **Changed** | When embedded, the VM *never blocks* and spawns no threads unless configured. It exposes one waitable OS handle and a next-deadline value, and the host drives it (§12.3). |
+| 37 | Handler syntax `value(result) then ...` | **Changed** | Every handler clause is an `fn`, so the return clause is `fn value(result) ... end`. One clause syntax. |
+| 38 | Resource cleanup only through `Scope.onClose` | **Strengthened** | Affine resources close themselves deterministically at the end of their lexical scope (RAII). `Scope.onClose` remains for ad-hoc cleanup (§6.5). |
+| 39 | Algebraic subtyping (MLsub / MLstruct) was not considered | **Considered, rejected** | Rows give the same expressiveness for records and errors, keep types canonical for interface hashing, and keep layouts exact for codegen. Width subtyping forces dynamic field lookup or coercions (§3.1). |
+| 40 | Divergence tracking (Koka's `div`) was not considered | **Considered, rejected** | It adds noise to every signature. Compile-time evaluation uses fuel instead, and the optimizer runs its own termination analysis. |
+| 41 | Not addressed: who writes the code | **Added** | Agents are primary authors and reviewers. The toolchain has a JSON diagnostics contract with fixes, recovery from foreign-language idioms, typed holes, interface views and capability diffs (§13). |
+| 42 | `x.f(...)` resolution deferred "to the end of the SCC" (§2.7) | **Kept, bootstrap gap** | The bootstrap resolves methods eagerly. When the receiver's type is unknown and several types define the method, it reports Z0210 with an annotation fix rather than guessing. Deferred resolution remains the design (§17).
+
+---
+
+# §1 Principles and the cost model
+
+## 1.1 Goals
+
+| Goal | Commitment |
+|---|---|
+| Execution | Native speed wherever types are known, and they almost always are |
+| Compilation | Sub-millisecond edit-to-running for local changes; ≥ 1M LOC/s/core cold (**target**) |
+| Inference | Types, effects, errors, services, modes, linearity and layouts. Users write none of them. |
+| Memory | No tracing GC, no boxing of known types, no per-object headers beyond a refcount word |
+| CPU | No polling, no background threads by default, zero wakeups when idle |
+| Hot reload | Function-granular, state-preserving and coherent: no half-reloaded state is ever observable |
+| Concurrency | Transparent suspension, explicit concurrency, structured lifetimes, data-race freedom |
+| Effects | Full algebraic effects, including multi-shot, that cost nothing when unused |
+| Determinism | Bit-identical results across backends and platforms, and replayable sessions |
+| Security | Object-capability by construction; resource budgets per isolate |
+| Embedding | Small C ABI; the host drives the VM |
+| Implementation | Odin throughout. No LLVM. |
+
+## 1.2 Principles
+
+1. **The compiler pays once.** Anything a type, effect or layout can determine statically is never rediscovered at run time.
+2. **A feature you don't use costs zero**, in time, memory and code size. This is enforced by the cost model below, not hoped for.
+3. **One mechanism per concept.** Services, errors, async, generators, dependency injection, loops-with-break and non-local exit are all effects, compiled by one strategy selector.
+4. **Hot reload, debugging, deoptimization and continuation capture share one metadata format**: frame-state maps (§8.6).
+5. **Nondeterminism exists only at the host boundary.** Everything inside is a deterministic function of effect results.
+6. **The runtime sleeps.** Idle means zero instructions retired.
+7. **Agents are first-class users.** One idiomatic form per construct, a compiler that answers with fixes, and signatures that state exact authority (§13).
+
+## 1.3 The cost model (normative)
+
+Every feature has a defined cost when it is unused, when it is statically resolved, and in the dynamic worst case. An implementation that exceeds the "unused" column has a bug.
+
+| Feature | Unused | Statically resolved | Dynamic worst case |
+|---|---|---|---|
+| Effects in general | 0: pure functions take no hidden parameters | — | — |
+| Service operation (tail-resumptive) | 0 | inlined, or a direct call | one indirect call through a capability |
+| `Fail` / abortive operation | 0 | a jump (handler inlined into the same frame) | one flag test after each call that may fail (§9.3) |
+| Suspension (async) | 0 | — | freeze live slots into a heap continuation, O(live slots in the frames up to the prompt) |
+| Multi-shot resume | 0 | — | thaw a frozen continuation, O(live slots), shared immutably |
+| Loop/`break` via effects | 0 | a jump | — (loops are always specialized) |
+| Generic code | 0 | specialized per layout class | layout descriptor passed in a register |
+| Record field access | 0 | load at a constant offset | load at an offset passed in a register (Ohori) |
+| Refcounting | 0 on unboxed values | elided by borrow inference or reuse | one non-atomic increment/decrement; atomic only on values shared across threads |
+| Cycle collection | 0 for every type that can't form cycles | — | candidate buffering for cycle-capable types only |
+| Hot-reload dispatch (dev) | — | patched direct call under a generation guard | one load plus an indirect call |
+| Hot reload (production AOT) | 0 | — | — |
+| Interrupts / fuel | 0 when not configured | one decrement-and-branch per loop back-edge | — |
+
+---
+
+# §2 Surface language
+
+## 2.1 Lexical structure
+
+**Keywords (12, reserved):** `fn do end if then else match with type effect handler handle`
+
+**Literal and operator words (reserved):** `true false and or not`
+
+**Contextual words** (meaningful only in position, otherwise ordinary identifiers): `value` (handler return clause), `distinct`, `self`.
+
+**Not keywords:** `import`, `export`, `for`, `while`, `loop`, `break`, `continue`, `escape`, `panic`, `test`. All of these are library functions or effect operations.
+
+**Identifiers:** a leading capital marks the *type namespace* (types, effects, constructors, handlers, abilities). A leading lowercase letter marks the *value namespace* (functions, locals, modules, fields). The parser relies on this: in a pattern, `Some(x)` is a constructor pattern and `x` is a binder, with no symbol table involved.
+
+**Comments:** `--` to end of line. `---` is a doc comment that attaches to the next declaration.
+
+**Attributes:** `#name` or `#name(args)` before a declaration, for example `#inline_blocks`, `#fip` or `#tail`. Attributes never change a program's meaning. They request guarantees, which the compiler either proves or reports as errors.
+
+**Operators** (from loosest to tightest binding):
+```
+=>                         lambda
+or
+and
+not                        (prefix)
+== != < <= > >=            non-associative
+++                         concatenation (strings, lists)
+..  ..=                    ranges (half-open, closed)
++ - +% -%                  (+% -% wrap)
+* / % *%
+- (prefix)
+. ( ) [ ]                  field/method, call, index
+```
+
+**Newlines.** The language is free-form except for one rule: *a newline ends an expression unless the next line begins with a token that cannot start an expression* (a binary operator, `.`, `then`, `else`, `end`, `with`, `)`, `]`, `}`). A `(` or `[` that begins a line therefore never continues the previous expression as a call or index. That removes Lua's `f\n(g)` ambiguity. Starting a line with `.` continues a method chain:
+
+```
+result = users
+    .filter(.active)
+    .map(.name)
+```
+
+Indentation has no meaning, and `zfmt` is the single canonical formatter.
+
+## 2.2 Functions
+
+```
+fn greet(name)
+    "Hello, {name}"
+end
+
+fn factorial(n)
+    if n <= 1 then 1 else n * factorial(n - 1) end
+end
+
+fn add(a: Int, b: Int) -> Int
+    a + b
+end
+```
+
+- The last expression of a block is its value.
+- Every `fn` declaration is generalized (rank-1). Recursive and mutually recursive groups are inferred as strongly connected components.
+- **Every call in tail position is a guaranteed tail call.** This holds for calls through closures and capabilities as well as direct calls, because loops are library functions and recursion is idiomatic. A call is *not* in tail position when an affine value's scope ends after it (§6.5), because the close has to run afterwards. `#tail` on a function makes that case an error instead of a silent loss of the guarantee.
+- Annotations are optional everywhere except for higher-rank parameters and polymorphic recursion.
+
+## 2.3 Variables: mutable value semantics
+
+*Values* are immutable. *Variables* can be reassigned. Without a declaration keyword, the rule is:
+
+> `x = e` **assigns** if a local variable `x` is already in scope in the current function, or in an enclosing function when the current code is a *block* (§2.4). Otherwise it **declares** `x`.
+
+As a consequence, locals can't be shadowed. Zig forbids shadowing for the same reason: it is mostly a source of bugs. A misspelled assignment would declare a new variable, so unused variables are a compile *error*, which catches that typo. Top-level bindings are constants and can't be reassigned.
+
+Pattern binders (`Some(user) then`, `do |user|`, parameters) always declare. A binder that collides with a local already in scope is an error, never an implicit assignment. Inside a *first-class* closure, assigning to a variable from an enclosing scope is an error, never a silent new declaration. When a lambda's mode isn't known yet (which happens only inside a recursive SCC), it is checked conservatively as first-class.
+
+Field and index updates are sugar for rebuilding the value and assigning it back:
+
+```
+user.name = "Bob"        -- means: user = { ...user, name: "Bob" }
+scores[i] = 10           -- means: scores = scores.set(i, 10)
+```
+
+When the old value is uniquely owned, which is the common case, Perceus reuse turns both into an in-place store (§10.2). This gives value semantics with no observable aliasing and imperative performance with no copies. In Hylo's terms, it is mutable value semantics with uniqueness established statically.
+
+What first-class closures may capture: a closure that *escapes* (§2.4) may capture a variable only if that variable is never reassigned after the capture. If it is, the compiler reports an error and suggests `Ref`. Blocks, which can't escape, may freely read and assign the variables of their enclosing scope.
+
+## 2.4 Blocks, lambdas, and escape modes
+
+A `do` block always ends at `end`. When it appears after a call expression, it is passed as the call's last argument:
+
+```
+users.each do |user|
+    total = total + user.balance      -- assigns the enclosing `total`
+end
+
+ui.column(gap: 12) do
+    ui.text("Hello")
+end
+```
+
+Short forms:
+
+```
+users.map(u => u.name)
+users.map(.name)                     -- field accessor function
+ui.button("Send", send)              -- pass a function directly
+while(=> i < n) do i = i + 1 end     -- `=> e` is a zero-argument thunk
+```
+
+**Escape modes (inferred).** Every function-typed parameter is either **second-class**, meaning it is only called or passed on to other second-class parameters, or **first-class**, meaning it may be stored, returned or captured by something that escapes. The mode is inferred from the callee's body and is part of its signature. Effekt calls the second-class kind *blocks*, and Swift distinguishes non-escaping from `@escaping` closures.
+
+Why it matters:
+
+| | Second-class (block) | First-class (closure) |
+|---|---|---|
+| Allocation | none: the environment is the enclosing frame | one RC object, or none after escape analysis |
+| May assign enclosing variables | yes | no |
+| May capture scoped-control capabilities (§4.4) | yes | no (compile error) |
+| Inlining | guaranteed when the callee is known (§8.5) | heuristic |
+
+`each`, `map`, `for` and `while` take blocks. `ui.button` stores its callback, so it takes a closure. Users never write the mode, but the IDE shows it.
+
+## 2.5 Control flow
+
+`if`/`then`/`else`/`end` and `match`/`with`/`end` are expressions. If `else` is omitted, the type is `Unit`. When `else` is immediately followed by `if`, the chain shares a single `end`, which keeps multi-way conditionals from ending in `end end end` without adding an `elif` keyword:
+
+```
+label = if n > 0 then "pos" else if n < 0 then "neg" else "zero" end
+```
+
+```
+fn area(shape)
+    match shape with
+        Circle(r) then math.pi * r * r
+        Rectangle(w, h) then w * h
+        Triangle(a, b, c) then
+            s = (a + b + c) / 2
+            math.sqrt(s * (s - a) * (s - b) * (s - c))
+    end
+end
+```
+
+Patterns: constructors, literals, records (`{ name, age: a }`), tuples, lists (`[first, ...rest]`), or-patterns (`A | B`), guards (`Some(x) if x > 0 then`), and `_`. Matching must be exhaustive *relative to the scrutinee's constructor set* (§5.3). Matches compile to Maranget decision trees, which become jump tables over dense tags.
+
+## 2.6 Loops and non-local exit come from the library
+
+There are no loop keywords. The standard library defines them as ordinary functions taking blocks. Each one handles a `Loop` effect *declared in its parameter type*, so `break()` and `continue()` are effect operations that compile to jumps (§9.2):
+
+```
+for(0..n) do |i|
+    if skip(i) then continue() end
+    if done(i) then break() end
+    work(i)
+end
+
+loop do
+    msg = Channel.receive(inbox)
+    if msg == Stop then break() end
+end
+```
+
+A non-local early return uses `escape`, an escape continuation in the style of `call/ec`:
+
+```
+fn findFirst(xs, pred)
+    escape do |found|
+        xs.each do |x|
+            if pred(x) then found(Some(x)) end
+        end
+        None
+    end
+end
+```
+
+When the loop function is known, which is always true for the standard library, the block is inlined and the `Loop` and `escape` handlers resolve statically. The result is the same machine code a `for` keyword would produce. This is a *guarantee* (§8.5), not an optimization the compiler may skip.
+
+## 2.7 Method syntax
+
+`x.f(a)` resolves in this order:
+
+1. a record field `f` of `x`, called if it is a function;
+2. a function `f` in the module that defines `x`'s nominal type;
+3. an ability method `f` for `x`'s type;
+4. a function `f` in lexical scope (uniform call syntax, as in Koka).
+
+The lookup is type-directed. When the type of `x` isn't known yet, the constraint is deferred to the end of the declaration's SCC. If it is still ambiguous at generalization time, that is an error that lists the candidates. A record field and a method with the same name on the same type is a declaration error.
+
+`x.f` without parentheses, where `f` isn't a field, is a *method reference*: the closure `(...args) => f(x, ...args)`.
+
+## 2.8 Strings
+
+UTF-8 and immutable. `"Hello, {expr}"` interpolates any expression whose type has `Show`. `'''…'''` delimits multi-line raw strings. Indexing works on byte offsets, and iteration is over Unicode scalars or grapheme clusters through the library.
+
+## 2.9 Grammar sketch
+
+```
+module      ::= item*
+item        ::= attr* (fnDecl | typeDecl | effectDecl | handlerDecl | binding | expr)
+attr        ::= '#' ident ('(' args ')')?
+fnDecl      ::= 'fn' name '(' params? ')' ('->' type ('!' row)?)? block 'end'
+typeDecl    ::= 'type' Name typeParams? ( '=' 'distinct'? type | typeBody 'end' )
+typeBody    ::= ( ctorDecl | fieldDecl | fnSig )*            -- variants | record | ability
+effectDecl  ::= 'effect' Name typeParams? opSig* 'end'
+handlerDecl ::= 'handler' Name ('(' params ')')? ':' type block? clause* 'end'
+clause      ::= 'fn' opRef '(' patterns? ')' ('with' name)? block 'end'
+handleExpr  ::= 'handle' expr 'with' (handlerRef | name '=' expr | clause)* 'end'
+matchExpr   ::= 'match' expr 'with' (pattern ('if' expr)? 'then' block)* 'end'
+ifExpr      ::= 'if' expr 'then' block ('else' block)? 'end'
+doBlock     ::= 'do' ('|' params '|')? block 'end'
+lambda      ::= ident '=>' expr | '(' params ')' '=>' expr | '=>' expr | '.' ident
+```
+
+The grammar is LL(1) apart from the lambda forms, which a bounded lookahead resolves (a `)` followed by `=>`).
+
+---
+
+# §3 Types
+
+## 3.1 Foundation: HM + rows, not subtyping
+
+The type system is Hindley–Milner with level-based generalization, extended with:
+
+- **row polymorphism** for records (Leijen's scoped labels), effects (scoped labels, so duplicate labels are allowed) and restricted variant sets (§5.3);
+- **qualified types** for abilities (§3.8);
+- **modes** (§2.4) and **linearity qualifiers** (§5.5) as attributes on function and row types;
+- **Rose-style row mapping** (§5.6).
+
+*Rejected alternative:* algebraic subtyping (MLsub, Simple-sub, MLstruct). It is elegant and also principal, but rows serve this language better for three reasons. (1) A row type is a canonical, hashable value, which is the basis of interface-hash early cutoff (§7.2). (2) Exact types at every use site make record layouts static, whereas width subtyping forces dynamic lookup or coercions. (3) Displayed types stay small and readable.
+
+## 3.2 Primitives
+
+```
+Unit  Never  Bool  Int  Float  String  Bytes  Char
+I8 I16 I32 I64  U8 U16 U32 U64  F32 F64
+```
+
+`Int` is `I64` and `Float` is `F64`. Integer overflow, division by zero and shifts by at least the bit width are **defects** (§5.4). `+% -% *%` wrap. `Float` follows IEEE-754 binary64, has no implicit FMA contraction, and canonicalizes NaNs at observation points (`==`, hashing, serialization), so results are bit-identical on every backend.
+
+SIMD types `F32x4`, `I32x8` and so on are first-class values with lane-wise operators. They are not a separate dialect.
+
+## 3.3 Records
+
+```
+user = { id: 42, name: "Alice", active: true }
+
+fn getName(value)
+    value.name
+end
+-- getName : { name: a | r } -> a
+```
+
+A record's layout is *canonical*: fields are sorted by (alignment descending, label name). Equal row types therefore have equal layouts in every module, every generation and every backend.
+
+Named record types are structural aliases that may carry defaults:
+
+```
+type Settings
+    theme: String
+    fontSize: Int = 14
+    animations: Bool = true
+end
+
+s = Settings({ theme: "dark" })    -- the type name constructs and fills defaults
+```
+
+Field defaults are what make most state migrations automatic (§11.4).
+
+## 3.4 Variants
+
+```
+type Shape
+    Circle(radius: Float)
+    Rectangle(w: Float, h: Float)
+end
+
+type Option<T>
+    Some(T)
+    None
+end
+```
+
+Constructors are nominal: each belongs to exactly one type. A value of type `Shape` may be *refined* to a subset of its constructors (§5.3).
+
+## 3.5 Tuples, lists, maps
+
+`(a, b)` tuples are unboxed. `[1, 2, 3]` is a `List<Int>`: contiguous, with value semantics and in-place updates when unique. `Map<K, V>` preserves insertion order (so iteration is deterministic) and uses open addressing with SIMD probing.
+
+## 3.6 Function types
+
+```
+(A, B) -> C ! e
+```
+
+`e` is the effect row. A function type also carries a *mode* for each function-typed parameter (§2.4) and *linearity qualifiers* on row entries (§5.5). Both are inferred and only displayed when relevant.
+
+## 3.7 Distinct types
+
+```
+type UserId = distinct Int
+```
+
+A `distinct` type has a zero-cost representation, no implicit conversion, and its own ability instances.
+
+## 3.8 Abilities
+
+An ability is a `type` whose body contains only function signatures:
+
+```
+type Hash
+    fn hash(self) -> U64
+end
+```
+
+Rules, chosen for coherence and inference speed:
+
+- An ability has a single type parameter (`self`). Multi-parameter abilities, overlapping instances and higher-kinded abilities are not supported.
+- An instance for `T` is the set of correspondingly named functions with `self: T`. It must be declared in `T`'s module or in the ability's module (the orphan rule), so it is globally unique and coherent.
+- `Eq`, `Ord`, `Hash` and `Show` are **derived structurally** for every type unless an instance is written by hand. Functions and capabilities have none of them.
+- Numeric literals are polymorphic over the built-in `Num` ability and default to `Int` or `Float` at generalization.
+- Abilities compile to dictionary passing, which the specializer removes for known types (§8.3).
+
+Abilities resolve by *type*. Effects resolve by *scope*. A set needs one global ordering per type, which is why the two mechanisms are kept separate.
+
+---
+
+# §4 Effects: semantics
+
+## 4.1 Declarations
+
+```
+effect Database
+    find(id: Int) -> User ! Fail<UserError[UserNotFound]>
+    insert(user: User) -> User
+end
+
+effect Choose
+    pick() -> Bool
+end
+
+effect Fail<E>
+    raise(error: E) -> Never
+end
+```
+
+An operation's signature may include effects, as `find` does above. Those are *bidirectional effects* (Zhang et al., OOPSLA 2020): effects that the *handler's* implementation can raise *at the perform site*, so the *caller* must handle them. They are part of the public contract, which means an implementation can never smuggle in an error or a dependency the contract doesn't declare.
+
+## 4.2 The core decision: lexical capability passing
+
+Draft 0.1 had Koka's semantics: an operation goes to the dynamically nearest enclosing handler. That causes *accidental handling*. If a higher-order function installs its own `Fail` handler, it silently intercepts failures raised by the callback it was given. It also forces runtime handler lookup in polymorphic code.
+
+Zlang adopts **lexical scoping via capability passing** (Effekt; System C; Lexa; and the *tunneling* semantics of Zhang & Myers, POPL 2019):
+
+1. A function whose inferred row contains a *concrete* effect `E` receives an **implicit capability parameter** for `E`. The effect row *is* the list of implicit parameters.
+2. An effect *variable* `e` in a row is passed as an **opaque capability bundle**. Code that is polymorphic in `e` can pass the bundle on but can never handle anything inside it. That is tunneling.
+3. A function **value** (a lambda, a block, or a reference to a named `fn`) **captures** the capabilities in scope where it is *created*. There is one exception: concrete effects that appear in the *expected parameter type* it is passed to (bidirectional inference) stay **latent** and are supplied by the callee. This is how `for` gives its block the `Loop` capability.
+4. `handle body with H` makes `H` the capability for `body`, by lexical scope.
+
+What follows:
+
+- `E.op(...)` *always* knows its target slot statically: a parameter register, a captured slot, or a known handler. There is no handler stack to search, ever.
+- Accidental handling is impossible.
+- A pure function has *no* capability parameters, so effects cost nothing in pure code. This is a literal fact of the calling convention.
+- Dependency injection, mocking and configuration all reduce to "which capability is passed".
+
+## 4.3 Handlers
+
+```
+handler LiveUsers: Users
+    fn find(id)
+        match Cache.get(id) with
+            Some(user) then user
+            None then
+                user = Database.find(id)
+                Cache.set(id, user)
+                user
+        end
+    end
+
+    fn create(user)
+        Database.insert(user)
+    end
+end
+
+handler Postgres(url: String): Database
+    conn = Pg.connect(url)                   -- initialization; its effects are the handler's init effects
+    fn find(id) conn.queryOne(...) end
+    fn insert(user) conn.insert(...) end
+end
+```
+
+Inferred:
+
+```
+LiveUsers : Handler<Users, needs { Cache, Database }>
+Postgres  : (String) -> Handler<Database, needs { Net }> ! { Net, Fail<PgError> }
+```
+
+The type system distinguishes all five things Draft 0.1 asked for: the contract's effects (in the `effect` declaration), init effects (the function type of `Postgres`), per-operation effects (`needs`), the effects remaining after composition (the row of the `handle` expression), and the effects captured by closures (which appear in the row of whatever created the closure).
+
+**Inline handlers and control:**
+
+```
+results = handle compute() with
+    fn value(result) [result] end
+    fn Choose.pick() with resume
+        resume(true) ++ resume(false)
+    end
+end
+-- [11, 12, 21, 22]
+```
+
+A clause written without `with resume` is **tail-resumptive**: its result becomes the operation's result. A clause with `with resume` receives the continuation. Handlers are **deep**: resuming reinstalls the handler. Shallow handlers are not provided, because they can be expressed with deep ones and every extra variant costs in the compiler and in documentation.
+
+**Refutable clauses.** `fn Fail.raise(UserAlreadyExists) ... end` handles only that constructor. Values that don't match are forwarded to the outer capability, and the type subtracts the handled constructor (§5.3).
+
+## 4.4 Capability classes and the lifetime problem
+
+Every handler is classified at its definition from its clauses. The class decides whether its capability may escape:
+
+| Class | Definition | Representation | First-class (may escape)? |
+|---|---|---|---|
+| **Service** | All clauses are tail-resumptive | a refcounted record of closures (a vtable plus an environment) | **Yes**: it lives as long as anything references it |
+| **Root control** | Installed at the root of every fiber by the scheduler: `Suspend`, `Spawn`, `Cancel`. Services such as `Clock` and `Http` are built on top of these. | a per-fiber slot | **Yes**: every fiber has one, and host entry always happens on a fiber |
+| **Scoped control** | Uses `resume` non-tail, aborts (an operation returning `Never`), or resumes more than once, and is installed by `handle` | a prompt on the current stack | **No**: it is second-class |
+
+A first-class closure that would capture a scoped-control capability is a compile error. Take a UI callback that calls an operation able to raise `Fail`, where `Fail` is handled by an enclosing `handle`. The error tells the user to handle the failure inside the callback, or to pass it to a callback parameter whose type declares it. This is the rule 0.1 was missing: **deferred callbacks can never outlive the handlers they depend on**, and the check is *static*.
+
+Service handler values can also be called directly. That is how two instances of the same service coexist:
+
+```
+primary = Postgres(url1)
+replica = Postgres(url2)
+replica.find(42)                 -- explicit instance
+
+handle App() with primary end    -- `Database` inside App means primary
+```
+
+(Prior art: Koka's named handlers, Xie et al., OOPSLA 2022. Here they fall out of capability passing and need no extra feature.)
+
+## 4.5 Errors
+
+```
+type UserError
+    UserNotFound(Int)
+    UserAlreadyExists(String)
+    InvalidId(Int)
+end
+
+fn fail(error)
+    Fail.raise(error)
+end
+```
+
+Errors are ordinary `Fail<E>` operations, specified fully in §5.3.
+
+## 4.6 Composition: wiring by dependency
+
+```
+handle App() with
+    LiveUsers
+    MemoryCache
+    Postgres(url)
+end
+```
+
+`handle` *solves the dependency graph*. `LiveUsers` needs `{Cache, Database}`, which `MemoryCache` and `Postgres` provide. `Postgres` needs `{Net}`, which isn't provided in the list, so it stays in the row of the `handle` expression. Order in the list carries no meaning, except when **two handlers in one list handle the same effect**. In that case the list order is inner-to-outer, and the compiler requires an explicit `inner = ...` binding or warns about ambiguity. Cycles are errors. Handlers that are unused produce a warning.
+
+This is Effect.ts's `Layer` composition and compile-time DI (Dagger), done by the type checker with no runtime registry.
+
+---
+
+# §5 Effects: typing
+
+## 5.1 Inferred signatures
+
+```
+fn getProfile(id)
+    if id <= 0 then fail(InvalidId(id)) end
+    user = Users.find(id)
+    Logger.info("Loaded {user.name}")
+    user
+end
+```
+
+Inferred, never written:
+
+```
+getProfile : (Int) -> User ! { Users, Logger, Fail<UserError[InvalidId | UserNotFound]> }
+```
+
+## 5.2 Effect rows
+
+Rows use scoped labels, so duplicate labels are allowed. Under lexical semantics, duplicates appear only for *distinct capabilities*, for example two `State<Int>` instances. They are never collapsed.
+
+A row is stored as a sorted, interned array of `(label, args, qualifier)` plus an optional tail variable (§7.5). Unifying two rows is a sorted merge, not a search.
+
+## 5.3 Errors: restrictable variant sets
+
+Precise error inference needs "this function can raise `InvalidId` or `UserNotFound`, but not `UserAlreadyExists`". Zlang uses **restrictable variants** (Flix, ECOOP 2023). A nominal variant type `T` may be indexed by a constructor set: `T[A | B]` is a value of `T` known to be built with `A` or `B`.
+
+- A constructor expression `InvalidId(3)` has type `UserError[InvalidId | s]`, where the set variable `s` is open.
+- `Fail<E>` is indexed by the restricted type. Raising different constructors of the same type unions their sets. Raising errors of *different types* gives distinct row entries: `Fail<UserError[...]>, Fail<PgError[...]>`.
+- **Handling subtracts.** A refutable clause `fn Fail.raise(UserNotFound(_))` turns `Fail<UserError[s]>` into `Fail<UserError[s \ UserNotFound]>`. An empty set removes the entry.
+- `match` is exhaustive relative to the set, so a `match` on a `UserError[InvalidId]` needs only one arm.
+- Set constraints are solved by Boolean unification over constructor sets (Flix, OOPSLA 2020). That is decidable, and fast in practice for sets the size of real error enums.
+- **Row identity.** `Fail` entries are keyed by the head constructor of the error type, so `Fail<UserError[..]>` and `Fail<PgError[..]>` are *different labels* and can be handled independently. A clause selects its entry through the type of its pattern. A catch-all `fn Fail.raise(e)` needs an annotation when several entries exist, rather than picking one silently.
+
+```
+handle register(name, email, password) with
+    fn Fail.raise(UserAlreadyExists(_))
+        Users.findByEmail(email)
+    end
+end
+-- the remaining row has UserError[InvalidEmail | PasswordTooShort]; UserAlreadyExists is gone
+```
+
+There is no manual propagation syntax and no `?`. Propagation is the absence of a handler.
+
+## 5.4 Errors versus defects
+
+*Errors* are expected and typed. They live in rows, and callers must handle them or pass them on.
+
+*Defects* are bugs: overflow, out-of-bounds indexing, `panic(msg)`, a violated assertion, a non-exhaustive match on a value from an older code generation. Defects are **not** in rows. A defect aborts the current fiber, cleanup runs (§6.5), and the fiber's supervisor observes `Defect(info)`. This matches Effect.ts's split between `Fail` and `Die`, and it keeps signatures honest without filling every row with `Panic`.
+
+Indexing has two forms. `xs[i]` returns `T` and raises a defect when out of bounds. `xs.get(i)` returns `Option<T>`.
+
+## 5.5 Linearity and multi-shot continuations
+
+Here is the hazard. A continuation that captures a live file handle and is resumed twice closes that file twice. Links had exactly this soundness bug (Tang et al., POPL 2024).
+
+Zlang's solution, which is inferred and almost always invisible:
+
+- Types have a **linearity kind**: *unrestricted*, or *affine* (used at most once). Native resource handles are affine because their descriptors say so (§12.2), and so is any type that contains one. A record holding a file is affine.
+- Each row entry carries a **control-flow linearity qualifier**. `E` means continuations captured at `E` operations may be resumed any number of times, and `E¹` means at most once. A function that holds an affine value live across an `E` operation infers `E¹`.
+- A handler whose clause resumes more than once (detected syntactically, or by flow when `resume` escapes into a data structure) discharges only `E`, never `E¹`. Applying it to a computation whose row has `E¹` is a type error that names the live affine value and the operation.
+- Handlers that resume once (services, async, generators) discharge both.
+
+The IDE shows the `¹` qualifier only in error messages. (Prior art: Tang, Hillerström, Lindley and Morris, *Soundly Handling Linearity*, POPL 2024. Van Rooij and Krebbers, *Affect*, POPL 2025.)
+
+## 5.6 Row-generic programming
+
+`Async.all({ users: Users.list, projects: Projects.list })` has to produce `{ users: List<User>, projects: List<Project> }`. That is a *mapping over a row*. Zlang supports two primitive row combinators, `Row.map` and `Row.fold`. Their typing follows Rose (Morris & McKinna, POPL 2019; Hubers & Morris, ICFP 2023), restricted to type-level functions drawn from a fixed, first-order set: function result, `Option`, `Fiber`, `List`. That keeps inference decidable and fast. With them, `Async.all`, `Json.decode` of record types, form builders and similar library functions are typed precisely with no macros.
+
+## 5.7 Inference boundaries
+
+- Rank-1 polymorphism is inferred. Higher-rank polymorphism needs an annotation.
+- Polymorphic recursion needs an annotation.
+- Only `fn` declarations are generalized.
+- Abilities resolve by type with no search: one instance per type (§3.8).
+- There are no implicit conversions and no type-level computation beyond §5.6.
+- Every inference problem is local to one SCC of declarations. Constraints never cross declarations except through generalized interfaces.
+
+---
+
+# §6 Concurrency, parallelism, resources, determinism
+
+## 6.1 Async without coloring
+
+```
+fn loadProfile(id)
+    user = Users.find(id)
+    avatar = Http.get(user.avatarUrl)
+    { user, avatar }
+end
+```
+
+`Http.get` may perform `Suspend`, a root-control operation. A synchronous and an asynchronous implementation of `Users` share the interface. The caller's code is identical, and so is its *compiled* code, because the capability's class only affects code at the operation, never at the call.
+
+## 6.2 Fibers and structured concurrency
+
+```
+Async.scope do
+    agent = Async.spawn do Agent.run(prompt) end
+    Logger.info("Agent started")
+    response = agent.join()
+    Console.print(response.text)
+end
+```
+
+Follows Trio's nursery model:
+
+- Every fiber belongs to a scope. A scope can't complete while unsupervised children are still running.
+- Cancelling a scope cancels its children. Under the default fail-fast supervision, a child's unhandled failure cancels its siblings and re-raises in the parent as a typed error, with the error row merged.
+- Detached work needs an explicit, longer-lived scope value. No fiber is ever unowned.
+- `fiber.join()`, `fiber.cancel()` and `fiber.status()` are available. `Fiber<T, E>` tracks the result type and the error row. `Async.spawn`'s block parameter declares `Fail<E>` as *latent* (§4.2, rule 3), so failures inside the block go into the fiber's result and `join()` re-raises them in the joiner's context. The scoped `Fail` capability is never captured by the escaping fiber.
+
+**Cancellation** is delivered at suspension points and at explicit `Async.check()` calls, as an abortive unwind that runs cleanups. While cleanup code runs, cancellation is masked.
+
+## 6.3 Library concurrency
+
+`Async.all`, `Async.race`, `Async.timeout`, `Async.retry`, `Async.parallel(xs, limit: n)`, channels and semaphores are ordinary effect-polymorphic library functions. None of them is compiler magic. Their typing depends only on §5.
+
+## 6.4 Parallelism and data-race freedom
+
+The scheduler uses **one worker per core** with no work stealing by default, so fibers stay pinned (Seastar's model). That costs no atomics in the common path and keeps caches warm. Embedded hosts default to a single worker.
+
+Values fall into three kinds, all inferred:
+
+| Kind | What | Crossing threads |
+|---|---|---|
+| **Immutable** | records, variants, lists and strings that contain no `Ref` and no affine values | Freely. The first time a value is shared, its refcount is marked *shared* and switches to atomic operations from then on (Koka, Lean 4). Values that are never shared never pay atomics. |
+| **Local** | contains a `Ref` or other mutable state | Never. Confined to its fiber. |
+| **Affine** | contains native resources | Only by *move*, when the descriptor declares the resource thread-movable. |
+
+`Parallel.map(xs) do |x| ... end` and `Async.parallel` run on several workers *only if* the block is `Send`, meaning it captures no Local values and uses only thread-safe service capabilities. The compiler checks this. Thread-safety is *inferred*: a handler is thread-safe when its environment is Immutable-kind and everything it needs is thread-safe. Native handlers declare it in their descriptor. Data races are impossible by construction (the same guarantee Pony and Verona provide, reached through inferred kinds rather than annotations).
+
+## 6.5 Resources
+
+Affine resources **close themselves at the end of their lexical scope**, deterministically and on every exit path: normal completion, error, defect or cancellation. A resource that is *moved* (returned, stored, sent) closes at the end of its new owner's scope.
+
+```
+fn copy(src, dst)
+    input = File.open(src)          -- affine
+    output = File.create(dst)       -- affine
+    input.pipeTo(output)
+end                                  -- both closed here, in reverse order
+```
+
+**Resources owned by handlers.** A handler instance can own affine resources, as `Postgres` owns its connection. The *instance* is the owner, and the capabilities that refer to it are ordinary shared references. The resources close when the instance is dropped (prompt RC), so a connection can never be closed while a capability still refers to it. Using the resource through the handler's operations is serialized on the owning fiber.
+
+`Scope.onClose(f)` registers ad-hoc cleanup. Cleanup runs before the fibers that depend on the resource are released, and never after (structured concurrency guarantees the ordering).
+
+## 6.6 Determinism and replay
+
+All nondeterminism (time, randomness, I/O, scheduling decisions, host input) enters through handlers. Map iteration is insertion-ordered, floats are deterministic, and addresses can't be observed. As a result:
+
+- **Record/replay.** The runtime can log every result crossing the host boundary, plus every scheduling decision, into a compact append-only log. Replaying the log reproduces the session *exactly* (rr, but at the language level, and cheap).
+- **Time-travel debugging.** The debugger can step backwards by replaying from periodic checkpoints.
+- **Edit-and-replay.** After a hot reload, the tool can re-run a recorded session against the new generation and report the first point where its effect trace *diverges*. A bug report becomes a regression test.
+- **Simulation testing.** Swapping the root scheduler and the I/O handlers for deterministic simulated ones lets the test runner explore interleavings and inject faults reproducibly from a seed (FoundationDB, TigerBeetle VOPR).
+
+---
+
+# §7 Compiler architecture
+
+## 7.1 Shape
+
+The compiler is a **library with no global state**. The CLI, the LSP server, the hot-reload engine, the build system and the test runner are thin clients of a single `Compiler_Session` API. The session is a pure function of its inputs (source snapshots and configuration), and all of its caches are content-addressed.
+
+## 7.2 Incrementality: content-addressed queries with early cutoff
+
+- **Units.** The unit of work is a top-level *declaration*, not a file.
+- **Three hashes per declaration:**
+  - *syntax hash*: of the token stream with trivia removed and spans stored relative to the declaration, so editing a comment or the line above changes nothing;
+  - *interface hash*: of the generalized type scheme, effect row, parameter modes, linearity qualifiers and the layouts it exports;
+  - *implementation hash*: of its Core IR.
+- **Dependents depend on interface hashes only.** When a body changes and the interface hash doesn't, the change stops at that declaration (early cutoff).
+- **Optimized code records what it inlined**, as the implementation hashes of the inlinees. Only those native bodies are invalidated, and only when they become hot again (§8.6).
+- **Persistent store.** A content-addressed cache keyed by `(compiler build id, input hashes)`, memory-mapped and shared across branches, projects and machines. Checking out an older commit is a cache hit.
+- **Durability levels** (rust-analyzer): the standard library and pinned packages are *durable* and are never revalidated during an edit session.
+- **No-op rebuild.** The file watcher feeds dirty sets directly. A build with no changes does O(1) work and is independent of project size.
+
+Prior art: Salsa and rust-analyzer, Build Systems à la Carte (early cutoff, verifying traces), Unison (content-addressed definitions), Roslyn (red-green trees).
+
+## 7.3 Front end
+
+- **Lexer.** Driven by a table, using SIMD to classify identifier, whitespace and string runs. It writes tokens into a struct-of-arrays (`kind: []u8, start: []u32`). Token lengths are recomputed on demand instead of being stored.
+- **Parser.** Recursive descent with Pratt parsing for expressions. It produces a **flat post-order node array**, the Carbon toolchain's representation: no pointers, one `u32` per child-count or token reference, and a parse that runs as a single linear pass. Recovery is per declaration, so a syntax error affects only the declaration that contains it.
+- **Resolution.** Interned symbols (`Symbol_Id :: distinct u32`). Scopes are walked over the flat tree with a reusable scratch stack.
+
+## 7.4 Pipeline
+
+```
+Source ─► Tokens ─► Flat parse tree ─► Resolved + typed tree
+                                            │
+                                            ▼
+                                     Core IR (ANF)
+              explicit capabilities, decision trees, layouts,
+              Perceus RC/reuse/borrow ops, frame-state points
+                                            │
+                                            ▼
+                                     ZBC bytecode  ◄── canonical artifact: cached, shipped, verified
+                                   ┌────────┼──────────────┐
+                                   ▼        ▼              ▼
+                           Interpreter  Copy-and-patch   SSA (built from ZBC + profile)
+                           (generated)  baseline JIT     ─► optimizing JIT / AOT / Wasm
+```
+
+On the cold path and the edit path, no SSA is ever built. Effect lowering (§9) and Perceus (§10) run on Core because every tier needs their output.
+
+## 7.5 Type inference engine
+
+| Technique | Purpose |
+|---|---|
+| Types as `u32` handles in SoA stores (`kind`, `payload`, `level`, `parent`) | no per-type allocation, cache-dense |
+| Union-find with path compression, *levels* for generalization (Rémy; Kiselyov's account of OCaml) | generalization without scanning the environment |
+| Hash-consed type constructors | structural equality = `u32` equality, and cheap interface hashing |
+| Rows as interned sorted label arrays plus a tail variable | row unification = linear merge |
+| Bidirectional checking | uses annotations and expected parameter types (it also decides latent vs captured effects, §4.2) |
+| SCC-ordered declaration inference | each problem is small and local |
+| Deferred constraint worklist (methods, abilities) | resolves after more is known, never by search |
+| Mode, linearity and layout inference as *attributes* solved in the same pass | no extra traversals |
+| A **fast path with no provenance**. On error, the failing declaration is re-inferred in *explain mode*, which records reason chains and localizes the blame (SHErrLoc-style). | full-quality diagnostics without paying for them on success |
+
+## 7.6 Allocation domains
+
+| Arena | Lifetime |
+|---|---|
+| Source | source revision |
+| Tokens + parse tree | declaration revision |
+| Inference scratch | one SCC inference transaction, freed in bulk |
+| Core / ZBC | compilation unit |
+| Symbols, interned types | session (compacted when idle) |
+| Persistent cache | mmap, until evicted |
+| Machine code | code generation, reclaimed by epoch (§11.3) |
+
+The lexer, parser and inference hot paths make no general-purpose heap allocations. The session releases its scratch arenas and trims retained memory when it is idle.
+
+## 7.7 Parallelism in the compiler
+
+SCCs form a DAG. Inference, lowering and code generation run on a work-stealing pool over that DAG, and interning tables are lock-free and sharded. Within one SCC, inference runs on a single thread, which is fast and deterministic. Output is deterministic whatever the thread count: hashes and IDs never depend on scheduling.
+
+---
+
+# §8 Execution engine
+
+## 8.1 Value representation
+
+| Type | Representation |
+|---|---|
+| `Int`, `Float`, fixed-width numerics, `Bool`, `Char` | unboxed, in registers |
+| Records and tuples ≤ 32 bytes (**target** threshold, tuned per ABI) | inline and passed in registers; larger ones by borrowed pointer |
+| Variants | tag plus payload inline. *Niche optimization*: `Option<Ref>` is a nullable pointer, and fieldless variants are a single byte. |
+| `String` | 16 bytes: up to 15 bytes inline, or pointer, length and flags pointing into a refcounted UTF-8 buffer. Slices share the buffer. |
+| `List<T>` | pointer to a refcounted header (`rc, len, cap`) plus unboxed contiguous elements |
+| Closure | code ID plus an inline environment (refcounted object); blocks have no allocation |
+| Service capability | refcounted record holding a vtable pointer and an environment |
+| Heap object header | **one 64-bit word**: a 32-bit refcount (with a shared bit) and 32 bits of layout or tag. There is no type pointer, because types are static. |
+
+## 8.2 Records: canonical layout and index passing
+
+Code that knows a record's type loads fields at constant offsets. Row-polymorphic code (`getName : { name: a | r } -> a`) receives one hidden offset per accessed label (Ohori 1995), and the specializer turns these into constants wherever the caller is known. Most code is never polymorphic at run time.
+
+## 8.3 Generics: specialization by layout class
+
+Generic functions are compiled once per **layout class** of their type arguments (`word`, `f64`, `ptr`, `inline(size, align, has_refs)`), not once per type (as in GHC's levity polymorphism). The number of copies is bounded by the number of distinct layouts actually used. Where even that isn't wanted (cold code, or AOT built for size), generic code receives a *layout descriptor* holding size, alignment and the copy/drop routines, as Swift passes value witness tables. Hot, small generic functions are fully monomorphized by the optimizing tier.
+
+## 8.4 Tiers
+
+| Tier | What | Role |
+|---|---|---|
+| **T0: definitional evaluator** | evaluates Core directly; written for clarity, not speed | the oracle for differential testing (§15) |
+| **T1p: portable interpreter** | plain Odin, switch dispatch | any platform, including ones without our native backends |
+| **T1: generated interpreter** | x86-64 and ARM64 machine code **generated by our own backend** from the opcode semantics. VM state is pinned in registers and dispatch is tail-threaded through a table. | the default first execution of any code |
+| **T2: copy-and-patch baseline** | per-opcode *stencils* generated from the *same* opcode semantics, stitched together with patched holes | near-zero compile cost, several times faster than T1 |
+| **T3: optimizing** | SSA, e-graph rewriting, inlining, specialization, vectorization | hot code (JIT), and everything when compiled AOT |
+
+**One source of truth.** Each opcode's semantics is written once, in an Odin-embedded opcode DSL. Our backend lowers it into the T1 handler, the T2 stencil and the T3 lowering rule, and a host-compiled version serves as T1p. The interpreter and the baseline JIT can't disagree because they come from the same definition. Prior art: V8's Ignition, which is generated by the TurboFan backend; LuaJIT's DynASM interpreter; Deegen; copy-and-patch compilation, which CPython's JIT also uses.
+
+Odin offers no guaranteed tail calls or computed goto, so the C-style "write the interpreter loop and hope the compiler does well" approach falls short of the target. Generating the interpreter is the reliable route to LuaJIT-class dispatch quality.
+
+## 8.5 Guaranteed specializations
+
+These are **language guarantees**, not heuristics. Programs can rely on their performance:
+
+1. A block argument passed to a known callee whose parameter is second-class is inlined together with the callee's loop structure, *if the callee is marked `#inline_blocks`*. The standard library's `for`, `while`, `loop`, `each`, `map`, `fold`, `escape` and `Scope.run` are all marked.
+2. When a handler is statically known at a `handle` site and its operations are reached through inlined code, the operations become direct calls, or inline code when the clause is small.
+3. `Loop.break`, `Loop.continue` and `escape` become jumps once (1) applies.
+4. A `match` over the tags of a known type becomes a jump table or a branch tree, with no closure allocation.
+
+## 8.6 Frame-state maps
+
+At every *safepoint* (each call, each operation, each loop back-edge, each deoptimization guard), each tier records which values are live and where they are held, as `(stable local ID, type/layout, location)`. One format serves four consumers:
+
+1. **Deoptimization** (Self, HotSpot): T3 code drops back to T1 when an assumption fails (§11.6).
+2. **The debugger**: it can inspect optimized code with source-level locals.
+3. **Continuation capture**: the runtime freezes exactly the live slots (§9.4).
+4. **Hot-reload migration**: live locals in an old frame are matched to a new frame (§11.5).
+
+## 8.7 ZBC bytecode
+
+- **Registers are typed per function.** A function header declares its register file by class (`i64`, `f64`, `ref`, `inline(n)`, `cap`), and every register keeps one type for the whole function. Verification is therefore a single linear pass that checks operand classes, branch targets and table indices. It needs no dataflow analysis.
+- **Encoding.** 32-bit instructions with an 8-bit opcode and A/B/C or A/Bx operand forms. An extension prefix widens operands. Superinstructions fuse common patterns (compare-and-branch, field-load-and-call, RC-decrement-and-free).
+- **Type-specialized opcodes** throughout: `ADD_I64`, `ADD_I64_IMM`, `LOAD_FIELD_OFF`, `CALL_KNOWN`, `CALL_SLOT`, `CALL_CAP`, `PERFORM_TAIL`, `PERFORM_CTL`, `RESUME`, `RESUME_ONCE`, `DROP`, `DUP`, `REUSE_ALLOC`, `SAFEPOINT`.
+- **Module layout.** Header, type and layout table, constant pool, function table (register files, code, frame-state maps, line tables, stable IDs), handler table, export table, content hashes. Everything is position-independent and uses relative offsets, so a module can be memory-mapped and executed with **no relocation pass and no parse step**.
+- **In-place execution.** T1 interprets ZBC exactly as it is laid out in the mapped file, with no rewriting into an internal form (as in Titzer's in-place Wasm interpreter, OOPSLA 2022).
+
+## 8.8 The optimizing tier
+
+- The IR is SSA over a CFG with block arguments. It is *not* a sea of nodes: V8's 2025 retrospective on leaving the sea of nodes is the cautionary precedent.
+- The mid-end rewrites over an acyclic e-graph (Cranelift's ægraphs), which handles GVN, LICM and algebraic simplification in one framework without phase-ordering problems.
+- Inlining is driven by effect facts. Pure and service-only code can be freely reordered and its dead calls removed. Calls to known handlers are inlined.
+- Escape analysis with scalar replacement, so non-escaping records and closures never touch the heap.
+- RC optimization on the SSA form: pairs that cancel are fused or removed, and reuse is propagated across blocks.
+- Bounds-check elimination, plus loop vectorization (SLP and loop-level) on unboxed lists and SIMD types.
+- Register allocation is SSA-based with live-range splitting, in the style of regalloc2.
+- Instruction selection uses rewrite rules whose correctness is checked offline by SMT (as Crocus does for Cranelift's ISLE).
+
+## 8.9 Tiering policy: minimize total cost
+
+A function is promoted from tier *k* to *k+1* only when
+
+```
+predicted_remaining_calls × (cost_k − cost_{k+1})  >  compile_cost_{k+1} + memory_cost_{k+1}
+```
+
+- The prediction uses exponentially decayed call and back-edge counters, which only T1 maintains.
+- A function **edited recently** is penalized, because it is likely to be edited again. Live-coding sessions therefore stay in T1 and T2 and don't burn CPU on T3 compiles that will be thrown away.
+- Each isolate has a JIT budget that caps compile CPU and code memory over a sliding window. No compilation is ever speculative or idle-time.
+- Code that runs once, such as a button handler, stays in T1 for its whole life.
+
+## 8.10 AOT and platform constraints
+
+AOT runs T3 over the whole program, with MLton/Roc-style defunctionalization of lambda sets, specialization and dead-code elimination. It also *snapshots* the evaluated top-level values (§12.1). The output is a native executable, a static library for embedding, or an mmap-able `.zimg`. On platforms that forbid JIT (iOS, consoles), the shipped code is AOT, and code edited during development runs in T1.
+
+**Wasm backend.** Generated from T3 SSA. Continuations use Wasm stack switching (WasmFX, OOPSLA 2023) where the engine supports it. Otherwise the backend falls back to a selective CPS transform, applied only to functions whose rows contain scoped-control or root-control effects.
+
+---
+
+# §9 Effect implementation
+
+## 9.1 The strategy selector
+
+Every operation site is compiled with the cheapest strategy its static information allows:
+
+| What is known at the site | Strategy | Cost |
+|---|---|---|
+| The handler is known and inlinable (§8.5) | inline the clause | 0 |
+| A service capability, handler unknown | `CALL_CAP slot, op` (indirect call through the vtable) | one indirect call |
+| An operation returning `Never` (abortive) | the error-return protocol (§9.3) | one flag test per call frame on the way up |
+| Scoped or root control, clause resumes *in tail position once* | run the clause on top of the stack, then return into the operation site | about one call |
+| A control clause that stores `resume` or resumes later (async, generators) | freeze the continuation (§9.4) | O(live slots up to the prompt) |
+| A control clause that resumes several times | freeze once, thaw for each resume | O(live slots) per resume |
+
+Pure code is never touched by any of these.
+
+## 9.2 Capability passing in the calling convention
+
+- When a function has one or two capabilities, they are passed in registers.
+- Beyond that, the caller passes one pointer to an immutable **capability frame** built at the `handle` site or the call site and reused across calls. When the callee's row is a prefix of the caller's, the caller's frame is passed as is.
+- Capability-bundle variables (`e`) are a single pointer.
+- Root-control capabilities never take parameter slots: they live at a fixed offset in the fiber header, which is held in a pinned register.
+
+## 9.3 Abortive effects: the error-return protocol
+
+`Fail` and other operations returning `Never` are the hottest kind of control effect, because they are how errors work. They are lowered like Swift's typed throws, and like Sutter's P0709 "deterministic exceptions":
+
+- A function whose row has an abortive entry returns its result normally, plus a **status flag in a dedicated register**.
+- The caller tests the flag after the call: one predictable branch. When it is set, the caller runs its compiled cleanup (RC drops and affine closes) and propagates.
+- At the `handle` site, the flag dispatches to the clause.
+- Once inlined, the whole thing collapses to jumps.
+
+Compared with table-driven unwinding, there are no unwind tables to search when an error is raised, no personality routines, and a throw costs nanoseconds rather than microseconds. Functions without abortive effects in their row pay nothing at all.
+
+## 9.4 Copy-out continuations
+
+All fibers *run* on the worker's single contiguous native stack. There are no segmented-stack checks in function prologues and no per-fiber stack reservations.
+
+**Capture (freeze).** When a control clause needs the continuation and doesn't just tail-resume it, the runtime walks the frames from the operation site up to the prompt. Using the frame-state maps (§8.6), it copies **only the live slots** of each frame into one immutable, refcounted heap object, the *frozen continuation*. Interior pointers into the stack, such as block environments, are recorded by the maps and rewritten as relative offsets (Go has relocated stack pointers this way since 1.3).
+
+**Resume (thaw).** The runtime rebuilds frames on the stack from the frozen object. It thaws **lazily**: only the top frame is rebuilt, and a *return barrier* thaws the next frame when that one returns (Java Loom's design). A fiber that suspends again before returning through deep frames pays only for the frames it actually touched.
+
+**One-shot versus multi-shot.** When the frozen continuation is uniquely owned (RC = 1, the case for all async and generator resumption), thawing *moves* the slots and frees the object. When it is shared, as with multi-shot resumption, thawing *copies* the slots and leaves the frozen object untouched. Both cases are the same code path, with Perceus deciding which one applies at run time. The §5.5 linearity check makes copying safe.
+
+**Why this instead of segmented stacks (OCaml 5) or per-fiber stacks.** A suspended fiber costs only its live data: no stack reservation and no dead slots. Running code gets a contiguous stack and ordinary native call and return. Multi-shot needs no second mechanism. What it costs is copying on suspend and resume, proportional to the live slots in the frames that were touched. §17 gives the measurement that would trigger the fallback.
+
+**Suspended fiber footprint (target).** A header of at most 64 B (status, scope link, generation, frozen continuation, waker, result) plus the frozen frames, each with a 16 B header and its live slots. A fiber suspended one frame deep with four live words takes **at most 128 B**.
+
+**Stack depth.** Fibers share the worker's native stack, whose size is configurable (8 MB by default). Exceeding it is a defect raised at a prologue guard page, never memory corruption. A frozen fiber uses no native stack at all.
+
+**Native frames.** A native (Odin or C) frame can't be frozen. Native-binding descriptors declare whether an operation *may suspend*, and the type checker rejects any path on which a suspending effect would cross a native frame not declared suspendable. Pinning, which Loom handles at run time, is ruled out at compile time here.
+
+## 9.5 Handler specialization
+
+When a handler is known (for example `handle calculate() with TestDatabase end`), the optimizer specializes the whole call chain under it. `Database.find(42)` can then fold down to `{ id: 42, name: "Alice" }`. This is the static-DI advantage: the abstraction disappears completely (staging; Schuster et al., GPCE 2019). Whole-program AOT goes further: when an image contains exactly one handler for an effect, every operation on that effect is devirtualized.
+
+---
+
+# §10 Memory
+
+## 10.1 Principles
+
+- There is no tracing GC, no GC thread and no pauses. Memory is reclaimed promptly and deterministically.
+- RC operations are *inserted precisely* by the compiler (Perceus): every owned value is consumed exactly once, and values are dropped as soon as they are dead, not at the end of their scope. The exception is affine resources, which follow §6.5.
+- **Borrow inference** (Lean 4's *Counting Immutable Beans*): parameters that are only read are passed borrowed, with no increment or decrement.
+- **Reuse analysis** (Perceus, plus Koka's frame-limited reuse): a dropped cell of matching size is reused for the next allocation in the same function. Functional updates of uniquely owned values then become in-place writes.
+- **FBIP** (Koka's FP²): functions can be checked to be *fully in place*. The `#fip` attribute is optional and asks the compiler to *prove* zero allocation.
+
+## 10.2 Mutable value semantics plus uniqueness
+
+`user.name = "Bob"` and `xs[i] = v` (§2.3) compile to the following: *if unique then store in place, otherwise copy and then store*. The uniqueness test is a single load-and-compare of the RC word, and it is often discharged statically. `List.push` amortizes to O(1). Persistent structures (`Vector<T>`, an RRB tree; and a HAMT) are library types for code that genuinely needs sharing, such as undo history and snapshots.
+
+## 10.3 Allocator
+
+A size-class allocator with thread-local heaps and **free-list sharding**, following mimalloc's design and written in Odin. Objects freed by another thread go to a separate per-page list, so frees never take a lock. Pages are given back to the OS (`madvise`/`VirtualFree`) once they have been idle past a configurable threshold. Every isolate keeps an exact allocation count for its budget (§12.4).
+
+## 10.4 Cycles: type-directed cycle collection
+
+Immutable data built bottom-up can't form cycles. Cycles need mutation (`Ref`) or recursive closures over mutable state. The compiler knows which types can participate:
+
+> A type is **cycle-capable** when it can (transitively) contain a `Ref` whose contents can (transitively) reach a value of that type, or a closure whose environment is cycle-capable.
+
+- Values of types that can't form cycles are never collection candidates. They never cost a bit, a buffer entry or a scan.
+- When a cycle-capable object is decremented without reaching zero, it is buffered as a *candidate root*. A synchronous trial-deletion pass (Bacon & Rajan, ECOOP 2001) runs when the buffer passes a threshold, or at an idle point, scanning only the subgraph reachable from the candidates.
+- UI and other component-scoped state lives in **scope arenas**: the signals, effects and closures of a component instance are freed in bulk when it unmounts, the same ownership tree that Solid uses. Cycles inside a component never reach the collector.
+
+## 10.5 Idle behaviour
+
+There are no background threads and no periodic work. RC is prompt, cycle collection runs only when candidates exist, and an idle VM reaches a fixed point: zero instructions retired and a shrinking resident set.
+
+---
+
+# §11 Hot reload
+
+## 11.1 Requirements
+
+- Reload one function in under a millisecond (**target**) while preserving all state.
+- Coherence: no execution ever observes a mixture of incompatible versions.
+- A failed compile leaves the running program untouched.
+- No accumulation: old code is reclaimed.
+- Migration is never destructive or ambiguous without the user knowing.
+
+## 11.2 Identity
+
+| Entity | Identity | Version |
+|---|---|---|
+| Declaration | **slot**: interned module path plus name, e.g. `zeron.ui.AgentPanel.send` | content hash (§7.2) |
+| Call site, state-cell site, operation site | **stable site ID** from tree diffing (GumTree-style matching between the old and new parse trees), so inserting a line above a `ui.signal` doesn't change that signal's identity | — |
+| UI state cell | (component slot, path of site IDs from the component root, optional `key:`) | type hash |
+
+Explicit keys (`ui.signal(0, key: "counter")`) settle the rare cases the matcher can't decide, and the tooling *reports* those cases rather than guessing.
+
+## 11.3 Generations: coherent snapshots
+
+- A **generation** is an immutable snapshot of the slot table: an array of code pointers indexed by slot.
+- A reload transaction builds the next generation off to the side (parse, infer, compile, verify). It then validates that every caller whose assumptions changed was recompiled *into the same generation*, and publishes the generation with a single atomic pointer store.
+- **Each fiber observes exactly one generation.** Code reaches the slot table through a per-fiber pinned register. A fiber moves to a newer generation only at a **generation boundary**: when a new event enters from the host, when a new fiber is spawned, or at an explicit upgrade (§11.5). Old frames keep calling code from their own generation, which is consistent by construction. *A half-reloaded application is unobservable by design.*
+- **Fast path for single-declaration body edits.** When an edit changes only one declaration's implementation hash and not its interface hash, the new generation differs from the current one in exactly one slot. Running fibers are then moved to it *immediately*, without waiting for a boundary (the Erlang model of a "new version of one function"). This is coherent because the only difference is one function with an identical interface. Generations stay immutable, and the new one shares every other page of the slot table.
+- **Reclamation.** Epoch-based. A generation's code is freed when no fiber pins it and no closure or continuation references its code. In development, closures hold *slot IDs*, not code pointers (§11.4).
+
+## 11.4 State preservation and migration
+
+- UI state cells, handler instances, fibers and `Ref`s are all values held by the runtime. Code holds no state. There is no global mutable state (§12.1), so nothing is lost when code changes.
+- **Closures** created in generation *g* hold a slot ID and an *environment layout hash*. When they are invoked after a reload: if the new code's environment layout matches, they run the new code. If it doesn't, they keep running *g*'s code (draining) and are reported in the reload panel.
+- **When a state type changes**, the runtime compares the old type with the new:
+
+| Change | Behaviour |
+|---|---|
+| Field added with a default | automatic |
+| Field added with an `Option` type | automatic (`None`) |
+| Variant constructor added | automatic |
+| Field removed | **destructive**: needs confirmation in the tool, or a `Reload.migrate` |
+| Variant constructor removed | automatic *if no live value uses it*. The check is precise because the runtime scans the live values of that type. Otherwise a migration is needed. |
+| Field renamed or retyped | **ambiguous**: an explicit `Reload.migrate` is needed |
+
+```
+Reload.migrate(Settings) do |old|
+    { ...old, animations: true }
+end
+```
+
+Destructive and ambiguous migrations never happen silently. The affected scope keeps running the old generation until the migration is supplied or a reset is confirmed.
+
+## 11.5 Reloading running and suspended fibers
+
+The policies are **Preserve**, **Drain** (the default), **Restart** and **Upgrade**.
+
+**Upgrade** reuses frame-state maps. A suspended fiber's frozen continuation is a list of frames, each with a code version, an operation site ID and its live locals. A frame can be migrated when:
+
+1. the new version has an operation site with the same *stable site ID*;
+2. the live locals that the new version needs at that site are a subset, by stable local ID and type, of the old version's live locals, with the rest filled from defaults; and
+3. the handler context, meaning the capability types, is unchanged.
+
+The runtime then *materializes* a new frame at the new resume point, as deoptimization does. This is the DSU approach (Kitsune, Ginseng) made automatic by the metadata we already keep. A semantic equivalence the types can't prove is never assumed: when automatic Upgrade is applicable, the tool *offers* it ("3 fibers suspended in `runAgent` can be upgraded"), and the default stays Drain.
+
+## 11.6 Optimized code under reload
+
+- **Development builds**: T1 and T2 call through slots (one load plus an indirect call). T3 may inline across slots under *generation dependencies*, which are recorded per optimized body.
+- On publication, dependent T3 bodies are invalidated. Frames that are still running them deoptimize lazily at their next safepoint (Hölzle, Chambers & Ungar, PLDI 1992), and new calls go to T1 or T2 until the code is hot again.
+- **Production AOT**: direct calls with no slots. Production hot reload is optional and uses the same generation dependencies with patchable call sites.
+
+## 11.7 Reload transaction (end to end)
+
+1. The file watcher marks dirty declarations.
+2. Incremental parse, then inference for the affected SCCs only.
+3. Interface-hash comparison gives the set of dependents to recompile.
+4. Core, ZBC and verification for the changed set.
+5. Validation of ABIs and modes, the state-type diff, and the migration plan.
+6. Atomic publication of the generation.
+7. Invalidation of affected UI computations (fine-grained reactive dependencies) and of dependent T3 bodies.
+8. Epoch reclamation of unreachable generations.
+
+If anything fails in steps 2–5, the transaction is discarded. The running program never sees a broken generation, and diagnostics appear in the IDE.
+
+---
+
+# §12 Modules, embedding, security
+
+## 12.1 Modules
+
+```
+ui = import("zeron/ui")
+json = import("std/json")
+
+fn AgentPanel(session) ui.heading(session.name) end
+
+export({ AgentPanel })
+```
+
+- `import` and `export` are compiler-recognized functions, not keywords.
+- **Top-level bindings must be pure.** Their effect row must be empty, so module loading can't perform effects. The rule is enforced by types.
+- **Build-time evaluation.** Pure top-level values are evaluated at compile time with a fuel limit, and their heap is serialized into the image (Smalltalk images, V8 and Dart snapshots). Startup is an mmap.
+- **No global mutable state.** A top-level binding must have an Immutable-kind type (§6.4), so a top-level `Ref` is a kind error. This needs no extra effect, so it adds nothing to anyone's signatures. Long-lived state lives in handlers (`State` services) that `main` or the host installs. This single rule makes hot reload, capability security and determinism all simpler.
+- **Packages** are content-addressed. Resolution is deterministic, and builds are reproducible bit for bit. A dependency cycle is reported with the full cycle path.
+
+## 12.2 Native bindings
+
+Native operations are registered as **handlers**. Each one comes with a descriptor that the compiler trusts and the verifier checks:
+
+Shown schematically below. Descriptors are produced on the host side by the Odin, C, Rust or Zig binding generators. They are not Zlang source.
+
+```
+binding File
+    open(path: String) -> File.Handle ! { Fail<IoError[...]> }
+        suspends: yes
+        affine: File.Handle (close = file_close)
+        thread: movable
+        reload: stable
+```
+
+A descriptor declares argument and return types, effects, ownership transfer (owned, borrowed or moved), whether the operation may suspend, which handles are affine, thread affinity and reload stability. Native code can't introduce effects that aren't declared.
+
+**Zero-copy buffers.** `Bytes` and `Slice<T>` can be passed as **second-class borrowed** values: valid for the duration of the call and statically unable to escape. Graphics primitives (ZGX) can therefore exchange vertex and pixel buffers with no copying and no lifetime bugs. Batched native calls and unboxed numeric arguments are part of the ABI.
+
+## 12.3 Embedding ABI (C-compatible)
+
+```
+zvm_create(const ZvmConfig*)            -> Zvm*     // allocator callbacks, limits, worker count (default 1)
+zvm_load_image(Zvm*, bytes, len)        -> ZModule*  // mmap-friendly; verification is a linear pass
+zvm_register_handler(Zvm*, descriptor, fns, ctx)
+zvm_spawn(Zvm*, ZModule*, entry, args)  -> ZFiber*
+zvm_run(Zvm*, budget_ns)                -> ZvmStatus // { IDLE, RUNNABLE, BUDGET_EXHAUSTED }
+zvm_wait_handle(Zvm*)                   -> OsHandle  // one epoll/kqueue fd or IOCP handle
+zvm_next_deadline(Zvm*)                 -> u64       // the earliest timer, or none
+zvm_reload(Zvm*, ZPatch*)               -> ZReloadResult
+```
+
+**The host drives the VM.** The VM never blocks and starts no threads unless `workers > 1`. A host such as Zeron's renderer folds `zvm_wait_handle` and `zvm_next_deadline` into its own damage-driven loop. Nothing wakes up periodically, ever.
+
+Bindings for Odin, C, Rust and Zig are thin wrappers over this ABI.
+
+## 12.4 Security
+
+**Object capabilities by construction.** Code can only perform an effect if it was *given* the capability: lexical capability passing (§4.2), no ambient authority, no global mutable state, unforgeable handler values and verified bytecode. A plugin can't fabricate a filesystem capability. Its inferred signature (`ReviewPanel : () -> Unit ! { Git, Agent, Ui }`) *is* its exact authority, and the host decides which handlers to supply. This is the E-language / Mark Miller model, delivered by the type system and the verifier.
+
+Isolation tiers:
+
+| Trust | Mechanism |
+|---|---|
+| Trusted code | same isolate |
+| Untrusted plugin | **separate isolate**: its own heap, its own budgets, communication only by copied or transferred immutable values. The bytecode is verified, plugins get no FFI, and fuel is metered on back-edges and calls. Memory is capped through allocator accounting, execution can be interrupted at safepoints, and cancellation guarantees cleanup. |
+| Hostile code with access to secrets | **separate process**: in-process isolation can't fully stop speculative side channels (the conclusion browsers reached with site isolation) |
+
+---
+
+# §13 Designed for agents
+
+Most Zlang will be written by AI agents, and most of the rest will be reviewed by them. That makes agents primary users: language and toolchain decisions are judged by how quickly an agent reaches *correct, idiomatic* code with no human help. Three pillars carry this.
+
+1. **One obvious way.** Every construct has exactly one idiomatic form, so an agent's first guess is likely to be the right one.
+2. **The compiler teaches.** Every failure comes back as structured data that contains the fix.
+3. **Semantics are legible to machines.** Inferred signatures state exactly what code can do, and execution is deterministic. An agent can understand a module, and a reviewer can check a change, without reading every line.
+
+Items marked **(bootstrap)** are implemented in the current `zl`. Items marked **(planned)** are design commitments.
+
+## 13.1 One obvious way
+
+The language decisions elsewhere in this spec already serve this pillar: 12 keywords, no shadowing, unused variables as errors, no implicit conversions, capitalization that is meaningful to the lexer, one lambda form per situation (§2.4), loops as library functions instead of keyword variants, and errors as effects instead of three competing mechanisms. On top of that:
+
+- **The canonical style guide is part of the toolchain.** `zl idioms` prints it **(bootstrap)**. It is versioned with the compiler, so it can't drift from the language the way web docs do.
+- **A canonical formatter with zero options** (`zl fmt`) **(planned)**. Model output comes in many styles, and the formatter collapses them into one.
+- **Idiom lints with machine fixes (planned).** For example, `xs.fold(0, (a, b) => a + b)` → `xs.sum()`, `match o with Some(x) then x None then d end` → `o.unwrapOr(d)`, and `if c then true else false end` → `c`. The lint set grows from a corpus of real agent output (§17).
+
+## 13.2 The diagnostics contract (bootstrap)
+
+`zl check --json` returns diagnostics in a fixed structure that agents can rely on:
+
+```json
+{"code":"Z0307","severity":"error","message":"`match` is not exhaustive: `Tri(_, _, _)` is not covered",
+ "file":"shapes.zl","span":{"start":{"offset":312,"line":18,"col":11},"end":{...}},
+ "help":"add an arm for `Tri(_, _, _)`, or a final `_ then ...` arm",
+ "notes":[...], "fixes":[{"title":"add an arm","applicability":"review",
+ "edits":[{"span":{...},"replace":"    Tri(_, _, _) then ?\n    "}]}],
+ "explain":"zl explain Z0307"}
+```
+
+- **Codes are stable forever and never reused.** `zl explain CODE` gives the explanation with an idiomatic example, and `zl codes --json` lists the whole catalog.
+- **Message, help and fix are separate fields.** The message states the problem, the help states the fix, and fixes are exact byte-span edits marked `machine` (safe to apply blindly) or `review`.
+- **One root cause, one diagnostic.** Error types absorb further mismatches, and parsing recovers per declaration, so a single mistake never produces a cascade an agent would have to untangle.
+- **Messages use the program's own names.** Declared record types print as `User`, not as a field list. Effects print with their arguments (`Fail<UserError>`).
+- **Fixes produce code with holes.** An incomplete handler gets stubs for the missing operations. A non-exhaustive match gets the missing arm. Either way, the bodies are `?` holes the next `zl check` reports on.
+- **Ordering is deterministic** (by file, then position), so diffs of diagnostic output are meaningful.
+
+## 13.3 Recovering foreign idioms (bootstrap)
+
+What a model expects comes from Python, JavaScript, TypeScript, Rust, Go, Lua, Ruby, Java and C. The lexer and parser recognize those languages' constructs and answer each one with the Zlang form, instead of a generic syntax error:
+
+| Written | Diagnosis and fix |
+|---|---|
+| `let`/`var`/`const`/`local x = 1` | Z0111: remove the keyword (machine fix) |
+| `function`/`def`/`func` | Z0111: `fn` (machine fix) |
+| `return x` | Z0111: the last expression is the value; `escape` for early exit |
+| `&&`, `\|\|`, `!x`, `===`, `x += 1`, `x++`, `;`, `//` | Z0103/Z0105/Z0104: the exact replacement |
+| `while x {`, `for x in xs` | Z0111: `while(=> x) do … end`, `xs.each do \|x\| … end` |
+| `try`/`catch`/`throw`, `switch`/`case` | Z0111: `fail` / `handle … with`, `match … with` |
+| `async`/`await`, `null`/`nil`, `class`/`struct` | Z0111: transparent suspension, `None`, `type` + `fn Type.method` |
+| `elif`/`elseif`, `'text'`, `{ … }` blocks | Z0111/Z0102/Z0112 with fixes |
+| `console.log`, `len(xs)`, `range(n)` | Z0201: `print`, `xs.len()`, `0..n` |
+
+Recovery continues after each diagnosis, so one pass reports every foreign construct in a file. **(Planned)** The table becomes data-driven: the most common unrecognized parse failures in agent transcripts are reviewed and added.
+
+## 13.4 Typed holes: asking the compiler (bootstrap)
+
+`?` or `?name` can stand anywhere an expression can (prior art: Agda, Idris, GHC typed holes, and Hazel's live holes). The program still type-checks, and it still runs until execution reaches a hole, which is defect Z0906. For each hole the compiler reports the expected type, the effects available at that point, the values in scope that fit, and the functions whose result fits:
+
+```
+hole[Z0501]: hole `?summary` has type `String`
+  note: effects available here: Console
+  note: values in scope that fit: name: String
+  note: functions returning a fitting type: describe : (Shape) -> String
+```
+
+Holes are how an agent asks the compiler "what goes here?". Generated stubs are holes, so the fix-and-check loop always converges on concrete questions.
+
+## 13.5 Interface views (bootstrap)
+
+- `zl sig file.zl [--json]` prints every declaration's inferred signature, effects and doc comment. This is the module's complete interface in a few hundred tokens, read without opening any function body.
+- `zl type file.zl:LINE:COL [--json]` gives the type of the innermost expression at a position, the agent's equivalent of hovering.
+- **`zl sig --diff REV` (planned): capability review.** Because effects are inferred and exact (§4), a change's *authority delta* can be computed: "this change adds `Net` to `AgentPanel` and `Fail<PgError>` to `loadUser`". Reviewing agent-written code becomes checking a signature diff, not auditing every line. This is the security model of §12.4 made into a code-review tool.
+
+## 13.6 Safe execution for agents
+
+- `zl run --fuel N` **(bootstrap)** bounds execution by evaluation steps. Running a fragment an agent wrote can't hang the agent.
+- **Capability-scoped runs (planned).** `zl run --allow Console,Http` grants exactly those root handlers, and the type checker rejects anything else before execution starts. Combined with deterministic execution (§6.6), agents can try code freely.
+- **Effect traces (planned).** `zl run --trace` records every effect at the host boundary as JSON lines. An agent debugging a failure reads the trace and replays it exactly.
+- Results are machine-readable: `zl run --json` returns `{output, steps, defect?, diagnostics?}`, and `zl test --json` returns per-test pass/fail with output and defect location **(bootstrap)**.
+
+## 13.7 Locality and token economy
+
+- **Edits stay local.** Incremental checking works per declaration (§7.2). An agent edit that keeps a declaration's interface hash re-checks only that declaration (target: < 1 ms), and its diagnostics can't spread to other declarations. **(Planned)** `zl check` will also say when an interface *did* change and list the dependents that need attention.
+- **The syntax is economical.** It has little punctuation, no ceremony and no imports needed for the prelude. The idiom guide, the diagnostic catalog and the doc comments all ship in the binary.
+- **Protocol (planned).** `zl lsp` and `zl mcp` expose check, sig, type, holes, explain, run and test as tools over the same incremental compiler session (§7.1). Agents talk to the compiler directly instead of shelling out and parsing text.
+
+---
+
+# §14 Performance targets and benchmarks
+
+These are **targets**, not measurements. Each will be evaluated on named reference hardware with a fixed workload suite.
+
+| Metric | Target |
+|---|---|
+| Lex + parse | ≥ 10M LOC/s/core |
+| Cold full pipeline to verified ZBC (including type, effect, mode and linearity inference) | ≥ 1M LOC/s/core, scaling across cores |
+| No-op rebuild | O(1), < 1 ms regardless of project size |
+| Body-only edit to running code | p50 < 1 ms, p99 < 5 ms (including UI invalidation) |
+| Interface-changing edit | proportional to dependents, not to the project |
+| VM create (no modules) | < 32 KB private memory, < 50 µs |
+| Image load | mmap with no relocation; verification ≥ 1 GB/s |
+| Suspended fiber (one frame, four live words) | ≤ 128 B |
+| Idle | 0 wakeups, 0 instructions retired |
+| T1 interpreter | competitive with the LuaJIT interpreter on comparable typed workloads |
+| T3 numeric kernels | within 10–20% of optimized Odin/C under equivalent semantics (bounds and overflow checks counted on both sides) |
+| Known service operation | indistinguishable from a direct call |
+| `Fail` raise to handler, one frame up | within 2× of a branch plus return |
+| Long-running steady state | flat retained memory |
+| Repeated hot reload | flat code memory |
+
+**Baselines.** Lua 5.4, Luau, LuaJIT (interpreter and JIT), Odin and C, Koka, Effekt, OCaml 5, Go, Erlang/BEAM, Java Loom.
+
+**What is measured.** Instructions retired, cycles, branch mispredictions, allocations, peak and retained memory, code size, wakeups, energy, and p50/p95/p99 latency. Comparisons hold semantics fixed: an unchecked C loop is not compared with a checked Zlang loop without saying so.
+
+---
+
+# §15 Verification
+
+| Layer | Method |
+|---|---|
+| Core calculus λZ (capability-passing handlers, rows, restrictable variants, modes, linearity) | **Mechanized in Lean 4**: progress and preservation, effect safety (no unhandled operations), capability safety (no forging), linearity (no duplicated affine values), and second-class non-escape. Prior mechanizations to build on: System C (Coq), Affect (Iris). |
+| Reference semantics | The Lean definitional interpreter is compiled and differentially tested against T0. |
+| Tiers | T0, T1p, T1, T2 and T3 run differentially on generated programs. Every optimization is testable against T0. |
+| Program generation | Random **well-typed, effectful** programs, generated type-directed with handlers, multi-shot and affine resources (in the tradition of Pałka et al.). |
+| Verifier | Coverage-guided fuzzing of ZBC, with the property that verified bytecode never violates memory safety in T1. |
+| Optimizer | E-graph rewrite rules and instruction-selection rules are verified offline with SMT (as Crocus does). Translation validation runs per function in CI. |
+| Memory | Perceus invariants (each owned value consumed once) are checked in debug builds. Leak and double-free detection uses allocator shadow state. |
+| Concurrency | Deterministic simulation (§6.6) explores interleavings and cancellation points from seeds. |
+| Hot reload | Random edit scripts: applying edits *e₁…eₙ* with reloads must yield a state equivalent to a cold start at *eₙ* with migrated state, or else the reload is correctly rejected. |
+| Determinism | The same program and log must give bit-identical traces across platforms and tiers. |
+
+*An optimization that produces a faster wrong program is a bug, not an optimization.*
+
+---
+
+# §16 Decisions
+
+| Area | Decision |
+|---|---|
+| Implementation | Odin. No LLVM, no Luau. |
+| Syntax | Lua-inspired, 12 keywords, `end`-terminated, free-form with one newline rule, lexical capitalization |
+| Variables | Mutable value semantics; immutable values; reassignable locals; no shadowing |
+| Iteration | Library functions taking blocks; guaranteed specialization; guaranteed tail calls |
+| Types | HM with levels plus rows (scoped labels), restrictable variants, abilities, Rose-style row mapping |
+| Effects | Full algebraic effects, *lexically scoped*, compiled by capability passing with tunneling |
+| Handler composition | Dependency-wired `handle … with` lists |
+| Lifetimes | Service, root and scoped capability classes; second-class blocks; static non-escape |
+| Errors | `Fail<T[set]>` with set subtraction; defects kept separate |
+| Multi-shot safety | Control-flow linearity qualifiers, inferred |
+| Async | Root-control `Suspend`; no coloring |
+| Concurrency | Structured (nurseries), cooperative cancellation |
+| Parallelism | One worker per core, `Send` inferred, atomic RC only once shared |
+| Memory | Perceus RC with borrowing and reuse, mutable value semantics, type-directed cycle collection, scope arenas, no tracing GC |
+| Continuations | Copy-out of live slots; lazy thaw; one mechanism for one-shot and multi-shot |
+| Bytecode | Typed-register ZBC, verified in one linear pass, mmap-executable, the canonical artifact |
+| Tiers | T0 oracle; T1/T1p interpreter; T2 copy-and-patch; T3 SSA with ægraphs. T1 and T2 are generated from one opcode DSL. |
+| Tiering | Total-cost model, edit-frequency aware, budgeted |
+| Hot reload | Slot identity plus content-hash versions; coherent generation snapshots; GumTree site IDs; frame-state-map migration |
+| Determinism | All nondeterminism goes through handlers; record/replay; simulation testing |
+| Modules | Pure top-level, build-time evaluation, image snapshots, content-addressed packages |
+| Embedding | C ABI; host-driven; one wait handle |
+| Security | Object capabilities by construction; isolates; process tier for hostile code |
+| Verification | Lean 4 mechanized core plus differential and translation-validation testing |
+| Agent experience | JSON diagnostics with stable codes and span-edit fixes, foreign-idiom recovery, typed holes, `sig`/`type`/`explain`/`idioms` views, fuel-bounded runs, and capability diffs for review |
+
+---
+
+# §17 Regret audit
+
+The standard is "nothing left you wish you'd done differently". This section lists every place where we can name a way in which the design might still disappoint. Each has a decision, the evidence that would trigger the fallback, and the fallback itself. None of them is an unexplained caveat.
+
+| Risk | Current decision | Trigger (measured) | Fallback |
+|---|---|---|---|
+| Copy-out continuations are slow for deep, frequently suspending stacks | Copy-out with lazy thaw | Suspend/resume microbenchmarks with depth > 32 and > 1M switches/s fall below segmented stacks (OCaml 5, Lexa) by > 2× | A per-fiber *hybrid*: after N suspensions, a fiber is promoted to a dedicated growable segment. The frame-state format stays the same. |
+| Lexical effect semantics feel unfamiliar | Lexical, because accidental handling is a correctness bug | Usability study: users repeatedly expect dynamic resolution | None semantically. Invest in diagnostics instead: every unresolved-capability error shows where the capability *would* come from. |
+| Inference cost grows with modes, linearity, restricted sets and Rose mapping | Attributes solved in the same pass; set solving only on demand | Inference < 1M LOC/s/core on the reference corpus | Profile first. If set unification dominates, cap set sizes, falling back to unrestricted `T` beyond 64 constructors. |
+| No user-defined multi-parameter or higher-kinded abilities | Single-parameter coherent abilities | Standard-library authors need `Functor`/`Monad`-style abstraction in more than one place | Effects cover the monadic cases. Higher-kinded abilities can be added later without breaking anything. |
+| No tracing GC, so leaks are possible through cycle-capable graphs | Type-directed cycle collection plus scope arenas | Retained memory grows under steady-state Zeron workloads | Raise collection frequency for that type. The design already tolerates a tracing pass *per isolate* that runs only over cycle-capable types. |
+| The generated-interpreter toolchain is complex | DSL feeding our backend | T1 dispatch is not measurably better than T1p by ≥ 1.5× | Ship T1p together with T2 while the generator matures. Semantics are unaffected. |
+| Odin toolchain maturity on every platform | Odin throughout | A platform blocker in the Odin compiler | T1p and the runtime are plain Odin. Only the *build-time* generator depends on our backend. |
+| Escape-mode inference rejects a reasonable program | Inferred modes | A real program is rejected despite being correct | Allow explicit mode annotations (`f: block (...) -> ...`) so the user can override. Inference stays the default. |
+| Growth of an e-graph mid-end | Acyclic e-graph (ægraph) | T3 compile time > budget | Fixed-iteration rewriting, as Cranelift does. |
+| The foreign-idiom table misses what agents actually write | Hand-written table covering the most common constructs from about ten languages | Unrecognized-construct parse errors are more than 5% of first-attempt agent diagnostics in transcript sampling | A data-driven table regenerated from transcripts, with each entry tested by a check test |
+| Eager method resolution makes agents annotate | Z0210 asks for an annotation when `.f` is ambiguous on an unknown receiver | Z0210 is among the five most frequent agent diagnostics | Implement deferred resolution (constraints solved at the end of each SCC), as the spec intends |
+
+---
+
+# §18 Build order
+
+Each milestone ends with a measurable exit criterion. Benchmarking starts at M2, not at the end.
+
+**Progress (2026-11-27): bootstrap slice.** This is a working vertical slice across M0–M2, built to validate semantics end to end before the production data structures exist. It contains the lexer and parser (a pointer AST, not yet the flat tree of §7.3); HM inference with levels, row-polymorphic records and effects, and lexical capability semantics including latent effects and tunneling; named and inline handlers with dependency wiring; abortive, tail-resumptive and multi-shot clauses; exhaustiveness checking with witnesses; and the T0 CEK evaluator with copy-on-thaw continuations. It also includes all of the §13 tooling marked (bootstrap). `docs/status.md` tracks exactly what is implemented and where it still deviates from this spec. The regression suite is `tests/run.sh`.
+
+| M | Deliverable | Exit criterion |
+|---|---|---|
+| **M0** | λZ core calculus in Lean 4; T0 evaluator in Odin; differential harness | Soundness theorems stated, with progress and preservation proved for the core without linearity. T0 agrees with the Lean interpreter on 10⁶ generated programs. |
+| **M1** | Lexer, flat parser, resolver, HM + rows + abilities; diagnostics; LSP hover | Measured LOC/s on the corpus. Hover shows inferred signatures in < 5 ms. |
+| **M2** | Effects: capability passing, classes, restricted sets, modes, linearity; Core IR; Perceus | Examples from §4–§5 typecheck. T0 runs them. Effect and memory microbenchmarks against Koka and Effekt. |
+| **M3** | ZBC, verifier, T1p; images and snapshots | Benchmarks against Lua 5.4 and the Luau interpreter. A verifier fuzzing campaign is clean. |
+| **M4** | Fibers (copy-out), root scheduler, structured concurrency, embedding ABI, record/replay | Fiber footprint and switch-cost targets. Zero idle wakeups (verified with OS tracing). |
+| **M5** | Hot reload: generations, site IDs, state migration, Drain/Upgrade | Edit-to-swap targets. Random edit-script fuzzing is clean. |
+| **M6** | Opcode DSL, generated T1, copy-and-patch T2 (x86-64, ARM64) | T1 ≥ 1.5× T1p and comparable to the LuaJIT interpreter. T2 compile cost below the tiering budget. |
+| **M7** | T3: SSA, ægraphs, inlining, escape analysis, regalloc, vectorization; AOT; deoptimization | Numeric kernels within 20% of Odin. Translation validation in CI. |
+| **M8** | Parallel workers, isolates, fuel, budgets; Wasm backend; reactive UI library for Zeron | Data-race-freedom tests, plugin sandbox red-team, Zeron UI running on Zlang. |
+
+---
+
+# §19 A complete application
+
+```
+ui = import("zeron/ui")
+
+effect Agent
+    run(prompt: String) -> Response
+    history() -> List<Message>
+end
+
+handler LiveAgent: Agent
+    fn run(prompt)
+        context = Workspace.context()
+        Async.retry(attempts: 3) do
+            Model.generate(prompt, context)
+        end
+    end
+
+    fn history()
+        Session.messages()
+    end
+end
+-- LiveAgent : Handler<Agent, needs { Workspace, Model, Session, Suspend }>
+
+handler TestAgent: Agent
+    fn run(prompt) { text: "Test response", tokens: 0 } end
+    fn history() [] end
+end
+-- TestAgent : Handler<Agent, needs {}>
+
+fn AgentPanel()
+    prompt = ui.signal("")
+    response = ui.signal(None)
+    history = ui.query("history", Agent.history)
+
+    fn send()                         -- a first-class closure (ui.button stores it); captures the Agent service
+        result = Agent.run(prompt.get())
+        response.set(Some(result))
+        prompt.set("")
+        history.invalidate()
+    end
+
+    ui.column(fill: true, gap: 12) do
+        ui.row do
+            ui.icon("terminal")
+            ui.heading("Agent")
+            ui.spacer()
+        end
+
+        ui.scroll(fill: true) do
+            ui.each(history.data([])) do |message|
+                ui.markdown(message.content)
+            end
+
+            match response.get() with
+                Some(result) then ui.markdown(result.text)
+                None then ()
+            end
+        end
+
+        ui.input(value: prompt, placeholder: "Ask anything")
+        ui.button("Send", send)
+    end
+end
+-- AgentPanel : () -> Unit ! { Agent, Ui }
+
+fn main()
+    handle AgentPanel() with        -- wired by dependency; order doesn't matter
+        LiveAgent
+        ClaudeModel
+        LocalWorkspace
+        NativeSession
+    end                              -- Suspend is root control and comes from the host's scheduler
+end
+
+test("agent interface") do
+    app = ui.mount do
+        handle AgentPanel() with TestAgent end
+    end
+    app.input("Hello")
+    app.press("Send")
+    assert(app.contains("Test response"))
+end
+```
+
+What the compiler knows and uses:
+
+- **`send`.** It is stored by `ui.button`, so it is first-class. It captures the `Agent` capability, which is a service and may escape. Its suspension goes through root control, which is also allowed. Had it raised an unhandled `Fail`, compilation would stop with an error that points to the callback.
+- **Under `TestAgent`.** The test build specializes `Agent.run` into a constant record. The test runs on the deterministic simulation scheduler, so it is reproducible from a seed.
+- **Editing the layout of `AgentPanel`.** This is a body-only change. Hot swap preserves `prompt`, `response` and `history` through their site IDs and re-renders only the column.
+- **Editing `LiveAgent.run` while a generation is in flight.** The suspended fiber drains on the old code. The next `send` runs the new code.
+
+---
+
+# §20 References
+
+**Effects and handlers**
+- Leijen. *Koka: Programming with Row Polymorphic Effect Types.* MSFP 2014. arXiv:1406.2061
+- Leijen. *Extensible Records with Scoped Labels.* TFP 2005
+- Xie, Brachthäuser, Hillerström, Schuster, Leijen. *Effect Handlers, Evidently.* ICFP 2020
+- Xie, Leijen. *Generalized Evidence Passing for Effect Handlers.* ICFP 2021
+- Xie, Cong, Ikemori, Leijen. *First-Class Names for Effect Handlers.* OOPSLA 2022
+- Brachthäuser, Schuster, Ostermann. *Effects as Capabilities.* OOPSLA 2020
+- Schuster, Brachthäuser, Ostermann. *Compiling Effect Handlers in Capability-Passing Style.* ICFP 2020
+- Brachthäuser, Schuster, Lee, Boruch-Gruszecki. *Effects, Capabilities, and Boxes (System C).* OOPSLA 2022
+- Schuster, Brachthäuser, Ostermann. *Zero-Cost Effect Handlers by Staging.* GPCE 2019
+- Zhang, Myers. *Abstraction-Safe Effect Handlers via Tunneling.* POPL 2019
+- Zhang, Salvaneschi, Beightol, Liskov, Myers. *Handling Bidirectional Control Flow.* OOPSLA 2020
+- Ma, Ge, Lee, Zhang. *Lexical Effect Handlers, Directly (Lexa).* OOPSLA 2024
+- Sivaramakrishnan et al. *Retrofitting Effect Handlers onto OCaml.* PLDI 2021
+- Phipps-Costin et al. *Continuing WebAssembly with Effect Handlers (WasmFX).* OOPSLA 2023
+- Tang, Hillerström, Lindley, Morris. *Soundly Handling Linearity.* POPL 2024
+- van Rooij, Krebbers. *Affect: An Affine Type and Effect System.* POPL 2025
+
+**Types**
+- Vytiniotis, Peyton Jones, Schrijvers. *Let Should Not Be Generalised.* TLDI 2010
+- Ohori. *A Polymorphic Record Calculus and Its Compilation.* TOPLAS 1995
+- Morris, McKinna. *Abstracting Extensible Data Types (Rose).* POPL 2019; Hubers, Morris. *Generic Programming with Extensible Data Types.* ICFP 2023
+- Madsen, van de Pol. *Polymorphic Types and Effects with Boolean Unification.* OOPSLA 2020
+- Starup, Madsen, Lhoták. *Restrictable Variants.* ECOOP 2023
+- Dolan, Mycroft. *Polymorphism, Subtyping, and Type Inference in MLsub.* POPL 2017; Parreaux. *The Simple Essence of Algebraic Subtyping.* ICFP 2020
+- Eisenberg, Peyton Jones. *Levity Polymorphism.* PLDI 2017
+- Zhang, Myers. *Toward General Diagnosis of Static Errors (SHErrLoc).* POPL 2014
+- Maranget. *Compiling Pattern Matching to Good Decision Trees.* ML Workshop 2008
+- Roc language: abilities, lambda sets, platforms
+
+**Memory**
+- Reinking, Xie, de Moura, Leijen. *Perceus: Garbage Free Reference Counting with Reuse.* PLDI 2021
+- Lorenzen, Leijen. *Reference Counting with Frame-Limited Reuse.* ICFP 2022
+- Lorenzen, Leijen, Swierstra. *FP²: Fully in-Place Functional Programming.* ICFP 2023
+- Ullrich, de Moura. *Counting Immutable Beans.* IFL 2019
+- Racordon et al. *Implementation Strategies for Mutable Value Semantics.* JOT 2022
+- Bacon, Rajan. *Concurrent Cycle Collection in Reference Counted Systems.* ECOOP 2001
+- Arvidsson et al. *Reference Capabilities for Flexible Memory Management (Verona).* OOPSLA 2023
+- Leijen, Zorn, de Moura. *Mimalloc: Free List Sharding in Action.* APLAS 2019
+
+**Execution**
+- Xu, Kjolstad. *Copy-and-Patch Compilation.* OOPSLA 2021; Xu, Kjolstad. *Deegen.* 2024
+- Titzer. *A Fast In-Place Interpreter for WebAssembly.* OOPSLA 2022
+- V8: Ignition; *Land ahoy: leaving the Sea of Nodes* (2025)
+- Fallin. *ægraphs: Acyclic E-graphs for Efficient Optimization in a Production Compiler.* EGRAPHS 2023; regalloc2
+- VanHattum et al. *Lightweight, Modular Verification for WebAssembly-to-Native Instruction Selection (Crocus).* ASPLOS 2024
+- Hölzle, Chambers, Ungar. *Debugging Optimized Code with Dynamic Deoptimization.* PLDI 1992
+- Pall. LuaJIT 2 interpreter (DynASM); Luau performance notes
+- Java Loom (JEP 444) continuation freezing and lazy thaw; Go contiguous stack copying
+- Cejtin, Jagannathan, Weeks. *Flow-Directed Closure Conversion for Typed Languages* (MLton). ESOP 2000
+
+**Incrementality and live code**
+- Mokhov, Mitchell, Peyton Jones. *Build Systems à la Carte.* ICFP 2018
+- Salsa / rust-analyzer (durability, early cutoff); Roslyn red-green trees
+- Unison: content-addressed code
+- Carbon toolchain and Zig: data-oriented compiler design
+- Falleri et al. *Fine-grained and Accurate Source Code Differencing (GumTree).* ASE 2014
+- Hayden et al. *Kitsune: Efficient, General-purpose Dynamic Software Updating for C.* OOPSLA 2012
+- Erlang code loading; Dart/Flutter stateful hot reload; React Fast Refresh; Elm debugger
+
+**Concurrency, determinism and security**
+- Smith. *Notes on Structured Concurrency, or: Go Statement Considered Harmful.* 2018
+- Seastar (thread-per-core); Tokio scheduler
+- FoundationDB deterministic simulation; TigerBeetle VOPR; rr
+- Miller. *Robust Composition* (object capabilities, E). 2006
+- Pałka, Claessen, Russo, Hughes. *Testing an Optimising Compiler by Generating Random Lambda Terms.* AST 2011
+- Effect.ts (Layers, `Cause` with Fail vs Die); Solid (reactive ownership)

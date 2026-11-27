@@ -1,0 +1,177 @@
+# Zlang idioms: the one way to write each thing
+
+This is the canonical style guide, and it's short on purpose. Every construct has exactly one idiomatic form. If you are an agent writing Zlang, read this first, then use `zl check --json`, `zl sig` and `?` holes to let the compiler guide you. Print this guide with `zl idioms`.
+
+## The loop that works
+
+1. Write the code. Put `?` wherever you're unsure what goes there.
+2. Run `zl check --json file.zl`. Each diagnostic has a stable `code`, a `message`, a `help` line, and `fixes`, which are exact text edits. Apply the fixes marked `"machine"` directly. Read the ones marked `"review"` first.
+3. For any hole, the report gives the type needed, the effects available, and the values in scope that fit.
+4. Run `zl sig file.zl` to see every inferred signature, including effects, without reading bodies.
+5. Run `zl explain Z0301` for the idiomatic fix for any code.
+
+## Values and variables
+
+```
+name = "Ada"              -- declares
+name = "Grace"            -- assigns: the variable already exists
+user = { name, age: 36 }  -- record literal (`name` is short for `name: name`)
+user.age = 37             -- rebuilds the record; other copies are unaffected (value semantics)
+xs = [1, 2, 3]
+xs[0] = 10                -- same: value semantics
+_ = sideEffect()          -- discard deliberately
+```
+
+Shadowing is forbidden and unused variables are errors. There is no `let`, `var` or `const`.
+
+## Functions
+
+```
+fn area(w, h)
+    w * h                   -- the last expression is the result; there is no `return`
+end
+
+fn clamp(x: Int, lo: Int, hi: Int) -> Int    -- annotations are optional
+    if x < lo then lo else if x > hi then hi else x end
+end
+
+fn Point.norm(p)            -- a method on type Point, called as p.norm()
+    sqrt(p.x * p.x + p.y * p.y)
+end
+```
+
+Lambdas come in one form per situation:
+
+| Situation | Write |
+|---|---|
+| one expression | `x => x * 2`, `(a, b) => a + b` |
+| zero-argument thunk | `=> i < n` |
+| field accessor | `.name` |
+| multi-line body passed as the last argument | `do \|x\| ... end` |
+| passing an existing function | `xs.map(show)` |
+
+## Control flow
+
+```
+label = if n > 0 then "pos" else if n < 0 then "neg" else "zero" end
+
+match shape with
+    Circle(r) then 3.14159 * r * r
+    Rect(w, h) then w * h
+end                                     -- must be exhaustive; `_ then ...` is the catch-all
+
+xs.each do |x| print(x) end             -- iterate a list
+for(0..n) do |i| print(i) end           -- 0, 1, ..., n-1   (0..=n includes n)
+while(=> i < n) do i = i + 1 end
+loop do
+    if done() then break() end
+end
+total = 0
+xs.each do |x| total = total + x end    -- blocks may update the enclosing variables
+
+first = escape do |found|               -- early exit with a value
+    xs.each do |x| if x > 10 then found(Some(x)) end end
+    None
+end
+```
+
+## Collections
+
+```
+xs.len()  xs.isEmpty()  xs.get(i)        -- get returns an Option; xs[i] is a defect when out of range
+xs.push(x)  xs.slice(lo, hi)  xs.reverse()  a ++ b
+xs.map(f)  xs.filter(p)  xs.fold(init, (acc, x) => ...)  xs.sum()
+xs.find(p)  xs.any(p)  xs.all(p)  xs.contains(v)  words.join(", ")
+s.len()  s.split(",")  s.trim()  s.upper()  s.lower()  s.chars()  s.contains("x")
+"Hello, {name}! You have {n} messages."   -- text is built by interpolation
+```
+
+## Data
+
+```
+type Shape                     -- variants
+    Circle(Float)
+    Rect(w: Float, h: Float)
+end
+
+type User                      -- records (structural: any record with these fields fits)
+    name: String
+    age: Int
+end
+
+o.unwrapOr(default)   o.map(f)   o.isSome()     -- Option<T>: Some(x) / None
+```
+
+## Errors
+
+Errors are effects: `fail` raises one and `handle` recovers. Propagation is automatic and typed. There is no `?`, no `try` and no `throw`.
+
+```
+type ParseError
+    Empty
+    NotANumber(String)
+end
+
+fn parse(s)
+    if s == "" then fail(Empty) end
+    ...
+end
+-- zl sig:  parse : (String) -> Int ! {Fail<ParseError>}
+
+n = handle parse(input) with
+    fn Fail.raise(e) 0 end            -- the clause's value becomes the result of `handle`
+end
+```
+
+Bugs are *defects*, not errors: `panic(msg)`, `assert(c)`, `assertEq(a, b)`, overflow, and out-of-range `xs[i]`. They never appear in signatures.
+
+## Effects and handlers
+
+An effect is an interface that is supplied by whoever calls the code. Services, dependency injection, mocking, generators, early exit and control flow are all handled this way.
+
+```
+effect Users
+    find(id: Int) -> User
+end
+
+handler TestUsers: Users
+    fn find(id) { name: "Ada", age: 36 } end     -- plain clause: its value returns to the caller
+end
+
+fn greet(id)
+    user = Users.find(id)
+    "Hello, {user.name}"
+end
+-- greet : (Int) -> String ! {Users}
+
+fn main()
+    print(handle greet(1) with TestUsers end)
+end
+```
+
+Advanced handlers take the continuation with `with resume` and may call it zero, one or many times:
+
+```
+results = handle compute() with
+    fn value(x) [x] end
+    fn Choose.pick() with resume
+        resume(true) ++ resume(false)
+    end
+end
+```
+
+Rules worth knowing:
+
+- Effects are **lexical**. A lambda uses the handlers that are in scope where it was *written*, never the ones in scope where it is called. A helper that installs its own handler therefore can't intercept your callback's effects by accident.
+- `main` and tests may perform only `Console`. Every other effect needs a `handle`.
+- `print(x)` is `Console.print(show(x))`.
+
+## Tests
+
+```
+test("area of a circle") do
+    assertEq(area(Circle(1.0)) > 3.0, true)
+end
+```
+
+Run them with `zl test file.zl`, and add `--json` for machine-readable results.

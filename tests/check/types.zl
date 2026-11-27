@@ -1,0 +1,23 @@
+-- expect-codes: Z0201 Z0301 Z0307 Z0401 Z0405
+type Color
+    Red
+    Green
+end
+effect Store
+    get(key: String) -> Int
+    put(key: String, v: Int) -> Unit
+end
+handler Partial: Store
+    fn get(key) 0 end
+end
+fn name(c)
+    match c with
+        Red then "red"
+    end
+end
+fn main()
+    n = 1 + "two"
+    print(nme(Red))
+    print(n)
+    fail("oops")
+end

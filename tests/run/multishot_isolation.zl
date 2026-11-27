@@ -1,0 +1,22 @@
+-- Each resumption of a multi-shot continuation gets its own copy of the frames' locals
+-- (spec §9.4: thaw copies the frozen frames). The second branch must not see the first's write.
+effect Choose
+    pick() -> Bool
+end
+
+fn work()
+    count = 0
+    if Choose.pick() then count = count + 10 end
+    count = count + 1
+    count
+end
+
+fn main()
+    results = handle work() with
+        fn value(x) [x] end
+        fn Choose.pick() with resume
+            resume(true) ++ resume(false)
+        end
+    end
+    print(results)
+end

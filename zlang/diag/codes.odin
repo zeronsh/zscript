@@ -1,0 +1,165 @@
+package diag
+
+// The diagnostic catalog. Codes are stable forever: a code is never reused for a different
+// problem. `zl explain CODE` prints the entry; each one ends with the idiomatic fix.
+
+Code_Info :: struct {
+	code:    string,
+	title:   string,
+	explain: string,
+}
+
+CODES := [?]Code_Info {
+	{"Z0101", "unexpected character", `The lexer met a character that is not part of Zlang's syntax.`},
+	{"Z0102", "string literal problem", `Strings use double quotes and end on the same line. Interpolate with braces:
+
+    name = "Ada"
+    greeting = "Hello, {name}"     -- any expression works inside {...}
+    braces = "use {{ and }} for literal braces"`},
+	{"Z0103", "operator from another language", `Zlang spells logic with words and has no compound assignment:
+
+    if ready and not done then ... end     -- not: && ! ||
+    count = count + 1                      -- not: count += 1, count++
+    a == b                                 -- not: ===`},
+	{"Z0104", "comment syntax", `Comments start with -- and run to the end of the line. Doc comments use ---
+and attach to the next declaration (they appear in ` + "`zl sig`" + ` output).
+
+    --- Area of a shape.
+    fn area(shape) ... end`},
+	{"Z0105", "semicolon", `Newlines end expressions. There are no semicolons.`},
+	{"Z0106", "integer literal out of range", `Int is a signed 64-bit integer.`},
+	{"Z0107", "bad interpolation", `Only a single expression may appear inside {...} in a string.`},
+	{"Z0110", "syntax error", `Every block is closed by ` + "`end`" + `:
+
+    fn f(x)
+        if x > 0 then "pos" else "non-pos" end
+    end
+
+    xs.each do |x|
+        print(x)
+    end
+
+    match shape with
+        Circle(r) then r
+        Square(s) then s
+    end`},
+	{"Z0111", "construct from another language", `Zlang has a deliberately small core (12 keywords). The idiomatic forms:
+
+    x = 1                         -- declare (no let/var/const); assigning again updates it
+    fn add(a, b) a + b end        -- functions; the last expression is the result (no return)
+    escape do |ret| ... ret(v) ... end   -- early exit
+    xs.each do |x| ... end        -- iterate a list (no for-in)
+    for(0..n) do |i| ... end      -- numeric loop
+    while(=> i < n) do ... end    -- while loop (library function)
+    loop do ... break() ... end   -- infinite loop
+    match v with A then ... B then ... end   -- (no switch)
+    fail(MyError)                 -- raise (no throw)
+    handle f() with fn Fail.raise(e) ... end end   -- recover (no try/catch)
+    None / Some(x)                -- absence (no null/nil)
+    type User name: String end    -- data (no class/struct)
+    fn User.greet(u) ... end      -- methods
+    plain calls                   -- no async/await: suspension is transparent
+                                  -- (Async.spawn for concurrency is planned, not yet in the runtime)`},
+	{"Z0112", "braces as blocks", `Braces only build records: { name: "Ada", age: 36 }. Blocks run until ` + "`end`" + `.`},
+	{"Z0115", "statement at top level", `Top level holds declarations: fn, type, effect, handler, tests, and pure
+bindings (name = value). Put program logic in fn main():
+
+    fn main()
+        print("hello")
+    end`},
+	{"Z0116", "type alias not supported yet", `The bootstrap compiler supports variant types and record types:
+
+    type Shape
+        Circle(Float)
+        Rect(w: Float, h: Float)
+    end
+
+    type User
+        name: String
+        age: Int
+    end`},
+	{"Z0117", "record and variant mixed", `A type is either a record (fields) or a variant (constructors). For a
+variant with named data, give the constructor a record: Circle({ radius: Float }).`},
+	{"Z0118", "invalid assignment target", `Assignable: a variable (x = v), a field path (user.name = v) or a list
+element (xs[i] = v). Field and index assignment rebuild the value (value semantics).`},
+	{"Z0119", "chained comparison", `Write a < b and b < c.`},
+	{"Z0120", "named arguments not supported yet", `Pass arguments positionally, or pass a record.`},
+	{"Z0121", "tuples not supported yet", `Use a record: { first: a, second: b }.`},
+	{"Z0122", "spread position", `The spread comes first: { ...base, field: value }.`},
+	{"Z0201", "unknown name", `The name is not a local variable, parameter, or top-level function/value.
+Check spelling; locals must be assigned before use. Printing is print(x).`},
+	{"Z0202", "unknown or misused capitalized name", `Capitalized names are types, constructors, effects and handlers.
+Values are built with constructors (Some(1), Circle(2.0)); effects are used
+through their operations (Console.print("hi")).`},
+	{"Z0203", "unknown effect, operation or handler", `Effects are declared with ` + "`effect`" + ` and used as Effect.op(args).
+Handlers are declared with ` + "`handler Name: Effect ... end`" + ` and installed with
+handle expr with Name end.`},
+	{"Z0204", "shadowing", `Zlang forbids shadowing: a name means one variable in a scope. Inside a
+block, ` + "`x = ...`" + ` assigns the existing x; parameters and pattern variables must use
+new names.`},
+	{"Z0205", "unused variable", `Unused variables are errors because a misspelled assignment would
+otherwise silently declare a new variable. Remove it, or name it _x / _ to
+discard deliberately.`},
+	{"Z0206", "duplicate declaration", `Each top-level name, constructor and operation is declared once.`},
+	{"Z0207", "type annotation problem", `Annotations: Int Float Bool String Unit List<T> Option<T>, records
+{ name: String }, functions (Int, Int) -> Int ! {Console}, lowercase type
+variables (a, b). Effects only appear after ! in function types.`},
+	{"Z0208", "no such field or method", `x.f(...) resolves to: a function-valued field f; a method fn Type.f; or a
+function f(x, ...). ` + "`zl sig`" + ` lists every method of a type.`},
+	{"Z0210", "ambiguous method", `Several types define this method and the receiver's type is not known at this
+point. Annotate the parameter or binding: fn total(xs: List<Int>) ... end.`},
+	{"Z0209", "method without receiver", `A method's first parameter is the value: fn Point.norm(p) ... end, called p.norm().`},
+	{"Z0301", "type mismatch", `The value's type is not the type required here. Numbers never convert
+implicitly (to_float(n), to_int(x)); text is built with interpolation
+("{n} items"); Option values are unwrapped with match or .unwrapOr(default).`},
+	{"Z0303", "wrong number of arguments", `Check the signature with ` + "`zl sig`" + `.`},
+	{"Z0304", "record field problem", `Record literals list each field once: { name: "Ada", age: 36 }; update with
+{ ...user, age: 37 } or user.age = 37.`},
+	{"Z0305", "operator on the wrong type", `+ - * / % work on Int or Float (both sides the same type); ++ concatenates
+strings or lists; < <= > >= compare Int, Float or String.`},
+	{"Z0306", "if without else used as a value", `An if without else evaluates to (). To produce a value, add else:
+
+    label = if n > 0 then "positive" else "non-positive" end`},
+	{"Z0307", "non-exhaustive match", `Every possible value must match some arm. Add the missing case reported in
+the message, or end with a catch-all ` + "`_ then ...`" + ` arm.`},
+	{"Z0308", "unreachable arm", `An earlier arm already matches everything this arm would.`},
+	{"Z0401", "unhandled effect", `Effects bubble up to the caller until a handler handles them. ` + "`main`" + ` and tests may
+only perform effects the runtime provides (Console). Handle the rest:
+
+    fn main()
+        result = handle parse(input) with
+            fn Fail.raise(e) default end     -- recover: becomes the handle's value
+        end
+        print(result)
+    end`},
+	{"Z0402", "impure top-level binding", `Top-level values are evaluated at build time and must be pure. Do work in fn main().`},
+	{"Z0403", "invalid handler clause", `Inline clauses name their effect: fn Fail.raise(e) ... end. A ` + "`value`" + ` clause
+(fn value(x) ... end) transforms the handled expression's normal result.`},
+	{"Z0404", "effect not allowed here", `The function's annotation (or context) does not allow this effect. Remove the
+annotation to let it be inferred, or add the effect to the ! {...} list.`},
+	{"Z0405", "incomplete handler", `A handler implements every operation of its effect. The fix inserts stubs
+whose bodies are typed holes (?) — fill each in; ` + "`zl check`" + ` reports the type each needs.`},
+	{"Z0406", "conflicting handlers", `One handle lists one handler per effect. To layer two handlers for the same
+effect, nest handle expressions so the order is explicit.`},
+	{"Z0501", "typed hole", `? (or ?name) is a hole: a placeholder the compiler type-checks around. It
+reports the type needed, the effects available, and values in scope that fit.
+Programs with holes still compile; reaching a hole at run time is a defect.`},
+	{"Z0901", "integer overflow (defect)", `Int arithmetic traps on overflow. Use +% -% *% for wrapping arithmetic.`},
+	{"Z0902", "division by zero (defect)", `Check the divisor first, or handle the case explicitly.`},
+	{"Z0903", "index out of bounds (defect)", `xs[i] requires 0 <= i < xs.len(). Use xs.get(i), which returns an Option.`},
+	{"Z0904", "panic (defect)", `panic(msg) aborts the program: it marks a bug, not an expected error. Use
+fail(error) for errors callers should handle.`},
+	{"Z0905", "assertion failed (defect)", `assert(cond) or assertEq(actual, expected) failed.`},
+	{"Z0906", "reached a hole (defect)", `Execution reached a ? placeholder. Fill it in.`},
+	{"Z0907", "effect performed outside its handler", `A control effect (one that aborts or captures the continuation) was performed
+after its handle expression finished, e.g. from a stored callback.`},
+	{"Z0908", "out of fuel", `The program exceeded the --fuel step budget given to zl run.`},
+	{"Z0909", "no match arm", `A value matched no arm. This indicates a value from an older code generation.`},
+	{"Z0910", "missing entry point", `zl run calls fn main().`},
+	{"Z0911", "internal evaluator error", `This is a bug in the T0 evaluator; please report it with the program.`},
+}
+
+lookup_code :: proc(code: string) -> (Code_Info, bool) {
+	for c in CODES do if c.code == code do return c, true
+	return {}, false
+}

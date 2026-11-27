@@ -1,0 +1,6 @@
+-- expect-codes: Z0103 Z0105 Z0111
+fn main()
+    let x = 1;
+    if x > 0 && x < 2 then print(x) end
+    return x
+end

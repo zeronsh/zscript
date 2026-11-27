@@ -1,0 +1,87 @@
+--- Nondeterministic choice.
+effect Choose
+    pick() -> Bool
+end
+
+fn compute()
+    x = if Choose.pick() then 10 else 20 end
+    y = if Choose.pick() then 1 else 2 end
+    x + y
+end
+
+type UserError
+    InvalidId(Int)
+    NotFound(Int)
+end
+
+type User
+    id: Int
+    name: String
+end
+
+effect Users
+    find(id: Int) -> User
+end
+
+effect Logger
+    info(message: String) -> Unit
+end
+
+fn getProfile(id)
+    if id <= 0 then fail(InvalidId(id)) end
+    user = Users.find(id)
+    Logger.info("loaded {user.name}")
+    user
+end
+
+handler TestUsers: Users
+    fn find(id)
+        if id == 7 then fail(NotFound(id)) end
+        { id, name: "Ada" }
+    end
+end
+
+handler PrintLogger: Logger
+    fn info(message) print("[log] {message}") end
+end
+
+fn describe(id)
+    handle getProfile(id).name with
+        TestUsers
+        PrintLogger
+        fn Fail.raise(e)
+            match e with
+                InvalidId(n) then "invalid id {n}"
+                NotFound(n) then "no user {n}"
+            end
+        end
+    end
+end
+
+fn main()
+    -- multi-shot continuation: explores all four paths
+    results = handle compute() with
+        fn value(r) [r] end
+        fn Choose.pick() with resume
+            resume(true) ++ resume(false)
+        end
+    end
+    print(results)
+
+    print(describe(1))
+    print(describe(0))
+    print(describe(7))
+
+    -- loops with break/continue are library functions built on effects
+    total = 0
+    for(0..10) do |i|
+        if i == 3 then continue() end
+        if i == 6 then break() end
+        total = total + i
+    end
+    print("total = {total}")
+
+    first = [3, 8, 12, 5].find(x => x > 7)
+    print(first)
+    print([1, 2, 3].contains(2))
+end

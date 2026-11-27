@@ -1,0 +1,14 @@
+-- expect-codes: Z0204 Z0205 Z0210
+fn f(x)
+    unused = 3
+    xs = [1]
+    xs.each do |x| print(x) end
+    x
+end
+fn g(items)
+    items.map(i => i + 1)
+end
+fn main()
+    print(f(1))
+    print(g([1]))
+end

@@ -1,0 +1,141 @@
+package check
+
+import "core:fmt"
+import "core:strings"
+
+// Names type variables a, b, c… and row variables e, e1, e2… by first occurrence, so a
+// signature always prints the same way regardless of internal ids.
+Namer :: struct {
+	names:    map[Type_Id]string,
+	next_ty:  int,
+	next_row: int,
+}
+
+@(private)
+var_name :: proc(n: ^Namer, s: ^Store, t: Type_Id) -> string {
+	if name, ok := n.names[t]; ok do return name
+	name: string
+	if s.nodes[t].is_row {
+		name = n.next_row == 0 ? "e" : fmt.aprintf("e%d", n.next_row)
+		n.next_row += 1
+	} else {
+		i := n.next_ty
+		n.next_ty += 1
+		if i < 26 do name = fmt.aprintf("%c", rune('a' + i))
+		else do name = fmt.aprintf("t%d", i)
+	}
+	n.names[t] = name
+	return name
+}
+
+type_string :: proc(s: ^Store, t: Type_Id, n: ^Namer = nil) -> string {
+	local: Namer
+	n := n
+	if n == nil do n = &local
+	b := strings.builder_make()
+	write_type(&b, s, t, n)
+	return strings.to_string(b)
+}
+
+// A row whose only unknown part is a generic tail prints as closed (Koka-style display).
+@(private)
+write_row :: proc(b: ^strings.Builder, s: ^Store, r: Type_Id, n: ^Namer, braces: bool, is_record: bool) {
+	r := resolve(s, r)
+	if braces do strings.write_string(b, is_record ? "{ " : "{")
+	first := true
+	for s.nodes[r].kind == .Row_Ext {
+		nd := s.nodes[r]
+		if !first do strings.write_string(b, ", ")
+		first = false
+		if is_record {
+			fmt.sbprintf(b, "%s: ", nd.name)
+			write_type(b, s, nd.a, n)
+		} else {
+			strings.write_string(b, nd.name)
+			p := node(s, nd.a)
+			if p.kind == .Con && len(p.args) > 0 {
+				strings.write_byte(b, '<')
+				for a, i in p.args {
+					if i > 0 do strings.write_string(b, ", ")
+					write_type(b, s, a, n)
+				}
+				strings.write_byte(b, '>')
+			}
+		}
+		r = resolve(s, nd.b)
+	}
+	tn := s.nodes[r]
+	if tn.kind == .Var && tn.level != GENERIC {
+		// an open, not-yet-generalized row: show its tail
+		if !first do strings.write_string(b, " | ")
+		strings.write_string(b, var_name(n, s, r))
+	} else if tn.kind == .Var && is_record {
+		if !first do strings.write_string(b, " | ")
+		strings.write_string(b, var_name(n, s, r))
+	}
+	if braces do strings.write_string(b, is_record ? (first ? "}" : " }") : "}")
+}
+
+row_is_empty :: proc(s: ^Store, r: Type_Id) -> bool {
+	r := resolve(s, r)
+	nd := s.nodes[r]
+	if nd.kind == .Row_Empty do return true
+	if nd.kind == .Var && nd.level == GENERIC do return true
+	return false
+}
+
+write_type :: proc(b: ^strings.Builder, s: ^Store, t: Type_Id, n: ^Namer) {
+	t := resolve(s, t)
+	nd := s.nodes[t]
+	switch nd.kind {
+	case .Invalid:
+		strings.write_string(b, "?")
+	case .Error:
+		strings.write_string(b, "<error>")
+	case .Var:
+		strings.write_string(b, var_name(n, s, t))
+	case .Con:
+		strings.write_string(b, nd.name)
+		if len(nd.args) > 0 {
+			strings.write_byte(b, '<')
+			for a, i in nd.args {
+				if i > 0 do strings.write_string(b, ", ")
+				write_type(b, s, a, n)
+			}
+			strings.write_byte(b, '>')
+		}
+	case .Fun:
+		strings.write_byte(b, '(')
+		for a, i in nd.args {
+			if i > 0 do strings.write_string(b, ", ")
+			write_type(b, s, a, n)
+		}
+		strings.write_string(b, ") -> ")
+		write_type(b, s, nd.a, n)
+		if !row_is_empty(s, nd.b) {
+			strings.write_string(b, " ! ")
+			write_row(b, s, nd.b, n, true, false)
+		}
+	case .Record:
+		for al in s.aliases {
+			if types_equal(s, t, al.ty) {
+				strings.write_string(b, al.name)
+				return
+			}
+		}
+		write_row(b, s, nd.a, n, true, true)
+	case .Row_Empty, .Row_Ext:
+		write_row(b, s, t, n, true, false)
+	}
+}
+
+// Labels of a row (in order), ignoring the tail.
+row_labels :: proc(s: ^Store, r: Type_Id, allocator := context.temp_allocator) -> [dynamic]string {
+	out := make([dynamic]string, allocator)
+	r := resolve(s, r)
+	for s.nodes[r].kind == .Row_Ext {
+		append(&out, s.nodes[r].name)
+		r = resolve(s, s.nodes[r].b)
+	}
+	return out
+}

@@ -1,0 +1,107 @@
+-- Every snippet from docs/idioms.md, compiled and run by tests/run.sh.
+type Shape
+    Circle(Float)
+    Rect(w: Float, h: Float)
+end
+
+type User
+    name: String
+    age: Int
+end
+
+type Point
+    x: Float
+    y: Float
+end
+
+type ParseError
+    Empty
+    NotANumber(String)
+end
+
+effect Users
+    find(id: Int) -> User
+end
+
+effect Choose
+    pick() -> Bool
+end
+
+fn area(shape)
+    match shape with
+        Circle(r) then 3.14159 * r * r
+        Rect(w, h) then w * h
+    end
+end
+
+fn clamp(x: Int, lo: Int, hi: Int) -> Int
+    if x < lo then lo else if x > hi then hi else x end
+end
+
+fn Point.norm(p)
+    sqrt(p.x * p.x + p.y * p.y)
+end
+
+fn parse(s)
+    if s == "" then fail(Empty) end
+    if s == "42" then 42 else fail(NotANumber(s)) end
+end
+
+handler TestUsers: Users
+    fn find(id) { name: "Ada", age: 36 } end
+end
+
+fn greet(id)
+    user = Users.find(id)
+    "Hello, {user.name}"
+end
+
+fn compute()
+    if Choose.pick() then 1 else 2 end
+end
+
+fn main()
+    name = "Ada"
+    name = "Grace"
+    age = 36
+    user = { name, age }
+    user.age = 37
+    xs = [1, 2, 3]
+    xs[0] = 10
+    print("{user.name} {user.age} {xs}")
+    print(clamp(15, 0, 10))
+    p = { x: 3.0, y: 4.0 }
+    print(p.norm())
+    total = 0
+    xs.each do |x| total = total + x end
+    n = 0
+    loop do
+        n = n + 1
+        if n == 3 then break() end
+    end
+    first = escape do |found|
+        xs.each do |x| if x > 2 then found(Some(x)) end end
+        None
+    end
+    print("{total} {n} {first}")
+    print(xs.map(x => x * 2).filter(x => x > 4).fold(0, (acc, x) => acc + x))
+    print(["a", "b"].join(", "))
+    print(" hi ".trim().upper())
+    print(Some(3).unwrapOr(0))
+    print(handle parse("") with
+        fn Fail.raise(_e) 0 end
+    end)
+    print(handle greet(1) with TestUsers end)
+    results = handle compute() with
+        fn value(x) [x] end
+        fn Choose.pick() with resume
+            resume(true) ++ resume(false)
+        end
+    end
+    print(results)
+    print(area(Circle(1.0)) > 3.0)
+end
+
+test("area of a circle") do
+    assertEq(area(Circle(1.0)) > 3.0, true)
+end

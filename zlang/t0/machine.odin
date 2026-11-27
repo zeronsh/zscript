@@ -1,0 +1,983 @@
+package t0
+
+import "../diag"
+import "../syntax"
+import "base:intrinsics"
+import "core:fmt"
+import "core:math"
+import "core:slice"
+import "core:strings"
+
+Frame_Kind :: enum u8 {
+	Seq,       // block: discard value, continue at idx
+	Let_Bind,  // block: bind value to let_s, continue at idx
+	Args,      // call: collecting argument values
+	Callee,    // value call: callee evaluated, now evaluate args
+	If,
+	Match,
+	Bin_L,
+	Bin_R,
+	Unary,
+	List,
+	Rec_Spread,
+	Rec,
+	Field,
+	Index_Obj,
+	Index_Idx,
+	Interp,
+	Handle_Args, // evaluating named handler arguments
+	Prompt,      // installed handler
+	Return_Global, // value of a top-level constant being computed
+}
+
+Frame :: struct {
+	next:  ^Frame,
+	kind:  Frame_Kind,
+	env:   ^Env,
+	expr:  ^syntax.Expr,
+	idx:   int,
+	vals:  []Value,
+	val:   Value,
+	inst:  ^Instance,
+	name:  string,
+}
+
+Defect :: struct {
+	code:    string,
+	message: string,
+	span:    diag.Span,
+	file:    int,
+}
+
+Machine :: struct {
+	fns:        map[string]^syntax.Fn_Decl,
+	handlers:   map[string]^syntax.Handler_Decl,
+	vals:       map[string]^syntax.Let_S,
+	val_cache:  map[string]Value,
+	ctors:      map[string]int, // name → arity
+	globals:    ^Env,
+	root_caps:  ^Caps,
+	serial:     u64,
+	out:        strings.Builder,
+	defect:     Maybe(Defect),
+	fuel:       i64, // < 0: unlimited
+	steps:      i64,
+	file_of:    map[rawptr]int,
+	cur_file:   int,
+}
+
+machine_init :: proc(m: ^Machine, modules: []^syntax.Module, ctor_arity: map[string]int) {
+	m.out = strings.builder_make()
+	m.fuel = -1
+	m.ctors = ctor_arity
+	m.globals = new_env(m, nil, nil)
+	console := new(Instance)
+	console^ = Instance{effect = "Console", native = true}
+	m.root_caps = push_cap(nil, "Console", console)
+	for mod in modules {
+		for item in mod.items {
+			#partial switch it in item {
+			case ^syntax.Fn_Decl:
+				key := it.owner != "" ? fmt.aprintf("%s.%s", it.owner, it.name) : it.name
+				m.fns[key] = it
+			case ^syntax.Handler_Decl:
+				m.handlers[it.name] = it
+			case ^syntax.Let_S:
+				m.vals[it.name] = it
+			}
+		}
+	}
+}
+
+new_env :: proc(m: ^Machine, parent: ^Env, caps: ^Caps, capacity := 4) -> ^Env {
+	e := new(Env)
+	m.serial += 1
+	e.parent = parent
+	e.serial = m.serial
+	e.caps = caps
+	e.names = make([dynamic]string, 0, capacity)
+	e.vals = make([dynamic]Value, 0, capacity)
+	return e
+}
+
+push_cap :: proc(next: ^Caps, effect: string, inst: ^Instance) -> ^Caps {
+	c := new(Caps)
+	c^ = Caps{next = next, effect = effect, inst = inst}
+	return c
+}
+
+env_define :: proc(e: ^Env, name: string, v: Value) {
+	append(&e.names, name)
+	append(&e.vals, v)
+}
+
+env_lookup :: proc(e: ^Env, name: string) -> (^Value, bool) {
+	for x := e; x != nil; x = x.parent {
+		for i := len(x.names) - 1; i >= 0; i -= 1 {
+			if x.names[i] == name do return &x.vals[i], true
+		}
+	}
+	return nil, false
+}
+
+// Popped frames are recycled: nothing can reference a frame after it is popped, because
+// continuation capture copies frames by value and resumption builds fresh ones.
+@(private)
+frame_pool: ^Frame
+
+@(private)
+push :: proc(k: ^Frame, f: Frame) -> ^Frame {
+	n := frame_pool
+	if n != nil do frame_pool = n.next
+	else do n = new(Frame)
+	n^ = f
+	n.next = k
+	return n
+}
+
+@(private)
+recycle :: proc(f: ^Frame) {
+	f^ = {}
+	f.next = frame_pool
+	frame_pool = f
+}
+
+// Does this block declare anything (and therefore need its own environment)?
+@(private)
+block_declares :: proc(b: ^syntax.Block_E) -> bool {
+	for st in b.stmts {
+		switch x in st {
+		case ^syntax.Let_S:
+			if x.kind != .Assign do return true
+		case ^syntax.Fn_Decl:
+			return true
+		case ^syntax.Expr:
+		}
+	}
+	return false
+}
+
+// Stores the value just computed (element idx-1) into the frame's preallocated slice.
+// Frames own their slice; capture and resume clone it, so continuations stay isolated.
+@(private)
+fill :: proc(f: ^Frame, v: Value, total: int) -> []Value {
+	vals := f.vals
+	if vals == nil do vals = make([]Value, total)
+	vals[f.idx - 1] = v
+	return vals
+}
+
+fail :: proc(m: ^Machine, code: string, span: diag.Span, format: string, args: ..any) {
+	if m.defect == nil {
+		m.defect = Defect{code = code, message = fmt.aprintf(format, ..args), span = span, file = m.cur_file}
+	}
+}
+
+// ---------------------------------------------------------------- entry points
+
+// Calls a top-level function with the root capabilities.
+call_main :: proc(m: ^Machine, name: string) -> (Value, bool) {
+	decl, ok := m.fns[name]
+	if !ok {
+		fail(m, "Z0910", {}, "no function `%s`", name)
+		return nil, false
+	}
+	env := new_env(m, m.globals, m.root_caps)
+	return run(m, decl.body, env, nil)
+}
+
+// Evaluates an expression (e.g. a test body) with the root capabilities.
+eval_root :: proc(m: ^Machine, e: ^syntax.Expr) -> (Value, bool) {
+	env := new_env(m, m.globals, m.root_caps)
+	return run(m, e, env, nil)
+}
+
+State :: struct {
+	eval:  bool,
+	expr:  ^syntax.Expr,
+	env:   ^Env,
+	val:   Value,
+	k:     ^Frame,
+}
+
+run :: proc(m: ^Machine, e: ^syntax.Expr, env: ^Env, k: ^Frame) -> (Value, bool) {
+	st := State{eval = true, expr = e, env = env, k = k}
+	for {
+		if m.defect != nil do return nil, false
+		m.steps += 1
+		if m.fuel >= 0 && m.steps > m.fuel {
+			fail(m, "Z0908", st.eval ? st.expr.span : {}, "out of fuel after %d steps", m.fuel)
+			return nil, false
+		}
+		if st.eval {
+			eval_step(m, &st)
+		} else {
+			if st.k == nil do return st.val, true
+			apply_step(m, &st)
+		}
+	}
+}
+
+@(private)
+ret :: proc(st: ^State, v: Value) {
+	st.eval = false
+	st.val = v
+}
+
+@(private)
+go :: proc(st: ^State, e: ^syntax.Expr, env: ^Env, k: ^Frame) {
+	st.eval = true
+	st.expr = e
+	st.env = env
+	st.k = k
+}
+
+// ---------------------------------------------------------------- eval
+
+@(private)
+eval_step :: proc(m: ^Machine, st: ^State) {
+	e := st.expr
+	env := st.env
+	k := st.k
+	switch &v in e.v {
+	case syntax.Int_E:
+		ret(st, v.value)
+	case syntax.Float_E:
+		ret(st, v.value)
+	case syntax.Str_E:
+		ret(st, v.value)
+	case syntax.Bool_E:
+		ret(st, v.value)
+	case syntax.Unit_E:
+		ret(st, Unit_V{})
+	case syntax.Hole_E:
+		label := v.name != "" ? fmt.tprintf("?%s", v.name) : "?"
+		fail(m, "Z0906", e.span, "reached hole `%s` at run time; fill it in", label)
+	case syntax.Ident_E:
+		ret(st, eval_ident(m, e, &v, env))
+	case syntax.Interp_E:
+		if len(v.parts) == 0 {
+			ret(st, "")
+			return
+		}
+		go(st, v.parts[0], env, push(k, Frame{kind = .Interp, env = env, expr = e, idx = 1}))
+	case syntax.List_E:
+		if len(v.elems) == 0 {
+			l := new(List_V)
+			ret(st, l)
+			return
+		}
+		go(st, v.elems[0], env, push(k, Frame{kind = .List, env = env, expr = e, idx = 1}))
+	case syntax.Record_E:
+		if v.spread != nil {
+			go(st, v.spread, env, push(k, Frame{kind = .Rec_Spread, env = env, expr = e}))
+		} else if len(v.fields) > 0 {
+			go(st, v.fields[0].value, env, push(k, Frame{kind = .Rec, env = env, expr = e, idx = 1}))
+		} else {
+			ret(st, build_record(nil, v.fields[:], nil))
+		}
+	case syntax.Field_E:
+		go(st, v.object, env, push(k, Frame{kind = .Field, env = env, expr = e}))
+	case syntax.Index_E:
+		go(st, v.object, env, push(k, Frame{kind = .Index_Obj, env = env, expr = e}))
+	case syntax.Lambda_E:
+		c := new(Closure_V)
+		c^ = Closure_V{kind = .Lambda, lambda = &v, env = env, caps = env.caps, arity = len(v.params)}
+		ret(st, c)
+	case syntax.Binary_E:
+		go(st, v.lhs, env, push(k, Frame{kind = .Bin_L, env = env, expr = e}))
+	case syntax.Unary_E:
+		go(st, v.operand, env, push(k, Frame{kind = .Unary, env = env, expr = e}))
+	case syntax.If_E:
+		go(st, v.cond, env, push(k, Frame{kind = .If, env = env, expr = e}))
+	case syntax.Match_E:
+		go(st, v.scrutinee, env, push(k, Frame{kind = .Match, env = env, expr = e}))
+	case syntax.Block_E:
+		benv := env
+		if block_declares(&v) do benv = new_env(m, env, env.caps)
+		continue_block(m, st, e, &v, 0, benv, k)
+	case syntax.Call_E:
+		switch v.kind {
+		case .Value, .Unresolved, .Resume:
+			go(st, v.callee, env, push(k, Frame{kind = .Callee, env = env, expr = e}))
+		case .Global, .Ctor, .Op, .Builtin:
+			if len(v.args) == 0 {
+				dispatch_call(m, st, e, &v, nil, nil, env, k)
+			} else {
+				go(st, v.args[0], env, push(k, Frame{kind = .Args, env = env, expr = e, idx = 1}))
+			}
+		}
+	case syntax.Handle_E:
+		// evaluate arguments of named handlers first
+		args: [dynamic]^syntax.Expr
+		for item in v.items {
+			if ref, ok := item.(syntax.Handler_Ref); ok do for a in ref.args do append(&args, a)
+		}
+		if len(args) == 0 {
+			install_handlers(m, st, e, &v, nil, env, k)
+		} else {
+			go(st, args[0], env, push(k, Frame{kind = .Handle_Args, env = env, expr = e, idx = 1}))
+		}
+	}
+}
+
+@(private)
+handle_arg_exprs :: proc(v: ^syntax.Handle_E) -> [dynamic]^syntax.Expr {
+	args := make([dynamic]^syntax.Expr, context.temp_allocator)
+	for item in v.items {
+		if ref, ok := item.(syntax.Handler_Ref); ok do for a in ref.args do append(&args, a)
+	}
+	return args
+}
+
+@(private)
+eval_ident :: proc(m: ^Machine, e: ^syntax.Expr, v: ^syntax.Ident_E, env: ^Env) -> Value {
+	switch v.res {
+	case .Local, .Unresolved:
+		if p, ok := env_lookup(env, v.name); ok do return p^
+		fail(m, "Z0911", e.span, "internal: unbound variable `%s`", v.name)
+		return Unit_V{}
+	case .Global_Fn:
+		decl := m.fns[v.name]
+		c := new(Closure_V)
+		c^ = Closure_V{kind = .Global, decl = decl, name = v.name, caps = env.caps, arity = len(decl.params)}
+		return c
+	case .Global_Val:
+		if cached, ok := m.val_cache[v.name]; ok do return cached
+		l := m.vals[v.name]
+		val, ok := run(m, l.value, new_env(m, m.globals, nil), nil)
+		if !ok do return Unit_V{}
+		m.val_cache[v.name] = val
+		return val
+	case .Ctor:
+		arity := m.ctors[v.name]
+		if arity == 0 {
+			c := new(Ctor_V)
+			c.name = v.name
+			return c
+		}
+		c := new(Closure_V)
+		c^ = Closure_V{kind = .Ctor, name = v.name, arity = arity}
+		return c
+	case .Builtin:
+		c := new(Closure_V)
+		c^ = Closure_V{kind = .Builtin, name = v.name, arity = builtin_arity(v.name)}
+		return c
+	}
+	return Unit_V{}
+}
+
+@(private)
+continue_block :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, b: ^syntax.Block_E, i: int, env: ^Env, k: ^Frame) {
+	if i >= len(b.stmts) {
+		st.k = k
+		ret(st, Unit_V{})
+		return
+	}
+	last := i == len(b.stmts) - 1
+	switch s in b.stmts[i] {
+	case ^syntax.Expr:
+		if last {
+			go(st, s, env, k) // tail position: no frame
+		} else {
+			go(st, s, env, push(k, Frame{kind = .Seq, env = env, expr = e, idx = i + 1}))
+		}
+	case ^syntax.Let_S:
+		go(st, s.value, env, push(k, Frame{kind = .Let_Bind, env = env, expr = e, idx = i + 1, name = s.name}))
+	case ^syntax.Fn_Decl:
+		c := new(Closure_V)
+		lam := new(syntax.Lambda_E)
+		lam.params = s.params
+		lam.body = s.body
+		c^ = Closure_V{kind = .Lambda, lambda = lam, env = env, caps = env.caps, arity = len(s.params)}
+		env_define(env, s.name, c)
+		continue_block(m, st, e, b, i + 1, env, k)
+	}
+}
+
+// ---------------------------------------------------------------- apply
+
+@(private)
+apply_step :: proc(m: ^Machine, st: ^State) {
+	f := st.k
+	apply_frame(m, st, f)
+	recycle(f)
+}
+
+@(private)
+apply_frame :: proc(m: ^Machine, st: ^State, f: ^Frame) {
+	k := f.next
+	v := st.val
+	e := f.expr
+	st.k = k
+	switch f.kind {
+	case .Seq:
+		b := &e.v.(syntax.Block_E)
+		continue_block(m, st, e, b, f.idx, f.env, k)
+	case .Let_Bind:
+		b := &e.v.(syntax.Block_E)
+		let_s := b.stmts[f.idx - 1].(^syntax.Let_S)
+		if let_s.kind == .Assign {
+			if p, ok := env_lookup(f.env, let_s.name); ok do p^ = v
+		} else if let_s.name != "_" {
+			env_define(f.env, let_s.name, v)
+		}
+		continue_block(m, st, e, b, f.idx, f.env, k)
+	case .Interp:
+		parts := e.v.(syntax.Interp_E).parts
+		vals := fill(f, v, len(parts))
+		if f.idx < len(parts) {
+			go(st, parts[f.idx], f.env, push(k, Frame{kind = .Interp, env = f.env, expr = e, idx = f.idx + 1, vals = vals}))
+			return
+		}
+		b := strings.builder_make()
+		for x in vals do write_value(&b, x, true)
+		ret(st, strings.to_string(b))
+	case .List:
+		elems := e.v.(syntax.List_E).elems
+		vals := fill(f, v, len(elems))
+		if f.idx < len(elems) {
+			go(st, elems[f.idx], f.env, push(k, Frame{kind = .List, env = f.env, expr = e, idx = f.idx + 1, vals = vals}))
+			return
+		}
+		l := new(List_V)
+		l.items = vals
+		ret(st, l)
+	case .Rec_Spread:
+		r := e.v.(syntax.Record_E)
+		if len(r.fields) == 0 {
+			ret(st, v)
+			return
+		}
+		go(st, r.fields[0].value, f.env, push(k, Frame{kind = .Rec, env = f.env, expr = e, idx = 1, val = v}))
+	case .Rec:
+		r := e.v.(syntax.Record_E)
+		vals := fill(f, v, len(r.fields))
+		if f.idx < len(r.fields) {
+			go(st, r.fields[f.idx].value, f.env, push(k, Frame{kind = .Rec, env = f.env, expr = e, idx = f.idx + 1, vals = vals, val = f.val}))
+			return
+		}
+		spread: ^Record_V
+		if f.val != nil do spread = f.val.(^Record_V)
+		ret(st, build_record(spread, r.fields[:], vals))
+	case .Field:
+		fe := e.v.(syntax.Field_E)
+		rec, ok := v.(^Record_V)
+		if !ok {
+			fail(m, "Z0911", e.span, "internal: field access on a non-record")
+			return
+		}
+		fv, found := record_get(rec, fe.name)
+		if !found {
+			fail(m, "Z0911", e.span, "internal: missing field `%s`", fe.name)
+			return
+		}
+		ret(st, fv)
+	case .Index_Obj:
+		ie := e.v.(syntax.Index_E)
+		go(st, ie.index, f.env, push(k, Frame{kind = .Index_Idx, env = f.env, expr = e, val = v}))
+	case .Index_Idx:
+		l := f.val.(^List_V)
+		i := v.(i64)
+		if i < 0 || i >= i64(len(l.items)) {
+			fail(m, "Z0903", e.span, "index %d out of bounds for a list of length %d", i, len(l.items))
+			return
+		}
+		ret(st, l.items[i])
+	case .Bin_L:
+		be := e.v.(syntax.Binary_E)
+		if be.op == .And {
+			if !v.(bool) {ret(st, false); return}
+			go(st, be.rhs, f.env, k)
+			return
+		}
+		if be.op == .Or {
+			if v.(bool) {ret(st, true); return}
+			go(st, be.rhs, f.env, k)
+			return
+		}
+		go(st, be.rhs, f.env, push(k, Frame{kind = .Bin_R, env = f.env, expr = e, val = v}))
+	case .Bin_R:
+		be := e.v.(syntax.Binary_E)
+		r, ok := binary_op(m, be.op, f.val, v, e.span)
+		if ok do ret(st, r)
+	case .Unary:
+		ue := e.v.(syntax.Unary_E)
+		if ue.op == .Not {
+			ret(st, !v.(bool))
+			return
+		}
+		switch x in v {
+		case i64:
+			if x == min(i64) {
+				fail(m, "Z0901", e.span, "integer overflow negating %d", x)
+				return
+			}
+			ret(st, -x)
+		case f64:
+			ret(st, -x)
+		case Unit_V, bool, string, ^List_V, ^Record_V, ^Ctor_V, ^Closure_V, ^Cont_V:
+			fail(m, "Z0911", e.span, "internal: negation of a non-number")
+		}
+	case .If:
+		ie := e.v.(syntax.If_E)
+		if v.(bool) {
+			go(st, ie.then_b, f.env, k)
+		} else if ie.else_b != nil {
+			go(st, ie.else_b, f.env, k)
+		} else {
+			ret(st, Unit_V{})
+		}
+	case .Match:
+		me := e.v.(syntax.Match_E)
+		for arm in me.arms {
+			aenv := new_env(m, f.env, f.env.caps, 2)
+			if match_pattern(arm.pat, v, aenv) {
+				go(st, arm.body, aenv, k)
+				return
+			}
+		}
+		fail(m, "Z0909", e.span, "no match arm matched `%s` (a value from an older code generation?)", show(v))
+	case .Callee:
+		ce := &e.v.(syntax.Call_E)
+		if len(ce.args) == 0 {
+			apply_value(m, st, e, v, nil, f.env, k)
+			return
+		}
+		go(st, ce.args[0], f.env, push(k, Frame{kind = .Args, env = f.env, expr = e, idx = 1, val = v}))
+	case .Args:
+		ce := &e.v.(syntax.Call_E)
+		vals := fill(f, v, len(ce.args))
+		if f.idx < len(ce.args) {
+			go(st, ce.args[f.idx], f.env, push(k, Frame{kind = .Args, env = f.env, expr = e, idx = f.idx + 1, vals = vals, val = f.val}))
+			return
+		}
+		if ce.kind == .Value || ce.kind == .Unresolved || ce.kind == .Resume {
+			apply_value(m, st, e, f.val, vals, f.env, k)
+		} else {
+			dispatch_call(m, st, e, ce, vals, f.val, f.env, k)
+		}
+	case .Handle_Args:
+		he := &e.v.(syntax.Handle_E)
+		args := handle_arg_exprs(he)
+		vals := fill(f, v, len(args))
+		if f.idx < len(args) {
+			go(st, args[f.idx], f.env, push(k, Frame{kind = .Handle_Args, env = f.env, expr = e, idx = f.idx + 1, vals = vals}))
+			return
+		}
+		install_handlers(m, st, e, he, vals, f.env, k)
+	case .Prompt:
+		inst := f.inst
+		if inst.value_clause != nil {
+			cl := inst.value_clause
+			cenv := new_env(m, inst.env, inst.clause_caps)
+			if len(cl.params) > 0 do env_define(cenv, cl.params[0].name, v)
+			go(st, cl.body, cenv, k)
+			return
+		}
+		ret(st, v)
+	case .Return_Global:
+		ret(st, v)
+	}
+}
+
+@(private)
+build_record :: proc(spread: ^Record_V, fields: []syntax.Field_Init, vals: []Value) -> ^Record_V {
+	names: [dynamic]string
+	out: [dynamic]Value
+	if spread != nil {
+		for n, i in spread.names {
+			append(&names, n)
+			append(&out, spread.vals[i])
+		}
+	}
+	for fi, i in fields {
+		found := false
+		for n, j in names {
+			if n == fi.name {
+				out[j] = vals[i]
+				found = true
+				break
+			}
+		}
+		if !found {
+			append(&names, fi.name)
+			append(&out, vals[i])
+		}
+	}
+	// canonical order: sorted by name
+	idx := make([]int, len(names), context.temp_allocator)
+	for i in 0 ..< len(idx) do idx[i] = i
+	for i in 1 ..< len(idx) {
+		j := i
+		for j > 0 && names[idx[j - 1]] > names[idx[j]] {
+			idx[j - 1], idx[j] = idx[j], idx[j - 1]
+			j -= 1
+		}
+	}
+	r := new(Record_V)
+	r.names = make([]string, len(names))
+	r.vals = make([]Value, len(names))
+	for p, i in idx {
+		r.names[i] = names[p]
+		r.vals[i] = out[p]
+	}
+	return r
+}
+
+// ---------------------------------------------------------------- calls
+
+@(private)
+dispatch_call :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, ce: ^syntax.Call_E, args: []Value, callee: Value, env: ^Env, k: ^Frame) {
+	switch ce.kind {
+	case .Global:
+		decl, ok := m.fns[ce.target]
+		if !ok {
+			fail(m, "Z0911", e.span, "internal: unknown function `%s`", ce.target)
+			return
+		}
+		// A direct call: the callee receives the caller's capabilities.
+		call_decl(m, st, decl, args, env.caps, k)
+	case .Ctor:
+		c := new(Ctor_V)
+		c.name = ce.target
+		c.args = args
+		st.k = k
+		ret(st, c)
+	case .Builtin:
+		v, ok := call_builtin(m, ce.target, args, e.span)
+		if ok {
+			st.k = k
+			ret(st, v)
+		}
+	case .Op:
+		perform(m, st, e, ce.effect, ce.op, args, env, k)
+	case .Value, .Unresolved, .Resume:
+		apply_value(m, st, e, callee, args, env, k)
+	}
+}
+
+@(private)
+call_decl :: proc(m: ^Machine, st: ^State, decl: ^syntax.Fn_Decl, args: []Value, caps: ^Caps, k: ^Frame) {
+	fenv := new_env(m, m.globals, caps, len(decl.params))
+	for p, i in decl.params do env_define(fenv, p.name, args[i])
+	go(st, decl.body, fenv, k)
+}
+
+@(private)
+apply_value :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, f: Value, args: []Value, env: ^Env, k: ^Frame) {
+	switch fv in f {
+	case ^Closure_V:
+		switch fv.kind {
+		case .Lambda:
+			// captured capabilities, plus latent effects supplied by this caller
+			caps := fv.caps
+			for label in fv.lambda.latent {
+				if inst := lookup_cap(env.caps, label); inst != nil do caps = push_cap(caps, label, inst)
+			}
+			lenv := new_env(m, fv.env, caps, len(fv.lambda.params))
+			for p, i in fv.lambda.params do env_define(lenv, p.name, i < len(args) ? args[i] : Unit_V{})
+			go(st, fv.lambda.body, lenv, k)
+		case .Global:
+			call_decl(m, st, fv.decl, args, fv.caps, k)
+		case .Builtin:
+			v, ok := call_builtin(m, fv.name, args, e.span)
+			if ok {
+				st.k = k
+				ret(st, v)
+			}
+		case .Ctor:
+			c := new(Ctor_V)
+			c.name = fv.name
+			c.args = args
+			st.k = k
+			ret(st, c)
+		case .Op:
+			fail(m, "Z0911", e.span, "internal: op closure")
+		}
+	case ^Cont_V:
+		resume(m, st, fv, len(args) > 0 ? args[0] : Unit_V{}, k)
+	case Unit_V, i64, f64, bool, string, ^List_V, ^Record_V, ^Ctor_V:
+		fail(m, "Z0911", e.span, "internal: calling a non-function value `%s`", show(f))
+	}
+}
+
+// ---------------------------------------------------------------- effects
+
+@(private)
+install_handlers :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, he: ^syntax.Handle_E, args: []Value, env: ^Env, k: ^Frame) {
+	insts: [dynamic]^Instance
+	arg_i := 0
+	inline: map[string]^Instance
+	value_clause: ^syntax.Clause
+	for item in he.items {
+		switch it in item {
+		case syntax.Handler_Ref:
+			hd := m.handlers[it.name]
+			inst := new(Instance)
+			inst.effect = hd.effect.v.(syntax.Named_T).name
+			henv := new_env(m, m.globals, nil)
+			for p in hd.params {
+				env_define(henv, p.name, args[arg_i])
+				arg_i += 1
+			}
+			inst.env = henv
+			for cl in hd.clauses {
+				if cl.op == "value" do inst.value_clause = cl // `value` is reserved: never an op
+				else do inst.clauses[cl.op] = cl
+			}
+			append(&insts, inst)
+		case ^syntax.Clause:
+			if it.effect == "" {
+				value_clause = it
+				continue
+			}
+			inst, ok := inline[it.effect]
+			if !ok {
+				inst = new(Instance)
+				inst.effect = it.effect
+				inst.env = env
+				inline[it.effect] = inst
+				append(&insts, inst)
+			}
+			inst.clauses[it.op] = it
+		}
+	}
+	// capabilities: the body sees all instances; each instance's clauses see the outer
+	// context plus its siblings (dependency wiring), never itself (deep handlers).
+	body_caps := env.caps
+	for inst in insts do body_caps = push_cap(body_caps, inst.effect, inst)
+	for inst in insts {
+		caps := env.caps
+		for other in insts do if other != inst do caps = push_cap(caps, other.effect, other)
+		inst.clause_caps = caps
+	}
+	// An inline `value` clause gets its own innermost prompt: it transforms normal results
+	// only, and runs in the handle-site environment.
+	if value_clause != nil {
+		vi := new(Instance)
+		vi.env = env
+		vi.clause_caps = env.caps
+		vi.value_clause = value_clause
+		inject_at(&insts, 0, vi)
+	}
+	// prompts: outermost first, so insts[0] (carrying the value clause) is innermost
+	kk := k
+	for i := len(insts) - 1; i >= 0; i -= 1 {
+		kk = push(kk, Frame{kind = .Prompt, inst = insts[i], expr = e, idx = int(m.serial)})
+	}
+	benv := new_env(m, env, body_caps)
+	go(st, he.body, benv, kk)
+}
+
+@(private)
+perform :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, effect, op: string, args: []Value, env: ^Env, k: ^Frame) {
+	inst := lookup_cap(env.caps, effect)
+	if inst == nil {
+		fail(m, "Z0907", e.span, "`%s.%s` performed with no handler in scope", effect, op)
+		return
+	}
+	if inst.native {
+		v, ok := native_op(m, effect, op, args, e.span)
+		if ok {
+			st.k = k
+			ret(st, v)
+		}
+		return
+	}
+	cl, ok := inst.clauses[op]
+	if !ok {
+		fail(m, "Z0911", e.span, "internal: handler for `%s` has no clause `%s`", effect, op)
+		return
+	}
+	cenv := new_env(m, inst.env, inst.clause_caps)
+	for p, i in cl.params do env_define(cenv, p.name, args[i])
+	if cl.resume == "" && !cl.abortive {
+		// tail-resumptive: runs like a call and returns to the perform site
+		go(st, cl.body, cenv, k)
+		return
+	}
+	// find the prompt of this instance
+	prompt: ^Frame
+	for f := k; f != nil; f = f.next {
+		if f.kind == .Prompt && f.inst == inst {
+			prompt = f
+			break
+		}
+	}
+	if prompt == nil {
+		fail(m, "Z0907", e.span, "`%s.%s` was performed after its handler finished (a control effect escaped its `handle`)", effect, op)
+		return
+	}
+	if cl.abortive {
+		go(st, cl.body, cenv, prompt.next)
+		return
+	}
+	cont := capture(m, k, prompt)
+	env_define(cenv, cl.resume, cont)
+	go(st, cl.body, cenv, prompt.next)
+}
+
+// Freezes frames from `k` down to and including `prompt`.
+@(private)
+capture :: proc(m: ^Machine, k: ^Frame, prompt: ^Frame) -> ^Cont_V {
+	frames: [dynamic]Frame
+	for f := k; f != nil; f = f.next {
+		append(&frames, f^)
+		if f == prompt do break
+	}
+	c := new(Cont_V)
+	c.serial = u64(prompt.idx)
+	// snapshot young environments so later mutation by the running clause can't leak in
+	memo := make(map[^Env]^Env)
+	for &f in frames {
+		f.env = copy_env(m, f.env, c.serial, &memo)
+		if f.vals != nil do f.vals = slice.clone(f.vals)
+	}
+	c.frames = frames[:]
+	return c
+}
+
+@(private)
+copy_env :: proc(m: ^Machine, e: ^Env, serial: u64, memo: ^map[^Env]^Env) -> ^Env {
+	if e == nil || e.serial <= serial do return e
+	if n, ok := memo[e]; ok do return n
+	n := new(Env)
+	memo[e] = n
+	m.serial += 1
+	n.serial = m.serial
+	n.caps = e.caps
+	n.parent = copy_env(m, e.parent, serial, memo)
+	n.names = slice.clone_to_dynamic(e.names[:])
+	n.vals = slice.clone_to_dynamic(e.vals[:])
+	return n
+}
+
+// Thaws a fresh copy of the continuation on top of `k` and delivers `v` to it.
+@(private)
+resume :: proc(m: ^Machine, st: ^State, c: ^Cont_V, v: Value, k: ^Frame) {
+	memo := make(map[^Env]^Env)
+	top := k
+	for i := len(c.frames) - 1; i >= 0; i -= 1 {
+		f := c.frames[i]
+		f.env = copy_env(m, f.env, c.serial, &memo)
+		if f.vals != nil do f.vals = slice.clone(f.vals)
+		f.next = top
+		if f.kind == .Prompt do f.idx = int(m.serial) // re-installed prompt: younger serial
+		n := new(Frame)
+		n^ = f
+		top = n
+	}
+	st.k = top
+	ret(st, v)
+}
+
+// ---------------------------------------------------------------- patterns
+
+match_pattern :: proc(p: ^syntax.Pattern, v: Value, env: ^Env) -> bool {
+	switch pv in p.v {
+	case syntax.Wild_P:
+		return true
+	case syntax.Bind_P:
+		env_define(env, pv.name, v)
+		return true
+	case syntax.Int_P:
+		x, ok := v.(i64)
+		return ok && x == pv.value
+	case syntax.Str_P:
+		x, ok := v.(string)
+		return ok && x == pv.value
+	case syntax.Bool_P:
+		x, ok := v.(bool)
+		return ok && x == pv.value
+	case syntax.Unit_P:
+		return true
+	case syntax.Ctor_P:
+		c, ok := v.(^Ctor_V)
+		if !ok || c.name != pv.name do return false
+		for a, i in pv.args {
+			if i >= len(c.args) || !match_pattern(a, c.args[i], env) do return false
+		}
+		return true
+	case syntax.Record_P:
+		r, ok := v.(^Record_V)
+		if !ok do return false
+		for f in pv.fields {
+			fv, found := record_get(r, f.name)
+			if !found || !match_pattern(f.pat, fv, env) do return false
+		}
+		return true
+	case syntax.List_P:
+		l, ok := v.(^List_V)
+		if !ok do return false
+		if pv.rest == nil && len(l.items) != len(pv.elems) do return false
+		if len(l.items) < len(pv.elems) do return false
+		for x, i in pv.elems do if !match_pattern(x, l.items[i], env) do return false
+		if pv.rest != nil {
+			rest := new(List_V)
+			rest.items = l.items[len(pv.elems):]
+			return match_pattern(pv.rest, rest, env)
+		}
+		return true
+	}
+	return false
+}
+
+// ---------------------------------------------------------------- operators
+
+@(private)
+binary_op :: proc(m: ^Machine, op: syntax.Tok, a, b: Value, span: diag.Span) -> (Value, bool) {
+	#partial switch op {
+	case .Eq:  return values_equal(a, b), true
+	case .Neq: return !values_equal(a, b), true
+	case .Lt:  return compare(a, b) < 0, true
+	case .Le:  return compare(a, b) <= 0, true
+	case .Gt:  return compare(a, b) > 0, true
+	case .Ge:  return compare(a, b) >= 0, true
+	case .PlusPlus:
+		if x, ok := a.(string); ok do return strings.concatenate({x, b.(string)}), true
+		la := a.(^List_V)
+		lb := b.(^List_V)
+		l := new(List_V)
+		items := make([]Value, len(la.items) + len(lb.items))
+		copy(items, la.items)
+		copy(items[len(la.items):], lb.items)
+		l.items = items
+		return l, true
+	case .PlusWrap:  return a.(i64) + b.(i64), true
+	case .MinusWrap: return a.(i64) - b.(i64), true
+	case .StarWrap:  return a.(i64) * b.(i64), true
+	}
+	if x, ok := a.(i64); ok {
+		y := b.(i64)
+		#partial switch op {
+		case .Plus:
+			r, of := intrinsics.overflow_add(x, y)
+			if of {fail(m, "Z0901", span, "integer overflow: %d + %d", x, y); return nil, false}
+			return r, true
+		case .Minus:
+			r, of := intrinsics.overflow_sub(x, y)
+			if of {fail(m, "Z0901", span, "integer overflow: %d - %d", x, y); return nil, false}
+			return r, true
+		case .Star:
+			r, of := intrinsics.overflow_mul(x, y)
+			if of {fail(m, "Z0901", span, "integer overflow: %d * %d", x, y); return nil, false}
+			return r, true
+		case .Slash, .Percent:
+			if y == 0 {fail(m, "Z0902", span, "division by zero"); return nil, false}
+			if x == min(i64) && y == -1 {fail(m, "Z0901", span, "integer overflow: %d / -1", x); return nil, false}
+			return op == .Slash ? x / y : x % y, true
+		}
+	}
+	x := a.(f64)
+	y := b.(f64)
+	#partial switch op {
+	case .Plus:    return x + y, true
+	case .Minus:   return x - y, true
+	case .Star:    return x * y, true
+	case .Slash:   return x / y, true
+	case .Percent: return math.mod(x, y), true
+	}
+	fail(m, "Z0911", span, "internal: unknown operator")
+	return nil, false
+}

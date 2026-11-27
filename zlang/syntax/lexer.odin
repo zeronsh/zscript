@@ -1,0 +1,358 @@
+package syntax
+
+import "../diag"
+import "core:fmt"
+
+Span :: diag.Span
+
+Tok :: enum u8 {
+	EOF,
+	Newline,
+	Ident,   // lowercase-initial: values
+	Upper,   // capital-initial: types, effects, constructors, handlers
+	Int,
+	Float,
+	String,
+	// 12 keywords
+	Fn, Do, End, If, Then, Else, Match, With, Type, Effect, Handler, Handle,
+	// literal / operator words
+	True, False, And, Or, Not,
+	// punctuation
+	LParen, RParen, LBracket, RBracket, LBrace, RBrace,
+	Comma, Colon, Dot, DotDot, DotDotEq, Ellipsis,
+	Arrow, FatArrow, Assign,
+	Eq, Neq, Lt, Le, Gt, Ge,
+	Plus, Minus, Star, Slash, Percent, PlusPlus,
+	PlusWrap, MinusWrap, StarWrap,
+	Pipe, Bang, Question, Hash,
+	// foreign tokens: lexed so the parser can explain them precisely
+	PlusAssign, MinusAssign, StarAssign, SlashAssign,
+}
+
+Token :: struct {
+	kind: Tok,
+	span: Span,
+}
+
+keyword :: proc(w: string) -> (Tok, bool) {
+	switch w {
+	case "fn":      return .Fn, true
+	case "do":      return .Do, true
+	case "end":     return .End, true
+	case "if":      return .If, true
+	case "then":    return .Then, true
+	case "else":    return .Else, true
+	case "match":   return .Match, true
+	case "with":    return .With, true
+	case "type":    return .Type, true
+	case "effect":  return .Effect, true
+	case "handler": return .Handler, true
+	case "handle":  return .Handle, true
+	case "true":    return .True, true
+	case "false":   return .False, true
+	case "and":     return .And, true
+	case "or":      return .Or, true
+	case "not":     return .Not, true
+	}
+	return .EOF, false
+}
+
+tok_text :: proc(k: Tok) -> string {
+	#partial switch k {
+	case .EOF:       return "end of file"
+	case .Newline:   return "newline"
+	case .Ident:     return "identifier"
+	case .Upper:     return "capitalized name"
+	case .Int:       return "integer"
+	case .Float:     return "float"
+	case .String:    return "string"
+	case .Fn:        return "`fn`"
+	case .Do:        return "`do`"
+	case .End:       return "`end`"
+	case .If:        return "`if`"
+	case .Then:      return "`then`"
+	case .Else:      return "`else`"
+	case .Match:     return "`match`"
+	case .With:      return "`with`"
+	case .Type:      return "`type`"
+	case .Effect:    return "`effect`"
+	case .Handler:   return "`handler`"
+	case .Handle:    return "`handle`"
+	case .LParen:    return "`(`"
+	case .RParen:    return "`)`"
+	case .LBracket:  return "`[`"
+	case .RBracket:  return "`]`"
+	case .LBrace:    return "`{`"
+	case .RBrace:    return "`}`"
+	case .Comma:     return "`,`"
+	case .Colon:     return "`:`"
+	case .Dot:       return "`.`"
+	case .Arrow:     return "`->`"
+	case .FatArrow:  return "`=>`"
+	case .Assign:    return "`=`"
+	case .Pipe:      return "`|`"
+	case .Bang:      return "`!`"
+	}
+	return fmt.tprintf("`%v`", k)
+}
+
+Lexer :: struct {
+	src:  string,
+	pos:  int,
+	toks: [dynamic]Token,
+	sink: ^diag.Sink,
+	base: u32, // offset added to spans (used when lexing interpolation fragments)
+}
+
+is_ident_start :: proc(c: u8) -> bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+is_ident_char :: proc(c: u8) -> bool {
+	return is_ident_start(c) || (c >= '0' && c <= '9')
+}
+is_digit :: proc(c: u8) -> bool {return c >= '0' && c <= '9'}
+
+lex :: proc(src: string, sink: ^diag.Sink, base: u32 = 0) -> [dynamic]Token {
+	l := Lexer{src = src, sink = sink, base = base}
+	for {
+		if !lex_one(&l) do break
+	}
+	push(&l, .EOF, len(src), len(src))
+	return l.toks
+}
+
+@(private)
+push :: proc(l: ^Lexer, k: Tok, lo, hi: int) {
+	if k == .Newline {
+		n := len(l.toks)
+		if n == 0 || l.toks[n - 1].kind == .Newline do return
+	}
+	append(&l.toks, Token{k, Span{u32(lo) + l.base, u32(hi) + l.base}})
+}
+
+@(private)
+sp :: proc(l: ^Lexer, lo, hi: int) -> Span {
+	return Span{u32(lo) + l.base, u32(hi) + l.base}
+}
+
+@(private)
+peek_at :: proc(l: ^Lexer, off: int) -> u8 {
+	i := l.pos + off
+	if i < len(l.src) do return l.src[i]
+	return 0
+}
+
+// Returns false at end of input.
+@(private)
+lex_one :: proc(l: ^Lexer) -> bool {
+	src := l.src
+	if l.pos >= len(src) do return false
+	c := src[l.pos]
+	start := l.pos
+
+	switch {
+	case c == ' ' || c == '\t' || c == '\r':
+		l.pos += 1
+	case c == '\n':
+		push(l, .Newline, start, start + 1)
+		l.pos += 1
+	case c == '-' && peek_at(l, 1) == '-':
+		for l.pos < len(src) && src[l.pos] != '\n' do l.pos += 1
+	case c == '/' && peek_at(l, 1) == '/':
+		e := l.pos
+		for e < len(src) && src[e] != '\n' do e += 1
+		d := diag.error(l.sink, "Z0104", sp(l, start, start + 2), "Zlang comments start with `--`, not `//`")
+		diag.with_fix(d, "use `--`", sp(l, start, start + 2), "--")
+		l.pos = e
+	case c == '/' && peek_at(l, 1) == '*':
+		e := l.pos + 2
+		for e + 1 < len(src) && !(src[e] == '*' && src[e + 1] == '/') do e += 1
+		e = min(e + 2, len(src))
+		d := diag.error(l.sink, "Z0104", sp(l, start, e), "Zlang has no block comments; use `--` on each line")
+		diag.with_help(d, "prefix each line with `--`")
+		l.pos = e
+	case c == ';':
+		d := diag.error(l.sink, "Z0105", sp(l, start, start + 1), "Zlang does not use semicolons; a newline ends an expression")
+		diag.with_fix(d, "remove the semicolon", sp(l, start, start + 1), "")
+		push(l, .Newline, start, start + 1)
+		l.pos += 1
+	case is_ident_start(c):
+		for l.pos < len(src) && is_ident_char(src[l.pos]) do l.pos += 1
+		word := src[start:l.pos]
+		if k, ok := keyword(word); ok {
+			push(l, k, start, l.pos)
+		} else if c >= 'A' && c <= 'Z' {
+			push(l, .Upper, start, l.pos)
+		} else {
+			push(l, .Ident, start, l.pos)
+		}
+	case is_digit(c):
+		lex_number(l)
+	case c == '"':
+		lex_string(l)
+	case:
+		lex_punct(l)
+	}
+	return true
+}
+
+@(private)
+lex_number :: proc(l: ^Lexer) {
+	src := l.src
+	start := l.pos
+	is_float := false
+	if src[l.pos] == '0' && (peek_at(l, 1) == 'x' || peek_at(l, 1) == 'b') {
+		l.pos += 2
+		for l.pos < len(src) && (is_ident_char(src[l.pos])) do l.pos += 1
+		push(l, .Int, start, l.pos)
+		return
+	}
+	for l.pos < len(src) && (is_digit(src[l.pos]) || src[l.pos] == '_') do l.pos += 1
+	if l.pos < len(src) && src[l.pos] == '.' && is_digit(peek_at(l, 1)) {
+		is_float = true
+		l.pos += 1
+		for l.pos < len(src) && (is_digit(src[l.pos]) || src[l.pos] == '_') do l.pos += 1
+	}
+	if l.pos < len(src) && (src[l.pos] == 'e' || src[l.pos] == 'E') {
+		n := peek_at(l, 1)
+		if is_digit(n) || ((n == '-' || n == '+') && is_digit(peek_at(l, 2))) {
+			is_float = true
+			l.pos += 2
+			for l.pos < len(src) && is_digit(src[l.pos]) do l.pos += 1
+		}
+	}
+	push(l, is_float ? .Float : .Int, start, l.pos)
+}
+
+@(private)
+lex_string :: proc(l: ^Lexer) {
+	src := l.src
+	start := l.pos
+	l.pos += 1
+	depth := 0 // interpolation brace depth
+	for l.pos < len(src) {
+		c := src[l.pos]
+		if depth == 0 {
+			if c == '"' {
+				l.pos += 1
+				push(l, .String, start, l.pos)
+				return
+			}
+			if c == '\\' {l.pos += 2; continue}
+			if c == '\n' do break
+			if c == '{' {
+				if peek_at(l, 1) == '{' {l.pos += 2; continue}
+				depth = 1
+			}
+			l.pos += 1
+		} else {
+			// inside an interpolation: skip nested strings, track braces
+			if c == '"' {
+				l.pos += 1
+				for l.pos < len(src) && src[l.pos] != '"' && src[l.pos] != '\n' {
+					if src[l.pos] == '\\' do l.pos += 1
+					l.pos += 1
+				}
+				l.pos += 1
+				continue
+			}
+			if c == '{' do depth += 1
+			if c == '}' do depth -= 1
+			if c == '\n' do break
+			l.pos += 1
+		}
+	}
+	d := diag.error(l.sink, "Z0102", sp(l, start, l.pos), "unterminated string literal")
+	diag.with_help(d, "close the string with `\"` on the same line")
+	push(l, .String, start, l.pos)
+}
+
+@(private)
+foreign_op :: proc(l: ^Lexer, start, n: int, msg, replacement: string, k: Tok) {
+	d := diag.error(l.sink, "Z0103", sp(l, start, start + n), "%s", msg)
+	diag.with_fix(d, fmt.tprintf("use `%s`", replacement), sp(l, start, start + n), replacement)
+	push(l, k, start, start + n)
+	l.pos += n
+}
+
+@(private)
+lex_punct :: proc(l: ^Lexer) {
+	c := l.src[l.pos]
+	c1 := peek_at(l, 1)
+	c2 := peek_at(l, 2)
+	s := l.pos
+	one :: proc(l: ^Lexer, k: Tok, n: int) {
+		push(l, k, l.pos, l.pos + n)
+		l.pos += n
+	}
+	switch c {
+	case '(': one(l, .LParen, 1)
+	case ')': one(l, .RParen, 1)
+	case '[': one(l, .LBracket, 1)
+	case ']': one(l, .RBracket, 1)
+	case '{': one(l, .LBrace, 1)
+	case '}': one(l, .RBrace, 1)
+	case ',': one(l, .Comma, 1)
+	case ':': one(l, .Colon, 1)
+	case '?': one(l, .Question, 1)
+	case '#': one(l, .Hash, 1)
+	case '.':
+		if c1 == '.' && c2 == '.' do one(l, .Ellipsis, 3)
+		else if c1 == '.' && c2 == '=' do one(l, .DotDotEq, 3)
+		else if c1 == '.' do one(l, .DotDot, 2)
+		else do one(l, .Dot, 1)
+	case '-':
+		if c1 == '>' do one(l, .Arrow, 2)
+		else if c1 == '%' do one(l, .MinusWrap, 2)
+		else if c1 == '=' do one(l, .MinusAssign, 2)
+		else if c1 == '-' do one(l, .Minus, 1) // unreachable: `--` is a comment
+		else do one(l, .Minus, 1)
+	case '+':
+		if c1 == '+' do one(l, .PlusPlus, 2)
+		else if c1 == '%' do one(l, .PlusWrap, 2)
+		else if c1 == '=' do one(l, .PlusAssign, 2)
+		else do one(l, .Plus, 1)
+	case '*':
+		if c1 == '%' do one(l, .StarWrap, 2)
+		else if c1 == '=' do one(l, .StarAssign, 2)
+		else do one(l, .Star, 1)
+	case '/':
+		if c1 == '=' do one(l, .SlashAssign, 2)
+		else do one(l, .Slash, 1)
+	case '%': one(l, .Percent, 1)
+	case '=':
+		if c1 == '=' && c2 == '=' do foreign_op(l, s, 3, "Zlang equality is `==` (it is always structural; there is no `===`)", "==", .Eq)
+		else if c1 == '=' do one(l, .Eq, 2)
+		else if c1 == '>' do one(l, .FatArrow, 2)
+		else do one(l, .Assign, 1)
+	case '!':
+		if c1 == '=' && c2 == '=' do foreign_op(l, s, 3, "Zlang inequality is `!=` (there is no `!==`)", "!=", .Neq)
+		else if c1 == '=' do one(l, .Neq, 2)
+		else do one(l, .Bang, 1)
+	case '<':
+		if c1 == '=' do one(l, .Le, 2)
+		else do one(l, .Lt, 1)
+	case '>':
+		if c1 == '=' do one(l, .Ge, 2)
+		else do one(l, .Gt, 1)
+	case '&':
+		if c1 == '&' do foreign_op(l, s, 2, "Zlang uses `and`, not `&&`", "and", .And)
+		else {
+			diag.error(l.sink, "Z0101", sp(l, s, s + 1), "unexpected character `&`")
+			l.pos += 1
+		}
+	case '|':
+		if c1 == '|' do foreign_op(l, s, 2, "Zlang uses `or`, not `||`", "or", .Or)
+		else do one(l, .Pipe, 1)
+	case '\'':
+		d := diag.error(l.sink, "Z0102", sp(l, s, s + 1), "strings use double quotes in Zlang")
+		diag.with_help(d, "write \"text\" instead of 'text'")
+		e := l.pos + 1
+		for e < len(l.src) && l.src[e] != '\'' && l.src[e] != '\n' do e += 1
+		l.pos = min(e + 1, len(l.src))
+		push(l, .String, s, l.pos)
+	case:
+		diag.error(l.sink, "Z0101", sp(l, s, s + 1), "unexpected character `%c`", rune(c))
+		l.pos += 1
+	}
+}
