@@ -123,6 +123,7 @@ Checker :: struct {
 	user_file:    int,
 	cur_file:     int,
 	pending_members: [dynamic]Pending_Member,
+	syntax_broken: map[int]bool, // files with lexer/parser errors
 	file_prefix:  map[int]string,            // file → key prefix of its fns and values ("" for the main file)
 	aliases:      map[int]map[string]string, // file → import alias → module prefix
 	exports:      map[string]map[string]bool, // module prefix → exported names (absent = everything)
@@ -184,6 +185,8 @@ push_scope :: proc(c: ^Checker) -> int {return len(c.locals)}
 pop_scope :: proc(c: ^Checker, mark: int) {
 	for i in mark ..< len(c.locals) {
 		l := c.locals[i]
+		// in a file with syntax errors, "unused" is usually a recovery artifact: stay quiet
+		if c.syntax_broken[c.cur_file] do continue
 		if !l.used && !l.is_param && !l.is_resume && len(l.name) > 0 && l.name[0] != '_' && l.name[0] != '$' {
 			d := err(c, "Z0205", l.span, "unused variable `%s`", l.name)
 			diag.with_help(d, "remove it, or rename it to `_%s` to discard the value on purpose", l.name)
@@ -564,6 +567,9 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 	c.user_file = user_file
 	c.root_effects = ROOT_EFFECTS
 	register_builtins(c)
+	for d in c.sink.diags {
+		if d.severity == .Error && len(d.code) >= 3 && d.code[:3] == "Z01" do c.syntax_broken[d.file] = true
+	}
 	for m in modules do register_decls(c, m)
 	for m in modules do resolve_type_decls(c, m)
 	for m in modules do resolve_effect_decls(c, m)

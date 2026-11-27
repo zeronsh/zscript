@@ -60,7 +60,12 @@ Defect :: struct {
 }
 
 VM :: struct {
-	p:         ^Program,
+	p:         ^Program, // the current generation
+	programs:  [dynamic]^Program, // every generation loaded (old code may still be running)
+	slots:     map[string]int,    // fn key → slot
+	slot_latest: [dynamic]^Proto, // slot → newest code
+	reload_hook: proc(vm: ^VM),  // called between fibers and periodically (hot reload)
+	stream_out:  bool,           // write Console output straight to stdout (else buffer it)
 	regs:      []Val,
 	frames:    [dynamic]Frame,
 	out:       strings.Builder,
@@ -68,13 +73,61 @@ VM :: struct {
 	fuel:      i64,
 	steps:     i64,
 	root_caps: ^Caps,
-	val_cache: []Val,
-	val_state: []u8, // 0 = not computed, 1 = computing, 2 = done
 	serial:    u64,
 	high_water: int, // highest register window end since the last collection
 	scratch:   [dynamic]Val,
 	safepoints: int,
 	sched:     Sched,
+}
+
+// Gives every top-level fn of `p` a slot (new keys get new slots) and makes it the newest.
+load_slots :: proc(vm: ^VM, p: ^Program) {
+	append(&vm.programs, p)
+	for pr, id in p.fns {
+		key := pr.name
+		slot, ok := vm.slots[key]
+		if !ok {
+			slot = len(vm.slot_latest)
+			vm.slots[key] = slot
+			append(&vm.slot_latest, pr)
+		}
+		pr.slot = slot
+		vm.slot_latest[slot] = pr
+		_ = id
+	}
+}
+
+Reload_Report :: struct {
+	updated:    int, // bodies that changed with the same signature: running code picks them up
+	signature:  int, // signature changed: existing callers keep the old version
+	added:      int,
+}
+
+// Publishes a new generation (spec §11.3). Calls from any generation reach a function's
+// newest body when its interface is unchanged; otherwise they stay on their own generation.
+reload :: proc(vm: ^VM, np: ^Program) -> Reload_Report {
+	r: Reload_Report
+	np.gen = vm.p.gen + 1
+	for pr in np.fns {
+		if slot, ok := vm.slots[pr.name]; ok {
+			old := vm.slot_latest[slot]
+			if old.iface != pr.iface do r.signature += 1
+			else if old.body_hash != pr.body_hash do r.updated += 1
+		} else {
+			r.added += 1
+		}
+	}
+	load_slots(vm, np)
+	vm.p = np
+	return r
+}
+
+// The code a call to `pr` (as compiled in its caller's generation) should run now.
+@(private)
+resolve_fn :: #force_inline proc(vm: ^VM, pr: ^Proto) -> ^Proto {
+	latest := vm.slot_latest[pr.slot]
+	if latest.iface == pr.iface do return latest
+	return pr
 }
 
 @(private)
@@ -104,11 +157,10 @@ STACK_REGS :: 1 << 20 // 16 MiB of registers; exceeding it is a defect, never co
 
 vm_init :: proc(vm: ^VM, p: ^Program) {
 	vm.p = p
+	load_slots(vm, p)
 	vm.regs = make([]Val, STACK_REGS)
 	vm.out = strings.builder_make()
 	vm.fuel = -1
-	vm.val_cache = make([]Val, len(p.vals))
-	vm.val_state = make([]u8, len(p.vals))
 	heap.perm_mode = true
 	console := gc_new(Inst, .Inst)
 	console^ = Inst{effect = "Console", native = true}
@@ -186,7 +238,7 @@ run_fn :: proc(vm: ^VM, key: string) -> (Val, bool) {
 		fail(vm, "Z0910", "no function `%s`", key)
 		return UNIT, false
 	}
-	return run_main_fiber(vm, vm.p.fns[id], vm.root_caps)
+	return run_main_fiber(vm, resolve_fn(vm, vm.p.fns[id]), vm.root_caps)
 }
 
 run_proto :: proc(vm: ^VM, proto: ^Proto, caps: ^Caps) -> (Val, bool) {
@@ -200,15 +252,18 @@ run_proto :: proc(vm: ^VM, proto: ^Proto, caps: ^Caps) -> (Val, bool) {
 
 @(private)
 run :: proc(vm: ^VM) -> Val {
-	p := vm.p
 	regs := vm.regs
 	for {
 		if vm.defect != nil do return UNIT
 		gc_safepoint(vm)
 		vm.safepoints += 1
-		if vm.safepoints & 4095 == 0 do free_all(context.temp_allocator)
+		if vm.safepoints & 4095 == 0 {
+			free_all(context.temp_allocator)
+			if vm.reload_hook != nil do vm.reload_hook(vm)
+		}
 		fi := len(vm.frames) - 1
 		f := &vm.frames[fi]
+		p := f.proto.prog // each frame runs against its own generation's tables
 		code := f.proto.code[:]
 		base := f.base
 		pc := f.pc
@@ -246,25 +301,25 @@ run :: proc(vm: ^VM) -> Val {
 				regs[a] = vbool(ins.b != 0)
 			case .LoadGFn:
 				c := gc_new(Clo_O, .Clo)
-				c^ = Clo_O{kind = .Global, proto = p.fns[ins.b], caps = f.caps, arity = p.fns[ins.b].nparams}
+				c^ = Clo_O{kind = .Global, proto = resolve_fn(vm, p.fns[ins.b]), caps = f.caps, arity = p.fns[ins.b].nparams}
 				regs[a] = vptr(.Clo, c)
 			case .LoadGVal:
 				id := int(ins.b)
-				if vm.val_state[id] != 2 {
-					if vm.val_state[id] == 1 {
+				if p.val_state[id] != 2 {
+					if p.val_state[id] == 1 {
 						f.pc = pc
 						fail(vm, "Z0913", "top-level value `%s` depends on itself", p.vals[id].name)
 						return UNIT
 					}
-					vm.val_state[id] = 1
+					p.val_state[id] = 1
 					f.pc = pc
 					v, ok := run_proto(vm, p.vals[id], nil)
 					if !ok do return UNIT
-					vm.val_cache[id] = v
-					vm.val_state[id] = 2
+					p.val_cache[id] = v
+					p.val_state[id] = 2
 					f = &vm.frames[fi] // frames may have grown and moved
 				}
-				regs[a] = vm.val_cache[id]
+				regs[a] = p.val_cache[id]
 			case .LoadBuiltin:
 				c := gc_new(Clo_O, .Clo)
 				c^ = Clo_O{kind = .Builtin, builtin = int(ins.b), arity = builtin_arity(p.builtins[ins.b])}
@@ -400,7 +455,7 @@ run :: proc(vm: ^VM) -> Val {
 				r := as_rec(regs[base + int(ins.b)])
 				name := as_str(f.proto.consts[ins.c])
 				v, ok := rec_get(r, name)
-				if !ok {f.pc = pc; fail(vm, "Z0911", "internal: missing field `%s`", name); return UNIT}
+				if !ok {f.pc = pc; fail(vm, "Z0909", "record has no field `%s` (a value from an older code generation? reload changed its type)", name); return UNIT}
 				regs[a] = v
 			case .NewCtor:
 				info := p.ctors[ins.b]
@@ -433,7 +488,7 @@ run :: proc(vm: ^VM) -> Val {
 				for i in 0 ..< int(ins.c) do write_val(&sb, regs[base + int(ins.b) + i], true)
 				regs[a] = vstr(strings.to_string(sb))
 			case .Call:
-				callee := p.fns[ins.b]
+				callee := resolve_fn(vm, p.fns[ins.b])
 				nb := base + int(ins.c)
 				if nb + callee.nregs + 1 >= len(regs) {f.pc = pc; fail(vm, "Z0912", "stack overflow (recursion too deep)"); return UNIT}
 				f.pc = pc
@@ -441,7 +496,7 @@ run :: proc(vm: ^VM) -> Val {
 				append(&vm.frames, Frame{proto = callee, base = nb, dest = int(ins.a), caps = f.caps})
 				break inner // frame changed
 			case .TailCall:
-				callee := p.fns[ins.b]
+				callee := resolve_fn(vm, p.fns[ins.b])
 				n := callee.nparams
 				copy(regs[base:][:n], regs[base + int(ins.c):][:n])
 				if base + callee.nregs + 1 >= len(regs) {f.pc = pc; fail(vm, "Z0912", "stack overflow"); return UNIT}
@@ -567,20 +622,21 @@ call_value :: proc(vm: ^VM, fi: int, b: int, n: int, dest: int, tail: bool) -> (
 	switch c.kind {
 	case .Proto, .Global:
 		caps := c.kind == .Proto ? closure_caps(c, f.caps) : c.caps
+		target := c.kind == .Global ? resolve_fn(vm, c.proto) : c.proto
 		if tail && f.prompt == nil {
 			copy(regs[f.base:][:n], args)
-			if f.base + c.proto.nregs + 1 >= len(regs) {fail(vm, "Z0912", "stack overflow"); return false, -1}
-			f.proto = c.proto
+			if f.base + target.nregs + 1 >= len(regs) {fail(vm, "Z0912", "stack overflow"); return false, -1}
+			f.proto = target
 			f.clo = c
 			f.caps = caps
 			f.pc = 0
-			note_top(vm, f.base + c.proto.nregs)
+			note_top(vm, f.base + target.nregs)
 			return true, -1
 		}
 		nb := f.base + b + 1
-		if nb + c.proto.nregs + 1 >= len(regs) {fail(vm, "Z0912", "stack overflow (recursion too deep)"); return false, -1}
-		note_top(vm, nb + c.proto.nregs)
-		append(&vm.frames, Frame{proto = c.proto, clo = c, base = nb, dest = dest, caps = caps})
+		if nb + target.nregs + 1 >= len(regs) {fail(vm, "Z0912", "stack overflow (recursion too deep)"); return false, -1}
+		note_top(vm, nb + target.nregs)
+		append(&vm.frames, Frame{proto = target, clo = c, base = nb, dest = dest, caps = caps})
 		return true, -1
 	case .Builtin, .Ctor:
 		v: Val
@@ -629,8 +685,8 @@ return_from :: proc(vm: ^VM, v: Val) -> (done: bool, result: Val) {
 
 @(private)
 handle :: proc(vm: ^VM, fi: int, desc_id: int, slot_base: int, dest: int) -> bool {
-	p := vm.p
 	f := &vm.frames[fi]
+	p := f.proto.prog
 	regs := vm.regs
 	d := p.handles[desc_id]
 	base := f.base + slot_base
@@ -1011,6 +1067,11 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 
 native_op :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 	if effect == "Console" && op == "print" {
+		if vm.stream_out {
+			os.write_string(os.stdout, as_str(args[0]))
+			os.write_string(os.stdout, "\n")
+			return UNIT, true
+		}
 		strings.write_string(&vm.out, as_str(args[0]))
 		strings.write_byte(&vm.out, '\n')
 		return UNIT, true

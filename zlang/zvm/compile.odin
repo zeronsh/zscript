@@ -51,7 +51,7 @@ BUILTINS := []string {
 	"str_to_upper", "str_to_lower", "to_float", "to_int", "sqrt", "floor", "ref_new", "ref_get", "ref_set",
 }
 
-compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_prefix: map[int]string) -> ^Program {
+compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_prefix: map[int]string, prev: ^Program = nil) -> ^Program {
 	heap.perm_mode = true // constants live forever
 	defer heap.perm_mode = false
 	p := new(Program)
@@ -64,8 +64,18 @@ compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_pre
 	slice.sort(names[:])
 	for name in names {
 		ci := chk.ctors[name]
-		info := new(Ctor_Info)
-		info^ = Ctor_Info{name = name, type_name = ci.type_name, arity = ci.arity}
+		// constructor identity is stable across generations, so old values match new patterns
+		info: ^Ctor_Info
+		if prev != nil {
+			if id, ok := prev.ctor_ids[name]; ok {
+				old := prev.ctors[id]
+				if old.arity == ci.arity && old.type_name == ci.type_name do info = old
+			}
+		}
+		if info == nil {
+			info = new(Ctor_Info)
+			info^ = Ctor_Info{name = name, type_name = ci.type_name, arity = ci.arity}
+		}
 		p.ctor_ids[name] = len(p.ctors)
 		append(&p.ctors, info)
 	}
@@ -113,12 +123,43 @@ compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_pre
 		if t.decl != nil {
 			pr := p.fns[p.fn_ids[t.key]]
 			compile_fn_body(p, chk, pr, nil, t.decl.params[:], t.decl.body, t.file, "")
+			sig := check.type_string(&chk.s, chk.globals[t.key].ty)
+			modes := chk.modes[t.key]
+			h: u64 = 14695981039346656037
+			for b in transmute([]u8)sig do h = (h ~ u64(b)) * 1099511628211
+			for m in modes do h = (h ~ (m ? 1 : 2)) * 1099511628211
+			pr.iface = h
+			pr.body_hash = code_hash(pr)
 		} else {
 			pr := p.vals[p.val_ids[t.key]]
 			compile_fn_body(p, chk, pr, nil, nil, t.val.value, t.file, "")
 		}
 	}
+	p.val_cache = make([]Val, len(p.vals))
+	p.val_state = make([]u8, len(p.vals))
 	return p
+}
+
+// Hash of a function's code and constants, including nested lambdas it creates.
+code_hash :: proc(pr: ^Proto) -> u64 {
+	h: u64 = 14695981039346656037
+	mix :: #force_inline proc(h: u64, x: u64) -> u64 {return (h ~ x) * 1099511628211}
+	for ins in pr.code {
+		h = mix(h, u64(ins.op))
+		h = mix(h, u64(ins.a))
+		h = mix(h, u64(ins.b))
+		h = mix(h, u64(ins.c))
+		if ins.op == .Closure do h = mix(h, code_hash(pr.prog.protos[ins.b]))
+	}
+	for k in pr.consts {
+		h = mix(h, u64(k.tag))
+		if k.tag == .Str {
+			for b in transmute([]u8)as_str(k) do h = mix(h, u64(b))
+		} else {
+			h = mix(h, u64(k.i))
+		}
+	}
+	return h
 }
 
 // Compiles an expression (a test body) as a zero-argument function.
@@ -343,6 +384,7 @@ declared_in :: proc(e: ^syntax.Expr, out: ^map[string]bool) {
 compile_fn_body :: proc(p: ^Program, chk: ^check.Checker, pr: ^Proto, parent: ^FnC, params: []syntax.Param, body: ^syntax.Expr, file: int, self_name: string, pats: []^syntax.Pattern = nil) {
 	f := new(FnC)
 	f^ = FnC{p = p, chk = chk, proto = pr, parent = parent, file = file, self_name = self_name}
+	pr.prog = p
 	if parent != nil && !parent.pseudo {
 		f.boxed = parent.boxed
 	} else {

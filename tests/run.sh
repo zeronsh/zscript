@@ -10,8 +10,10 @@ pass=0; fail=0
 for f in tests/run/*.zl; do
   want_exit=$(grep -oP '^-- expect-exit: \K\d+' "$f" || echo 0)
   want_defect=$(grep -oP '^-- expect-defect: \K\S+' "$f" || true)
-  for eng in vm t0; do
-    out=$($ZL run "$f" --engine $eng 2>/tmp/zl_stderr); code=$?
+  run_args=$(grep -oP '^-- run-args: \K.*' "$f" || true)
+  engines=$(grep -oP '^-- engines: \K.*' "$f" || echo "vm t0")
+  for eng in $engines; do
+    out=$($ZL run "$f" --engine $eng $run_args 2>/tmp/zl_stderr); code=$?
     ok=1
     [[ "$code" == "$want_exit" ]] || ok=0
     [[ "$out" == "$(cat "${f%.zl}.out")" ]] || ok=0

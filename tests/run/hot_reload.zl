@@ -1,0 +1,22 @@
+-- run-args: --reload-with tests/run/reload/hot_reload_v2.zl --reload-at 35
+-- engines: vm
+-- Hot reload (spec §11): at t=35 the v2 code is published. The running loop keeps its
+-- state; `render` (same signature, new body) takes effect immediately; `step` changed its
+-- signature, so this already-running caller keeps the old version (coherence).
+fn render(n)
+    "tick {n}"
+end
+
+fn step(state)
+    { count: state.count + 1, total: state.total + state.count }
+end
+
+fn main()
+    state = { count: 0, total: 0 }
+    for(0..6) do |_i|
+        Async.sleep(10)
+        state = step(state)
+        print(render(state.count))
+    end
+    print("total {state.total}")
+end

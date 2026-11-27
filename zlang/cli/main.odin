@@ -14,6 +14,7 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
+import "core:time"
 
 PRELUDE :: #load("../../std/prelude.zl", string)
 IDIOMS :: #load("../../docs/idioms.md", string)
@@ -24,6 +25,7 @@ USAGE :: `zl — the Zlang toolchain (bootstrap: front end + T0 reference evalua
 usage:
   zl run   <file.zl> [--json] [--fuel N] [--engine vm|t0]
                                            type-check, then run fn main() (bytecode VM by default)
+  zl dev   <file.zl>                       run with live reload: save the file to swap code in, state kept
   zl check <file.zl> [--json]              diagnostics only (holes are reported, not errors)
   zl sig   <file.zl> [--json]              inferred signatures of every declaration
   zl test  <file.zl> [--json]              run test("...") do ... end blocks
@@ -37,6 +39,53 @@ usage:
 // Execution engine: "vm" (the bytecode VM, default) or "t0" (the reference evaluator).
 engine := "vm"
 real_time := false // `--real-time`: Async.sleep really sleeps (default: a virtual clock)
+
+// Hot reload (spec §11). `--reload-with v2.zl --reload-at T` swaps in v2 when the virtual
+// clock reaches T (deterministic; for tests). `zl dev` watches the file instead.
+stream_output := false // human `zl run`/`zl dev`: print as the program runs
+reload_with := ""
+reload_at: i64 = -1
+reload_done := false
+dev_session: ^Session
+dev_path := ""
+dev_mtime: i64
+dev_checked: time.Tick
+
+@(private)
+apply_reload :: proc(vm: ^zvm.VM, path: string, prev: ^zvm.Program) -> bool {
+	s2, ok := load(path, false)
+	if !ok do return false
+	if s2.sink.error_count > 0 {
+		fmt.eprintf("[zl] reload of %s failed; the running version continues:\n", path)
+		print_diags(s2)
+		return false
+	}
+	np := zvm.compile_program(&s2.checker, s2.modules[:], s2.checker.file_prefix, prev)
+	r := zvm.reload(vm, np)
+	fmt.eprintf("[zl] reloaded %s: %d updated, %d signature change(s), %d added (generation %d)\n", path, r.updated, r.signature, r.added, np.gen)
+	return true
+}
+
+reload_hook_timed :: proc(vm: ^zvm.VM) {
+	if reload_done || reload_with == "" || vm.sched.clock < reload_at do return
+	reload_done = true
+	apply_reload(vm, reload_with, vm.p)
+}
+
+file_mtime :: proc(path: string) -> i64 {
+	fi, err := os.stat(path, context.temp_allocator)
+	if err != nil do return 0
+	return time.to_unix_nanoseconds(fi.modification_time)
+}
+
+reload_hook_watch :: proc(vm: ^zvm.VM) {
+	if time.duration_milliseconds(time.tick_since(dev_checked)) < 150 do return
+	dev_checked = time.tick_now()
+	mt := file_mtime(dev_path)
+	if mt == dev_mtime do return
+	dev_mtime = mt
+	apply_reload(vm, dev_path, vm.p)
+}
 
 Run_Result :: struct {
 	out:    string,
@@ -60,6 +109,14 @@ execute :: proc(s: ^Session, body: ^syntax.Expr, fuel: i64) -> Run_Result {
 	zvm.vm_init(vm, s.program)
 	vm.fuel = fuel
 	vm.sched.real_time = real_time
+	vm.stream_out = stream_output
+	if reload_with != "" do vm.reload_hook = reload_hook_timed
+	if dev_path != "" {
+		vm.reload_hook = reload_hook_watch
+		vm.sched.real_time = true
+		dev_mtime = file_mtime(dev_path)
+		dev_checked = time.tick_now()
+	}
 	ok: bool
 	if body == nil {
 		_, ok = zvm.run_fn(vm, "main")
@@ -101,6 +158,17 @@ main :: proc() {
 	for i := 1; i < len(args); i += 1 {
 		a := args[i]
 		if a == "--json" do continue
+		if a == "--reload-with" && i + 1 < len(args) {
+			reload_with = args[i + 1]
+			i += 1
+			continue
+		}
+		if a == "--reload-at" && i + 1 < len(args) {
+			v, ok := strconv.parse_i64(args[i + 1])
+			if ok do reload_at = v
+			i += 1
+			continue
+		}
 		if a == "--real-time" {
 			real_time = true
 			continue
@@ -120,6 +188,10 @@ main :: proc() {
 	}
 	switch args[0] {
 	case "run":
+		os.exit(cmd_run(positional[:], json, fuel))
+	case "dev":
+		// run with live reload: edit the file while it runs; state is preserved
+		if len(positional) > 0 do dev_path = positional[0]
 		os.exit(cmd_run(positional[:], json, fuel))
 	case "check":
 		os.exit(cmd_check(positional[:], json))
@@ -293,6 +365,7 @@ cmd_run :: proc(args: []string, json: bool, fuel: i64) -> int {
 		return 1
 	}
 	if !json && len(s.sink.diags) > 0 do print_diags(s) // holes / warnings
+	stream_output = !json && engine == "vm"
 	r := execute(s, nil, fuel)
 	out := r.out
 	ran := r.ok

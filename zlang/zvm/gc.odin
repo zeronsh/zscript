@@ -215,7 +215,7 @@ gc_collect :: proc(vm: ^VM) {
 	vm.high_water = top
 	for v in vm.regs[:top] do mark_val(v)
 	for &f in vm.frames do mark_frame(&f)
-	for v in vm.val_cache do mark_val(v)
+	for prog in vm.programs do for v in prog.val_cache do mark_val(v)
 	mark_ptr(vm.root_caps)
 	mark_extra_roots(vm)
 	for len(heap.marks) > 0 {

@@ -138,6 +138,7 @@ make_ready :: proc(vm: ^VM, fb: ^Fiber, v: Val) {
 dispatch :: proc(vm: ^VM) -> (done: bool, result: Val) {
 	s := &vm.sched
 	for {
+		if vm.reload_hook != nil do vm.reload_hook(vm)
 		if len(s.queue) > 0 {
 			fb := s.queue[0]
 			ordered_remove(&s.queue, 0)

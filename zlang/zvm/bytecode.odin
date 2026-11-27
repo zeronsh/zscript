@@ -79,6 +79,10 @@ Proto :: struct {
 	caps:    [dynamic]Cap_Src,
 	latent:  []string, // effects supplied by the caller (lambdas passed to `for`, …)
 	captures_caps: bool, // lambdas capture the creation site's capabilities; fns use the caller's
+	prog:    ^Program, // the generation this code belongs to
+	slot:    int,      // top-level fns: stable identity across generations (spec §11.2)
+	iface:   u64,      // top-level fns: hash of the inferred signature and parameter modes
+	body_hash: u64,    // top-level fns: hash of the code (to report what a reload changed)
 }
 
 Clause_Kind :: enum u8 {
@@ -127,6 +131,9 @@ Op_Desc :: struct {
 }
 
 Program :: struct {
+	gen:       int,
+	val_cache: []Val,
+	val_state: []u8, // 0 = not computed, 1 = computing, 2 = done
 	protos:   [dynamic]^Proto,
 	fns:      [dynamic]^Proto,
 	fn_ids:   map[string]int,
