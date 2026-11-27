@@ -79,8 +79,8 @@ effect Env
     get(name: String) -> Option<String>
 end
 
---- Persistent UI state cells, provided by the runtime (used by `zeron/ui`): a component's
---- cells are found again by order on every re-render, so state survives re-rendering.
+--- Persistent state cells, provided by the runtime: the cells opened after `begin(key)` are
+--- found again by order on every later `begin(key)`, so state survives between host calls.
 effect UiCells
     newKey() -> Int
     begin(key: Int) -> Unit

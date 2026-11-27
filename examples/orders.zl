@@ -1,0 +1,117 @@
+-- Spec §19, running: an order service. Its business logic names what it needs (effects);
+-- `main` and the test supply different implementations of the same interfaces.
+
+type Order
+    id: Int
+    item: String
+    quantity: Int
+    express: Bool = false
+end
+
+type OrderError
+    OutOfStock(String)
+    InvalidQuantity(Int)
+end
+
+type PaymentError
+    Declined(Int)
+end
+
+effect Inventory
+    reserve(item: String, quantity: Int) -> Bool
+end
+
+effect Payments
+    charge(order: Int, cents: Int) -> Bool
+end
+
+effect Log
+    info(line: String) -> Unit
+end
+
+--- Prices in cents; express shipping costs extra.
+fn price(order: Order) -> Int
+    base = order.quantity * 250
+    if order.express then base + 900 else base end
+end
+
+--- Places one order. Its signature is its exact authority:
+--- `(Order) -> Int ! {Inventory, Payments, Log, Fail<OrderError | PaymentError>}`
+fn place(order: Order) -> Int
+    if order.quantity <= 0 then fail(InvalidQuantity(order.quantity)) end
+    if not Inventory.reserve(order.item, order.quantity) then fail(OutOfStock(order.item)) end
+    cents = price(order)
+    if not Payments.charge(order.id, cents) then fail(Declined(order.id)) end
+    Log.info("order {order.id}: {order.quantity} x {order.item} for {cents}c")
+    cents
+end
+
+--- Places orders concurrently. The first failure cancels the rest and is re-raised here,
+--- with its precise type.
+fn placeAll(orders: List<Order>) -> Int
+    Async.scope do
+        orders.map(o => Async.spawn(=> place(o))).map(f => f.join()).sum()
+    end
+end
+
+--- In-memory stock, set up when the handler is installed.
+handler Warehouse(stock: List<(String, Int)>): Inventory
+    levels = Ref.new(stock)
+    fn reserve(item, quantity)
+        match levels.get().find(p => p._0 == item) with
+            Some((_, have)) then
+                if have < quantity then false else
+                    levels.set(levels.get().map(p => if p._0 == item then (item, have - quantity) else p end))
+                    true
+                end
+            None then false
+        end
+    end
+end
+
+handler Card(limit: Int): Payments
+    fn charge(order, cents)
+        Log.info("charging {cents}c for order {order}")
+        cents <= limit
+    end
+end
+
+handler PrintLog: Log
+    fn info(line) print(line) end
+end
+
+fn report(orders: List<Order>) -> String
+    handle
+        total = placeAll(orders)
+        "placed {orders.len()} orders: {total}c"
+    with
+        fn Fail.raise(OutOfStock(item)) "failed: {item} is out of stock" end
+        fn Fail.raise(InvalidQuantity(n)) "failed: invalid quantity {n}" end
+        fn Fail.raise(Declined(id)) "failed: payment declined for order {id}" end
+    end
+end
+
+fn main()
+    stock = [("lamp", 3), ("desk", 1)]
+    handle
+        print(report([Order({ id: 1, item: "lamp", quantity: 2 }), Order(id: 2, item: "desk", quantity: 1, express: true)]))
+        print(report([Order(id: 3, item: "lamp", quantity: 1), Order(id: 4, item: "desk", quantity: 1)]))
+        print(report([Order(id: 5, item: "lamp", quantity: 0)]))
+    with
+        Warehouse(stock)
+        Card(5000)
+        PrintLog
+    end
+end
+
+test("a declined card stops the order") do
+    quiet = handle Card(100) with
+        fn Log.info(_line) () end
+    end
+    result = handle report([Order(id: 9, item: "lamp", quantity: 1)]) with
+        Warehouse([("lamp", 5)])
+        quiet
+        fn Log.info(_line) () end
+    end
+    assert(result == "failed: payment declined for order 9")
+end

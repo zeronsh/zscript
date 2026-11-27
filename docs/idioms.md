@@ -77,7 +77,7 @@ first = escape do |found|               -- early exit with a value
 end
 ```
 
-Blocks may update the enclosing variables because they only run while the enclosing function is running. A function value that is *stored* (in a variable, record, list, or by a function such as `ui.button`) can't do that. Keep its state in a `Ref` instead:
+Blocks may update the enclosing variables because they only run while the enclosing function is running. A function value that is *stored* (in a variable, record, list, or by a function that keeps callbacks, such as an event registry) can't do that. Keep its state in a `Ref` instead:
 
 ```
 count = Ref.new(0)
@@ -142,7 +142,7 @@ fn Card.compare(a, b) a.rank - b.rank end         -- <, compare, sort, map keys 
 ```
 pair = (7, "item")                     -- a tuple; type (Int, String)
 match pair with (n, s) then "{s}#{n}" end
-ui.column(items, gap: 12, fill: true)  -- named arguments are a trailing record
+Order(id: 7, item: "lamp")             -- named arguments are a trailing record
 type Pair = (Int, String)              -- alias
 type UserId = distinct Int             -- nominal wrapper: UserId(5), unwrap with match
 ```

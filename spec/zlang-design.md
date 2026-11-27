@@ -169,7 +169,7 @@ Every feature has a defined cost when it is unused, when it is statically resolv
 
 **Not keywords:** `import`, `export`, `for`, `while`, `loop`, `break`, `continue`, `escape`, `panic`, `test`. All of these are library functions or effect operations.
 
-**Identifiers:** a leading capital marks the *type namespace* (types, effects, constructors, handlers, abilities). A leading lowercase letter marks the *value namespace* (functions, locals, modules, fields). The parser relies on this: in a pattern, `Some(x)` is a constructor pattern and `x` is a binder, with no symbol table involved. There is one exception: top-level functions may be capitalized, following the UI convention for components (`fn AgentPanel()`, §7). Functions never appear in patterns, so this introduces no ambiguity.
+**Identifiers:** a leading capital marks the *type namespace* (types, effects, constructors, handlers, abilities). A leading lowercase letter marks the *value namespace* (functions, locals, modules, fields). The parser relies on this: in a pattern, `Some(x)` is a constructor pattern and `x` is a binder, with no symbol table involved. There is one exception: top-level functions may be capitalized, following the UI convention for components (`fn ProfileCard()`). Functions never appear in patterns, so this introduces no ambiguity.
 
 **Comments:** `--` to end of line. `---` is a doc comment that attaches to the next declaration.
 
@@ -1079,7 +1079,7 @@ There are no background threads and no periodic work. RC is prompt, cycle collec
 
 | Entity | Identity | Version |
 |---|---|---|
-| Declaration | **slot**: interned module path plus name, e.g. `zeron.ui.AgentPanel.send` | content hash (§7.2) |
+| Declaration | **slot**: interned module path plus name, e.g. `shop.orders.place` | content hash (§7.2) |
 | Call site, state-cell site, operation site | **stable site ID** from tree diffing (GumTree-style matching between the old and new parse trees), so inserting a line above a `ui.signal` doesn't change that signal's identity | — |
 | UI state cell | (component slot, path of site IDs from the component root, optional `key:`) | type hash |
 
@@ -1160,12 +1160,12 @@ If anything fails in steps 2–5, the transaction is discarded. The running prog
 ## 12.1 Modules
 
 ```
-ui = import("zeron/ui")
+geometry = import("lib/geometry")
 json = import("std/json")
 
-fn AgentPanel(session) ui.heading(session.name) end
+fn describe(shape) json.encode({ area: geometry.area(shape) }) end
 
-export({ AgentPanel })
+export({ describe })
 ```
 
 - `import` and `export` are compiler-recognized functions, not keywords.
@@ -1297,7 +1297,7 @@ Holes are how an agent asks the compiler "what goes here?". Generated stubs are 
 
 - `zl sig file.zl [--json]` prints every declaration's inferred signature, effects and doc comment. This is the module's complete interface in a few hundred tokens, read without opening any function body.
 - `zl type file.zl:LINE:COL [--json]` gives the type of the innermost expression at a position, the agent's equivalent of hovering.
-- **`zl sig --diff REV` (planned): capability review.** Because effects are inferred and exact (§4), a change's *authority delta* can be computed: "this change adds `Net` to `AgentPanel` and `Fail<PgError>` to `loadUser`". Reviewing agent-written code becomes checking a signature diff, not auditing every line. This is the security model of §12.4 made into a code-review tool.
+- **`zl sig --diff REV` (planned): capability review.** Because effects are inferred and exact (§4), a change's *authority delta* can be computed: "this change adds `Net` to `placeOrder` and `Fail<PgError>` to `loadUser`". Reviewing agent-written code becomes checking a signature diff, not auditing every line. This is the security model of §12.4 made into a code-review tool.
 
 ## 13.6 Safe execution for agents
 
@@ -1448,151 +1448,142 @@ Not yet built: Perceus (§10), the generated T1, T2 and T3 tiers (§8.4), typed 
 | **M5** | Hot reload: generations, site IDs, state migration, Drain/Upgrade | Edit-to-swap targets. Random edit-script fuzzing is clean. |
 | **M6** | Opcode DSL, generated T1, copy-and-patch T2 (x86-64, ARM64) | T1 ≥ 1.5× T1p and comparable to the LuaJIT interpreter. T2 compile cost below the tiering budget. |
 | **M7** | T3: SSA, ægraphs, inlining, escape analysis, regalloc, vectorization; AOT; deoptimization | Numeric kernels within 20% of Odin. Translation validation in CI. |
-| **M8** | Parallel workers, isolates, fuel, budgets; Wasm backend; reactive UI library for Zeron | Data-race-freedom tests, plugin sandbox red-team, Zeron UI running on Zlang. |
+| **M8** | Parallel workers, isolates, fuel, budgets; Wasm backend | Data-race-freedom tests, plugin sandbox red-team. |
 
 ---
 
 # §19 A complete application
 
-This listing is `examples/agent_panel.zl`. The bootstrap toolchain runs it on both engines, and its test passes (`zl test examples/agent_panel.zl`). It uses the headless `zeron/ui` library shipped with `zl`.
+This listing is `examples/orders.zl`. The bootstrap toolchain runs it on both engines, and its test passes (`zl test examples/orders.zl`).
 
 ```
--- Spec §19, running: an agent panel with a live and a test implementation of `Agent`.
--- The button's `send` callback is stored by the UI and runs later, after `AgentPanel` has
--- returned; it still reaches `Agent`, because the callback captured the capability where it
--- was created (spec §4.2). No special UI-library support is needed.
-ui = import("zeron/ui")
+-- Spec §19, running: an order service. Its business logic names what it needs (effects);
+-- `main` and the test supply different implementations of the same interfaces.
 
-type Response
-    text: String
-    tokens: Int
+type Order
+    id: Int
+    item: String
+    quantity: Int
+    express: Bool = false
 end
 
-type Message
-    content: String
+type OrderError
+    OutOfStock(String)
+    InvalidQuantity(Int)
 end
 
-effect Agent
-    run(prompt: String) -> Response
-    history() -> List<Message>
+type PaymentError
+    Declined(Int)
 end
 
-effect Workspace
-    context() -> String
+effect Inventory
+    reserve(item: String, quantity: Int) -> Bool
 end
 
-effect Model
-    generate(prompt: String, context: String) -> Response
+effect Payments
+    charge(order: Int, cents: Int) -> Bool
 end
 
-effect Session
-    messages() -> List<Message>
+effect Log
+    info(line: String) -> Unit
 end
 
-handler LiveAgent: Agent
-    fn run(prompt)
-        context = Workspace.context()
-        Model.generate(prompt, context)
-    end
-
-    fn history()
-        Session.messages()
-    end
+--- Prices in cents; express shipping costs extra.
+fn price(order: Order) -> Int
+    base = order.quantity * 250
+    if order.express then base + 900 else base end
 end
 
-handler TestAgent: Agent
-    fn run(_prompt)
-        { text: "Test response", tokens: 0 }
-    end
-
-    fn history()
-        []
-    end
+--- Places one order. Its signature is its exact authority:
+--- `(Order) -> Int ! {Inventory, Payments, Log, Fail<OrderError | PaymentError>}`
+fn place(order: Order) -> Int
+    if order.quantity <= 0 then fail(InvalidQuantity(order.quantity)) end
+    if not Inventory.reserve(order.item, order.quantity) then fail(OutOfStock(order.item)) end
+    cents = price(order)
+    if not Payments.charge(order.id, cents) then fail(Declined(order.id)) end
+    Log.info("order {order.id}: {order.quantity} x {order.item} for {cents}c")
+    cents
 end
 
-handler ClaudeModel: Model
-    fn generate(prompt, context)
-        { text: "(model) {prompt} [{context}]", tokens: prompt.len() }
+--- Places orders concurrently. The first failure cancels the rest and is re-raised here,
+--- with its precise type.
+fn placeAll(orders: List<Order>) -> Int
+    Async.scope do
+        orders.map(o => Async.spawn(=> place(o))).map(f => f.join()).sum()
     end
 end
 
-handler LocalWorkspace: Workspace
-    fn context()
-        "zscript"
-    end
-end
-
-handler NativeSession: Session
-    fn messages()
-        [{ content: "earlier: hello" }]
-    end
-end
-
-fn AgentPanel()
-    prompt = ui.signal("")
-    response = ui.signal(None)
-    history = ui.query("history", Agent.history)
-
-    fn send()
-        result = Agent.run(prompt.get())
-        response.set(Some(result))
-        prompt.set("")
-        history.invalidate()
-    end
-
-    ui.column(fill: true, gap: 12) do
-        ui.row do
-            ui.icon("terminal")
-            ui.heading("Agent")
-            ui.spacer()
+--- In-memory stock, set up when the handler is installed.
+handler Warehouse(stock: List<(String, Int)>): Inventory
+    levels = Ref.new(stock)
+    fn reserve(item, quantity)
+        match levels.get().find(p => p._0 == item) with
+            Some((_, have)) then
+                if have < quantity then false else
+                    levels.set(levels.get().map(p => if p._0 == item then (item, have - quantity) else p end))
+                    true
+                end
+            None then false
         end
+    end
+end
 
-        ui.scroll(fill: true) do
-            ui.each(history.data([])) do |message|
-                ui.markdown(message.content)
-            end
+handler Card(limit: Int): Payments
+    fn charge(order, cents)
+        Log.info("charging {cents}c for order {order}")
+        cents <= limit
+    end
+end
 
-            match response.get() with
-                Some(result) then ui.markdown(result.text)
-                None then ()
-            end
-        end
+handler PrintLog: Log
+    fn info(line) print(line) end
+end
 
-        ui.input(value: prompt, placeholder: "Ask anything")
-        ui.button("Send", send)
+fn report(orders: List<Order>) -> String
+    handle
+        total = placeAll(orders)
+        "placed {orders.len()} orders: {total}c"
+    with
+        fn Fail.raise(OutOfStock(item)) "failed: {item} is out of stock" end
+        fn Fail.raise(InvalidQuantity(n)) "failed: invalid quantity {n}" end
+        fn Fail.raise(Declined(id)) "failed: payment declined for order {id}" end
     end
 end
 
 fn main()
-    app = ui.mount do
-        handle AgentPanel() with
-            LiveAgent
-            ClaudeModel
-            LocalWorkspace
-            NativeSession
-        end
+    stock = [("lamp", 3), ("desk", 1)]
+    handle
+        print(report([Order({ id: 1, item: "lamp", quantity: 2 }), Order(id: 2, item: "desk", quantity: 1, express: true)]))
+        print(report([Order(id: 3, item: "lamp", quantity: 1), Order(id: 4, item: "desk", quantity: 1)]))
+        print(report([Order(id: 5, item: "lamp", quantity: 0)]))
+    with
+        Warehouse(stock)
+        Card(5000)
+        PrintLog
     end
-    app.input("Hello")
-    app.press("Send")
-    print(app.text())
 end
 
-test("agent interface") do
-    app = ui.mount do
-        handle AgentPanel() with TestAgent end
+test("a declined card stops the order") do
+    quiet = handle Card(100) with
+        fn Log.info(_line) () end
     end
-    app.input("Hello")
-    app.press("Send")
-    assert(app.contains("Test response"))
+    result = handle report([Order(id: 9, item: "lamp", quantity: 1)]) with
+        Warehouse([("lamp", 5)])
+        quiet
+        fn Log.info(_line) () end
+    end
+    assert(result == "failed: payment declined for order 9")
 end
 ```
 
 What the compiler knows and uses:
 
-- **`send`.** `ui.button` stores it, so it is first-class (§2.4). It runs later, after `AgentPanel` has returned, and still reaches `Agent`, because it captured the `Agent` capability where it was created (§4.2). `Agent` is a service handler, so capturing it is allowed (§4.4). If `send` had raised an unhandled `Fail`, compilation would stop with Z0421, pointing at the callback. The UI library needs no special support for deferred callbacks.
-- **Dependency wiring.** `LiveAgent` needs `{Workspace, Model, Session}`, and the `handle` in `main` wires them from the handlers listed beside it (§4.6).
-- **Under `TestAgent`**, `AgentPanel` needs nothing else. The test mounts it, types, presses Send, and finds the test response.
-- **Hot reload.** Editing the layout of `AgentPanel` is a single body change. `zl dev` publishes it immediately, and the `signal` cells keep `prompt` and `response` across re-renders.
+- **Exact authority.** `place` performs `Inventory`, `Payments` and `Log`, and may fail with `OrderError | PaymentError`, all inferred. `zl sig` prints it, and `zl diff` reports any change to it (§13.5).
+- **Typed, fail-fast concurrency.** `placeAll` starts one fiber per order inside `Async.scope`. The scope's `Spawn` capability collects the error types of every fiber, so `placeAll` raises exactly `Fail<OrderError | PaymentError>`. The first failure cancels the other fibers (§6.2), and `report` handles every member, so its signature has no `Fail` left.
+- **Handlers.** `Warehouse` initializes its stock where it is installed (§4.3). `Card` needs `Log`, and the `handle` in `main` wires it from `PrintLog`, listed beside it (§4.6). Stock persists across `report` calls, so the desk sold in the first batch is out of stock in the second.
+- **Records.** `Order` fills `express` from its default (§3.3), with a record argument or named arguments.
+- **Tests.** The test installs a *handler value* made earlier, `quiet = handle Card(100) with … end`. It captured a silent `Log` where it was made (§4.4), and the test checks the declined payment.
+- **Hot reload.** Adding a field with a default to `Order` while the service runs migrates every live `Order` (§11.4).
 
 ---
 
