@@ -1,0 +1,8 @@
+-- A module with an `Error` type (tests/run/module_types.zl).
+type Error
+    Timeout(Int)
+end
+
+fn fetch() -> Error
+    Timeout(3)
+end

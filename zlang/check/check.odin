@@ -330,6 +330,9 @@ type_from_ann :: proc(c: ^Checker, te: ^syntax.Type_Expr, tvars: ^map[string]Typ
 		case "Never":
 			return new_var(s, c.level)
 		case "Error", "Scope":
+			// a program's own `type Error` is its type (the built-in is for the prelude's
+			// signatures and clauses, which keep it)
+			if _, declared := c.types[t.name]; declared && c.cur_file != 0 do break
 			// `Error<e>`: a caught error of union `e` (only `show` and `fail` apply);
 			// `Scope<e>`: a supervision scope whose fibers may fail with `e`
 			if len(t.args) > 0 do return con(s, t.name, union_of_anns(c, t.args[:], tvars))
@@ -842,6 +845,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 	for m in modules do synthesize_defaults(m)
 	for m in modules do synthesize_distinct_ops(c, m)
 	shadow_prelude_types(c, modules)
+	qualify_module_types(c, modules)
 	for m in modules do register_decls(c, m)
 	for m in modules do resolve_type_decls(c, m)
 	for m in modules do resolve_effect_decls(c, m)

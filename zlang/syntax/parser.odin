@@ -1865,11 +1865,25 @@ parse_pattern :: proc(p: ^Parser) -> ^Pattern {
 
 parse_type :: proc(p: ^Parser) -> ^Type_Expr {
 	t := peek(p)
+	qualified := t.kind == .Ident && peek(p, 1).kind == .Dot && peek(p, 2).kind == .Upper
 	#partial switch t.kind {
-	case .Upper:
+	case .Upper, .Ident:
+		if t.kind == .Ident && !qualified {
+			advance(p)
+			te := new(Type_Expr)
+			te^ = Type_Expr{span = t.span, v = Var_T{name = text(p, t)}}
+			return te
+		}
 		advance(p)
 		n := Named_T{name = text(p, t)}
 		end_span := t.span
+		if qualified {
+			// `net.Error`: a type of the module imported as `net` (spec §20.6)
+			advance(p)
+			u := advance(p)
+			n.name = fmt.aprintf("%s.%s", text(p, t), text(p, u))
+			end_span = u.span
+		}
 		if accept(p, .Lt) {
 			for !at(p, .Gt) && !at(p, .EOF) {
 				append(&n.args, parse_type(p))
@@ -1888,11 +1902,6 @@ parse_type :: proc(p: ^Parser) -> ^Type_Expr {
 		}
 		te := new(Type_Expr)
 		te^ = Type_Expr{span = diag.span_join(t.span, end_span), v = n}
-		return te
-	case .Ident:
-		advance(p)
-		te := new(Type_Expr)
-		te^ = Type_Expr{span = t.span, v = Var_T{name = text(p, t)}}
 		return te
 	case .LParen:
 		advance(p)

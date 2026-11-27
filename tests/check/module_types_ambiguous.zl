@@ -1,0 +1,12 @@
+-- expect-codes: Z0212
+-- A bare type name that several imported modules declare, and the file doesn't, is ambiguous;
+-- the fix qualifies it through the module alias (`net.Error`).
+net = import("../run/lib/net_types")
+db = import("../run/lib/db_types")
+
+fn show1(e: Error) -> String
+    "{e}"
+end
+
+fn main()
+end

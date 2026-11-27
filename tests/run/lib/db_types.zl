@@ -1,0 +1,14 @@
+-- Another module with an `Error` type (tests/run/module_types.zl).
+type Error
+    Locked
+end
+
+fn query() -> Error
+    Locked
+end
+
+fn describe(e: Error) -> String
+    match e with
+        Locked then "the table is locked"
+    end
+end

@@ -1,6 +1,8 @@
 package check
 
+import "../diag"
 import "../syntax"
+import "core:fmt"
 import "core:strings"
 
 // A program's own types shadow the prelude's (spec §20.3, register 90). The standard library
@@ -13,9 +15,71 @@ import "core:strings"
 
 PRELUDE_SUFFIX :: "@prelude"
 
-// The name to show for a type (a shadowed prelude type shows as the name it was declared with).
+// The name to show for a type (a shadowed prelude type shows as the name it was declared with;
+// a module-qualified one as `net.Error`).
 display_type_name :: proc(name: string) -> string {
-	return strings.trim_suffix(name, PRELUDE_SUFFIX)
+	n := strings.trim_suffix(name, PRELUDE_SUFFIX)
+	if i := strings.index(n, "::"); i >= 0 {
+		mod := n[:i]
+		if slash := strings.last_index_byte(mod, '/'); slash >= 0 do mod = mod[slash + 1:] // `lib/net` → `net`
+		return strings.concatenate({mod, ".", n[i + 2:]}, context.temp_allocator)
+	}
+	return n
+}
+
+// Module-level type namespaces (spec §20.6). A type's identity is its module plus its name.
+// When two modules of a program declare the same type name, each imported module's type is
+// renamed to `net::Error` (shown `net.Error`) in that module's syntax, before registration, and
+// its own code keeps meaning it. Elsewhere `net.Error` names it through the import alias, and a
+// bare `Error` means the current file's own type; when the file has none and several modules
+// declare one, it is ambiguous (Z0212) and the fix qualifies it.
+qualify_module_types :: proc(c: ^Checker, modules: []^syntax.Module) {
+	declared_in := make(map[string][dynamic]int, 16, context.temp_allocator) // name → module indices
+	for m, i in modules {
+		if m.file == 0 do continue
+		for item in m.items {
+			if td, ok := item.(^syntax.Type_Decl); ok {
+				list := declared_in[td.name]
+				append(&list, i)
+				declared_in[td.name] = list
+			}
+		}
+	}
+	// per module file: its renamed types; per module prefix: the same, for `alias.T`
+	own := make(map[int]map[string]string, 8, context.temp_allocator)
+	by_prefix := make(map[string]map[string]string, 8, context.temp_allocator)
+	collided := make(map[string]bool, 8, context.temp_allocator)
+	for name, list in declared_in {
+		if len(list) < 2 do continue
+		collided[name] = true
+		for i in list {
+			m := modules[i]
+			prefix := c.file_prefix[m.file]
+			if prefix == "" do continue // the program's own file keeps plain names
+			key := strings.concatenate({strings.trim_suffix(prefix, "."), "::", name})
+			o := own[m.file]
+			if o == nil do o = make(map[string]string, 4, context.temp_allocator)
+			o[name] = key
+			own[m.file] = o
+			bp := by_prefix[prefix]
+			if bp == nil do bp = make(map[string]string, 4, context.temp_allocator)
+			bp[name] = key
+			by_prefix[prefix] = bp
+		}
+	}
+	// every module may write `alias.T`, so each is visited (cheap: a walk of its syntax)
+	for m in modules {
+		if m.file == 0 do continue
+		r := Renamer{ren = own[m.file], c = c, file = m.file, by_prefix = by_prefix, collided = collided, declares = declares_types(m)}
+		r_module(&r, m)
+	}
+}
+
+@(private = "file")
+declares_types :: proc(m: ^syntax.Module) -> map[string]bool {
+	out := make(map[string]bool, 8, context.temp_allocator)
+	for item in m.items do if td, ok := item.(^syntax.Type_Decl); ok do out[td.name] = true
+	return out
 }
 
 // Renames the prelude's types that a program also declares. `modules[0]` is the prelude.
@@ -36,35 +100,40 @@ shadow_prelude_types :: proc(c: ^Checker, modules: []^syntax.Module) {
 	if len(ren) == 0 do return
 	c.prelude_types = ren
 	r := Renamer{ren = ren}
-	for item in modules[0].items {
+	r_module(&r, modules[0])
+}
+
+@(private = "file")
+r_module :: proc(r: ^Renamer, m: ^syntax.Module) {
+	for item in m.items {
 		switch it in item {
 		case ^syntax.Type_Decl:
-			it.name = r_name(&r, it.name)
-			for &cd in it.ctors do for f in cd.fields do r_type(&r, f)
+			it.name = r_name(r, it.name)
+			for &cd in it.ctors do for f in cd.fields do r_type(r, f)
 			for &f in it.fields {
-				r_type(&r, f.ty)
-				r_expr(&r, f.default)
+				r_type(r, f.ty)
+				r_expr(r, f.default)
 			}
 			for &sg in it.sigs {
-				for &p in sg.params do r_type(&r, p.ann)
-				r_type(&r, sg.ret)
-				r_row(&r, sg.eff)
+				for &p in sg.params do r_type(r, p.ann)
+				r_type(r, sg.ret)
+				r_row(r, sg.eff)
 			}
-			r_type(&r, it.alias)
+			r_type(r, it.alias)
 		case ^syntax.Fn_Decl:
-			r_fn(&r, it)
+			r_fn(r, it)
 		case ^syntax.Effect_Decl:
 			for &op in it.ops {
-				for &p in op.params do r_type(&r, p.ann)
-				r_type(&r, op.ret)
+				for &p in op.params do r_type(r, p.ann)
+				r_type(r, op.ret)
 			}
 		case ^syntax.Handler_Decl:
-			for &p in it.params do r_type(&r, p.ann)
-			r_type(&r, it.effect)
-			for cl in it.clauses do r_clause(&r, cl)
-			r_expr(&r, it.init_expr)
+			for &p in it.params do r_type(r, p.ann)
+			r_type(r, it.effect)
+			for cl in it.clauses do r_clause(r, cl)
+			r_expr(r, it.init_expr)
 		case ^syntax.Let_S:
-			r_let(&r, it)
+			r_let(r, it)
 		case ^syntax.Export_Decl, ^syntax.Test_Decl:
 		}
 	}
@@ -72,7 +141,44 @@ shadow_prelude_types :: proc(c: ^Checker, modules: []^syntax.Module) {
 
 @(private = "file")
 Renamer :: struct {
-	ren: map[string]string,
+	ren:       map[string]string, // this module's renamed types
+	// module namespaces (nil for the prelude pass)
+	c:         ^Checker,
+	file:      int,
+	by_prefix: map[string]map[string]string,
+	collided:  map[string]bool,
+	declares:  map[string]bool,
+}
+
+// A type name in an annotation: this module's own (renamed) type, `alias.T` through an import,
+// or a bare name that several modules declare (Z0212 when the current file declares none).
+@(private = "file")
+r_type_name :: proc(r: ^Renamer, name: string, span: Span) -> string {
+	if nn, ok := r.ren[name]; ok do return nn
+	if r.c == nil do return r_name(r, name)
+	if dot := strings.index_byte(name, '.'); dot > 0 && name[0] >= 'a' && name[0] <= 'z' {
+		alias, t := name[:dot], name[dot + 1:]
+		if prefix, ok := r.c.aliases[r.file][alias]; ok {
+			if key, renamed := r.by_prefix[prefix][t]; renamed do return key
+			return t // the module's type has the plain name: nothing else declares it
+		}
+		return name // not an import alias: the checker reports the unknown type
+	}
+	if r.collided[name] && !r.declares[name] {
+		cands := make([dynamic]string, context.temp_allocator)
+		fixes := make([dynamic]string, context.temp_allocator)
+		for prefix, names in r.by_prefix {
+			if _, has := names[name]; !has do continue
+			append(&cands, fmt.tprintf("`%s`", display_type_name(strings.concatenate({strings.trim_suffix(prefix, "."), "::", name}, context.temp_allocator))))
+			for alias, p in r.c.aliases[r.file] do if p == prefix do append(&fixes, fmt.tprintf("%s.%s", alias, name))
+		}
+		saved := r.c.sink.current
+		r.c.sink.current = r.file
+		d := err(r.c, "Z0212", span, "type `%s` is ambiguous: several modules declare it (%s)", name, strings.join(cands[:], ", ", context.temp_allocator))
+		for f in fixes do diag.with_fix(d, fmt.tprintf("qualify it: `%s`", f), span, f, .Review)
+		r.c.sink.current = saved
+	}
+	return name
 }
 
 // `T` or `T.member` with T renamed.
@@ -90,7 +196,7 @@ r_type :: proc(r: ^Renamer, t: ^syntax.Type_Expr) {
 	if t == nil do return
 	switch &v in t.v {
 	case syntax.Named_T:
-		v.name = r_name(r, v.name)
+		v.name = r_type_name(r, v.name, t.span)
 		for a in v.args do r_type(r, a)
 	case syntax.Fun_T:
 		for p in v.params do r_type(r, p)

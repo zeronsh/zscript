@@ -131,6 +131,13 @@ which one is meant. A constructor belongs to its type, so qualify it:
 A bare name is fine when it is unique, when the expected type decides it
 (e: DbError = Timeout(5), a pattern against a known scrutinee), or when the
 current file declares it.`},
+	{"Z0212", "ambiguous type name", `Several imported modules declare a type with this name, and this file declares
+none, so the bare name could mean either. A type belongs to its module: qualify it
+through the import's alias:
+    net = import("lib/net")
+    fn retry(e: net.Error) -> Bool ... end
+A bare name is fine when only one module declares it, or when this file declares
+its own type with that name (the file's own type wins).`},
 	{"Z0447", "use of a moved resource", `A resource (a File, or a value holding one) has one owner. Returning it,
 storing it, binding it to another name or passing it to a function that keeps it
 moves it, and the old name can't be used afterwards:

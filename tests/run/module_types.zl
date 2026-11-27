@@ -1,0 +1,26 @@
+-- Module-level type namespaces (spec §20.6): two modules and the program each declare an
+-- `Error`; each module's code means its own, the program names theirs as `net.Error`, and its
+-- own bare `Error` is its own. (A program also may declare a type named like a built-in.)
+net = import("lib/net_types")
+db = import("lib/db_types")
+
+type Error
+    Mine(String)
+end
+
+fn mine() -> Error
+    Mine("ours")
+end
+
+fn netCode(e: net.Error) -> Int
+    match e with
+        Timeout(n) then n
+    end
+end
+
+fn main()
+    print(mine())
+    print(netCode(net.fetch()))
+    e: db.Error = db.query()
+    print(db.describe(e))
+end
