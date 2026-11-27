@@ -109,6 +109,7 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 61 | String indexing by byte offsets (§2.8) | **Changed** | `len`, `slice` and `indexOf` count Unicode scalars. Byte offsets would let any slice split a UTF-8 sequence, and every API would then need a validity check or a defect. Agents reason about characters. The cost is O(n) slicing of non-ASCII text. Fallback, if profiles show it: an ASCII flag on string objects (one pass at creation) makes ASCII strings O(1), and `Bytes` gives byte-level access. |
 | 62 | Primitives `Char`, `Bytes`, `I8`…`U64`, `F32` (§3.2) | **Changed / staged** | No `Char`: a character is a one-scalar `String` (`s.chars()`), with `codes()` and `String.fromCodes` for code points. A separate type would double the text API for no gain in an application language (Python and JavaScript manage without one). `Bytes` and the sized numeric types are staged to the native-buffer and FFI milestone, where their widths matter (host data, binary I/O, numeric kernels in T3). Until then `Int` (`I64`) and `Float` (`F64`) are exact for every program the bootstrap can express. Trigger: the first host or file API that exchanges binary data. |
 | 63 | `Row.map` / `Row.fold` with Rose-style typing (§5.6) | **Staged** | The motivating case, `Async.all` over a record of thunks, is typed exactly by elaborating it into a supervised scope with one fiber per field and a record of their results. No type-level row functions are needed. General `Row.map`/`Row.fold` (for `Json.decode` of records and form builders) arrive with their first consumer. |
+| 64 | Parallel workers share immutable values through refcounts that turn atomic when shared (§6.4) | **Bootstrap deviation** | Under the tracing collector, each worker has its own heap and VM, and values cross by deep copy (in, and back in order). Each object records its heap and a collector marks only its own, so threads never race on the heap. Send is checked as specified (no effects; no `Ref`, `Channel`, `Fiber` or function captured). Copying costs O(input + output) per call. Under Perceus (§10) the specified design (shared immutable values with atomic refcounts) replaces the copies. Until then, the copy cost is measurable and `Parallel.map` is for CPU-bound blocks. |
 
 ---
 
@@ -1433,16 +1434,16 @@ Each milestone ends with a measurable exit criterion. Benchmarking starts at M2,
 **Progress (2026-11-27).** Implemented and tested, with `docs/status.md` as the authoritative list:
 
 - **Front end.** The full surface syntax of §2, foreign-idiom recovery, modules with `import`/`export`, tuples, named arguments, aliases, `distinct` types, record field defaults and annotated bindings.
-- **Inference.** HM with rows and lexical effects, typed error unions with error polymorphism, static escape modes and capability classes (Z0420–Z0422), deferred method resolution, structural ordering, and idiom lints.
+- **Inference.** HM with rows and lexical effects, typed error unions with restrictable constructor sets (§5.3) and error polymorphism, abilities with constrained polymorphism (§3.8), static escape modes and capability classes (Z0420–Z0422), handler initialization and first-class handler values (§4.3–4.4), deferred method resolution, structural ordering, and idiom lints.
 - **T0.** The oracle.
 - **ZVM, the T1p portable interpreter.** Copy-out continuations, guaranteed loop specialization (§8.5) and a precise collector.
-- **Concurrency and reload.** Fibers with typed, fail-fast supervision through a lexical `Spawn<E>` capability (§6.2) and a deterministic scheduler, in both engines. Hot reload with §11.3 coherence and §11.4 state migration (automatic, refused, or explicit with `Reload.migrate`).
+- **Concurrency and reload.** Fibers with typed, fail-fast supervision through a lexical `Spawn<E>` capability (§6.2), `ensure` cleanups on every exit path (§6.5), and a deterministic scheduler, in both engines. `Parallel.map` on all cores for Send blocks (§6.4). Record/replay of host inputs (§6.6). Hot reload with §11.3 coherence and §11.4 state migration (automatic, refused, or explicit with `Reload.migrate`).
 - **ZBC.** Images with a structural verifier.
 - **Host.** I/O root effects, and the `zl_*` embedding ABI with a host-driven scheduler.
 - **Tooling.** `zl fmt`/`fix`/`diff`/`mcp`/`dev`, and the §19 application running with its test.
-- **Verification.** About 140 regression checks, differential fuzzing of the VM against T0, collector stress under AddressSanitizer, and ZBC corruption fuzzing.
+- **Verification.** About 200 regression checks, differential fuzzing of the VM against T0, collector stress under AddressSanitizer, and ZBC corruption fuzzing.
 
-Not yet built: Perceus (§10), the generated T1, T2 and T3 tiers (§8.4), typed ZBC verification, abilities and Rose row mapping, linearity qualifiers, parallel workers and isolates (§6.4, §12.4), GumTree site IDs (§11.2), Upgrade of suspended frames (§11.5), and the Lean mechanization (§15).
+Not yet built: Perceus (§10), the generated T1, T2 and T3 tiers (§8.4), typed ZBC verification, general `Row.map` (§5.6, staged), sized numerics and `Bytes` (§3.2, staged), linearity qualifiers with affine resources (§5.5), plugin isolates (§12.4; budgets exist), GumTree site IDs (§11.2), Upgrade of suspended frames (§11.5), `zl lsp`, and the Lean mechanization (§15).
 
 | M | Deliverable | Exit criterion |
 |---|---|---|
