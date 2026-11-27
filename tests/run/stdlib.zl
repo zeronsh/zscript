@@ -1,0 +1,35 @@
+-- Standard library basics (prelude): strings, lists, options, results, generic min/max.
+type ConfigError
+    BadPort(String)
+end
+
+fn parsePort(s: String)
+    match s.toInt() with
+        Some(n) then Ok(n)
+        None then Err(BadPort(s))
+    end
+end
+
+fn port(s)
+    parsePort(s).orFail()
+end
+
+fn main()
+    print("  hello world  ".trim().replace("world", "Zlang"))
+    print("{"abc".startsWith("ab")} {"abc".endsWith("bc")} {"banana".indexOf("na")} {"x".indexOf("q")}")
+    print("{"42".toInt()} {"4x".toInt()} {"2.5".toFloat()} {"ab".repeat(3)}")
+    print("a\nb\nc".lines())
+    xs = [5, 3, 9, 1, 3]
+    print("{xs.sort()} {xs.distinct()} {xs.min()} {xs.max()} {[].min()}")
+    print("{xs.first()} {xs.last()} {xs.take(2)} {xs.drop(3)} {xs.count(x => x > 2)}")
+    print(xs.zip(["a", "b", "c"]))
+    print(["x", "y"].indexed())
+    print([1, 2, 3].flatMap(x => [x, x * 10]))
+    people = [{ name: "Ada", age: 36 }, { name: "Alan", age: 41 }, { name: "Grace", age: 30 }]
+    print(people.sortBy(p => p.age).map(.name))
+    print("{min(3, 7)} {max("pear", "apple")} {(0..4).toList()}")
+    print("{None.orElse(Some(2))} {Some(1).andThen(x => Some(x + 1))} {None.isNone()}")
+    print("{Ok(1).unwrapOr(0)} {Err("x").isOk()} {Ok(2).map(x => x * 3)}")
+    print(handle port("8080") with fn Fail.raise(BadPort(_)) -1 end end)
+    print(handle "{port("80x")}" with fn Fail.raise(BadPort(p)) "bad port: {p}" end end)
+end

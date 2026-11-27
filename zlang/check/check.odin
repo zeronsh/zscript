@@ -563,6 +563,13 @@ register_builtins :: proc(c: ^Checker) {
 	builtin(c, "str_trim", {S}, S)
 	builtin(c, "str_to_upper", {S}, S)
 	builtin(c, "str_to_lower", {S}, S)
+	opt :: proc(c: ^Checker, t: Type_Id) -> Type_Id {return con(&c.s, "Option", t)}
+	builtin(c, "str_index_of", {S, S}, I)
+	builtin(c, "str_replace", {S, S, S}, S)
+	builtin(c, "str_starts_with", {S, S}, B)
+	builtin(c, "str_ends_with", {S, S}, B)
+	builtin(c, "str_to_int", {S}, opt(c, I))
+	builtin(c, "str_to_float", {S}, opt(c, F))
 	builtin(c, "to_float", {I}, F)
 	builtin(c, "to_int", {F}, I)
 	builtin(c, "sqrt", {F}, F)

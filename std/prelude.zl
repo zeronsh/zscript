@@ -301,6 +301,107 @@ fn List.sum(xs)
     xs.fold(0, (total, x) => total + x)
 end
 
+--- The first element, if any.
+fn List.first(xs)
+    xs.get(0)
+end
+
+--- The last element, if any.
+fn List.last(xs)
+    xs.get(xs.len() - 1)
+end
+
+--- The first `n` elements.
+fn List.take(xs, n)
+    list_slice(xs, 0, n)
+end
+
+--- All but the first `n` elements.
+fn List.drop(xs, n)
+    list_slice(xs, n, list_len(xs))
+end
+
+--- `f` applied to every element, results concatenated.
+fn List.flatMap(xs, f)
+    xs.fold([], (acc, x) => acc ++ f(x))
+end
+
+--- How many elements satisfy `pred`.
+fn List.count(xs, pred)
+    xs.fold(0, (n, x) => if pred(x) then n + 1 else n end)
+end
+
+--- Pairs of elements at the same position (as long as the shorter list).
+fn List.zip(xs, ys: List<b>)
+    zipFrom(xs, ys, 0, [])
+end
+
+fn zipFrom(xs, ys, i, acc)
+    if i < list_len(xs) and i < list_len(ys) then
+        zipFrom(xs, ys, i + 1, list_push(acc, (list_get(xs, i), list_get(ys, i))))
+    else
+        acc
+    end
+end
+
+--- Each element with its index: `[(0, a), (1, b)]`.
+fn List.indexed(xs)
+    indexedFrom(xs, 0, [])
+end
+
+fn indexedFrom(xs, i, acc)
+    if i < list_len(xs) then indexedFrom(xs, i + 1, list_push(acc, (i, list_get(xs, i)))) else acc end
+end
+
+--- The smallest element, if any (structural ordering).
+fn List.min(xs)
+    xs.fold(None, (best, x) => match best with
+        Some(b) then if x < b then Some(x) else best end
+        None then Some(x)
+    end)
+end
+
+--- The largest element, if any (structural ordering).
+fn List.max(xs)
+    xs.fold(None, (best, x) => match best with
+        Some(b) then if x > b then Some(x) else best end
+        None then Some(x)
+    end)
+end
+
+--- Sorted ascending (stable merge sort, structural ordering).
+fn List.sort(xs)
+    xs.sortBy(x => x)
+end
+
+--- Sorted ascending by `key(x)` (stable).
+fn List.sortBy(xs, key)
+    n = list_len(xs)
+    if n <= 1 then
+        xs
+    else
+        mid = n / 2
+        mergeBy(list_slice(xs, 0, mid).sortBy(key), list_slice(xs, mid, n).sortBy(key), key, 0, 0, [])
+    end
+end
+
+fn mergeBy(a, b, key, i, j, acc)
+    if i >= list_len(a) then
+        acc ++ list_slice(b, j, list_len(b))
+    else if j >= list_len(b) then
+        acc ++ list_slice(a, i, list_len(a))
+    else if key(list_get(b, j)) < key(list_get(a, i)) then
+        mergeBy(a, b, key, i, j + 1, list_push(acc, list_get(b, j)))
+    else
+        mergeBy(a, b, key, i + 1, j, list_push(acc, list_get(a, i)))
+    end
+end
+
+--- The elements without duplicates, first occurrences kept.
+fn List.distinct(xs)
+    xs.fold([], (acc, x) => if acc.contains(x) then acc else list_push(acc, x) end)
+end
+
 --- Joins a list of strings with `sep` between them.
 fn List.join(xs, sep)
     str_join(xs, sep)
@@ -641,12 +742,85 @@ fn Option.map(o, f)
     end
 end
 
+--- The option itself if it holds a value, else `other`.
+fn Option.orElse(o, other)
+    match o with
+        Some(_) then o
+        None then other
+    end
+end
+
+--- `f` applied to the contained value, which itself returns an option.
+fn Option.andThen(o, f)
+    match o with
+        Some(x) then f(x)
+        None then None
+    end
+end
+
+--- True when the option is empty.
+fn Option.isNone(o)
+    not o.isSome()
+end
+
 --- True when the option holds a value.
 fn Option.isSome(o)
     match o with
         Some(_) then true
         None then false
     end
+end
+
+-- ------------------------------------------------------------------ Result
+
+--- The success value, or `default`.
+fn Result.unwrapOr(r, default)
+    match r with
+        Ok(x) then x
+        Err(_) then default
+    end
+end
+
+--- True for `Ok`.
+fn Result.isOk(r)
+    match r with
+        Ok(_) then true
+        Err(_) then false
+    end
+end
+
+--- `f` applied to the success value.
+fn Result.map(r, f)
+    match r with
+        Ok(x) then Ok(f(x))
+        Err(e) then Err(e)
+    end
+end
+
+-- `r.orFail()` (the success value, or the error raised as `Fail<E>`) is resolved where it is
+-- called, like `fail`, so the error's type is part of the caller's signature.
+
+-- ------------------------------------------------------------------ generic helpers
+
+--- The smaller of two values (structural ordering).
+fn min(a, b)
+    if b < a then b else a end
+end
+
+--- The larger of two values (structural ordering).
+fn max(a, b)
+    if b > a then b else a end
+end
+
+--- The integers of a range as a list: `(0..5).toList()`.
+fn Range.toList(r)
+    match r with
+        Range(lo, hi) then rangeFrom(lo, hi, [])
+    end
+end
+
+fn rangeFrom(i, hi, acc)
+    if i < hi then rangeFrom(i + 1, hi, list_push(acc, i)) else acc end
 end
 
 -- ------------------------------------------------------------------ String
@@ -679,6 +853,56 @@ end
 --- Characters `lo..hi` (clamped).
 fn String.slice(s, lo, hi)
     str_slice(s, lo, hi)
+end
+
+--- True if the string starts with `prefix`.
+fn String.startsWith(s, prefix)
+    str_starts_with(s, prefix)
+end
+
+--- True if the string ends with `suffix`.
+fn String.endsWith(s, suffix)
+    str_ends_with(s, suffix)
+end
+
+--- Index (in characters) of the first occurrence of `part`, if any.
+fn String.indexOf(s, part)
+    i = str_index_of(s, part)
+    if i < 0 then None else Some(i) end
+end
+
+--- Every occurrence of `old` replaced by `new`.
+fn String.replace(s, old, new)
+    str_replace(s, old, new)
+end
+
+--- The string repeated `n` times.
+fn String.repeat(s, n)
+    out = ""
+    for(0..n) do |_i|
+        out = out ++ s
+    end
+    out
+end
+
+--- The integer it spells, if any: `"42".toInt()` is `Some(42)`.
+fn String.toInt(s)
+    str_to_int(s)
+end
+
+--- The number it spells, if any.
+fn String.toFloat(s)
+    str_to_float(s)
+end
+
+--- True for the empty string.
+fn String.isEmpty(s)
+    s == ""
+end
+
+--- The lines of the text.
+fn String.lines(s)
+    str_split(s, "\n")
 end
 
 --- Upper-case copy.

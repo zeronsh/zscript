@@ -89,8 +89,15 @@ onClick = () => count.set(count.get() + 1)
 xs.len()  xs.isEmpty()  xs.get(i)        -- get returns an Option; xs[i] is a defect when out of range
 xs.push(x)  xs.slice(lo, hi)  xs.reverse()  a ++ b
 xs.map(f)  xs.filter(p)  xs.fold(init, (acc, x) => ...)  xs.sum()
-xs.find(p)  xs.any(p)  xs.all(p)  xs.contains(v)  words.join(", ")
-s.len()  s.split(",")  s.trim()  s.upper()  s.lower()  s.chars()  s.contains("x")
+xs.find(p)  xs.any(p)  xs.all(p)  xs.contains(v)  xs.count(p)  words.join(", ")
+xs.first()  xs.last()  xs.take(n)  xs.drop(n)  xs.zip(ys)  xs.indexed()  xs.flatMap(f)
+xs.sort()  xs.sortBy(p => p.age)  xs.distinct()  xs.min()  xs.max()  (0..5).toList()
+s.len()  s.split(",")  s.trim()  s.upper()  s.lower()  s.chars()  s.contains("x")  s.lines()
+s.startsWith("a")  s.endsWith("z")  s.indexOf("x")  s.replace("a", "b")  s.repeat(3)
+"42".toInt()  "2.5".toFloat()                -- Option: parsing never throws
+o.orElse(other)  o.andThen(f)  r.unwrapOr(d)  r.isOk()  r.map(f)
+r.orFail()                                   -- Result to typed Fail: ! {Fail<E>}
+min(a, b)  max(a, b)                         -- any ordered values
 "Hello, {name}! You have {n} messages."   -- text is built by interpolation
 
 m = Map.new().set("a", 1)                  -- sorted map with value semantics

@@ -2,6 +2,7 @@ package t0
 
 import "../diag"
 import "core:math"
+import "core:strconv"
 import "core:strings"
 import "core:unicode/utf8"
 
@@ -13,10 +14,12 @@ builtin_arity :: proc(name: string) -> int {
 		return 2
 	case "show", "panic", "assert", "list_len", "str_len", "str_chars", "str_trim", "to_float", "to_int", "sqrt", "floor", "str_to_upper", "str_to_lower":
 		return 1
-	case "list_get", "list_push", "str_split", "str_join", "str_contains":
+	case "list_get", "list_push", "str_split", "str_join", "str_contains", "str_index_of", "str_starts_with", "str_ends_with":
 		return 2
-	case "list_set", "list_slice", "str_slice":
+	case "list_set", "list_slice", "str_slice", "str_replace":
 		return 3
+	case "str_to_int", "str_to_float":
+		return 1
 	}
 	return 0
 }
@@ -121,6 +124,25 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 		return n, true
 	case "str_trim":
 		return strings.trim_space(args[0].(string)), true
+	case "str_index_of":
+		i := strings.index(args[0].(string), args[1].(string))
+		if i < 0 do return i64(-1), true
+		return i64(utf8.rune_count_in_string(args[0].(string)[:i])), true
+	case "str_replace":
+		r, _ := strings.replace_all(args[0].(string), args[1].(string), args[2].(string))
+		return r, true
+	case "str_starts_with":
+		return strings.has_prefix(args[0].(string), args[1].(string)), true
+	case "str_ends_with":
+		return strings.has_suffix(args[0].(string), args[1].(string)), true
+	case "str_to_int":
+		x, ok := strconv.parse_i64(strings.trim_space(args[0].(string)))
+		if !ok do return ctor("None"), true
+		return ctor("Some", x), true
+	case "str_to_float":
+		x, ok := strconv.parse_f64(strings.trim_space(args[0].(string)))
+		if !ok do return ctor("None"), true
+		return ctor("Some", x), true
 	case "str_to_upper":
 		return strings.to_upper(args[0].(string)), true
 	case "str_to_lower":

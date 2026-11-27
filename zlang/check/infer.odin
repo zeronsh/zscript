@@ -475,7 +475,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> Type_Id {
 				return infer_call(c, e, v)
 			}
 		}
-		if id, ok := cv.object.v.(syntax.Ident_E); ok && is_upper(id.name) {
+		if id, ok := cv.object.v.(syntax.Ident_E); ok && is_upper(id.name) && !(id.name in c.ctors) {
 			if ei, isfx := c.effects[id.name]; isfx {
 				if _, is_op := ei.ops[cv.name]; is_op || !(fmt.tprintf("%s.%s", id.name, cv.name) in c.globals) {
 					v.kind = .Op
@@ -506,6 +506,21 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> Type_Id {
 					return s.t_error
 				}
 			}
+		}
+		// `r.orFail()`: rewritten in place to a match, so `fail` sees the concrete error type
+		if cv.name == "orFail" && len(v.args) == 0 {
+			span := e.span
+			m := syntax.Match_E{scrutinee = cv.object}
+			ok_p := syntax.Ctor_P{name = "Ok"}
+			append(&ok_p.args, syntax.new_pat(span, syntax.Bind_P{name = "$ok"}))
+			err_p := syntax.Ctor_P{name = "Err"}
+			append(&err_p.args, syntax.new_pat(span, syntax.Bind_P{name = "$err"}))
+			raise := syntax.Call_E{callee = syntax.new_expr(span, syntax.Ident_E{name = "fail"})}
+			append(&raise.args, syntax.new_expr(span, syntax.Ident_E{name = "$err"}))
+			append(&m.arms, syntax.Arm{pat = syntax.new_pat(span, ok_p), body = syntax.new_expr(span, syntax.Ident_E{name = "$ok"})})
+			append(&m.arms, syntax.Arm{pat = syntax.new_pat(span, err_p), body = syntax.new_expr(span, raise)})
+			e.v = m
+			return infer_match(c, e, &e.v.(syntax.Match_E), 0)
 		}
 		// method call: x.f(args)
 		ot := infer(c, cv.object)

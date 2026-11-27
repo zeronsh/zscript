@@ -7,6 +7,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:unicode/utf8"
 
@@ -1072,10 +1073,12 @@ builtin_arity :: proc(name: string) -> int {
 		return 2
 	case "show", "panic", "assert", "list_len", "str_len", "str_chars", "str_trim", "to_float", "to_int", "sqrt", "floor", "str_to_upper", "str_to_lower", "ref_new", "ref_get":
 		return 1
-	case "list_get", "list_push", "str_split", "str_join", "str_contains", "ref_set":
+	case "list_get", "list_push", "str_split", "str_join", "str_contains", "ref_set", "str_index_of", "str_starts_with", "str_ends_with":
 		return 2
-	case "list_set", "list_slice", "str_slice":
+	case "list_set", "list_slice", "str_slice", "str_replace":
 		return 3
+	case "str_to_int", "str_to_float":
+		return 1
 	}
 	return 0
 }
@@ -1192,6 +1195,25 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		return vfloat(math.sqrt(args[0].f)), true
 	case "floor":
 		return vfloat(math.floor(args[0].f)), true
+	case "str_index_of":
+		i := strings.index(as_str(args[0]), as_str(args[1]))
+		if i < 0 do return vint(-1), true
+		return vint(i64(utf8.rune_count_in_string(as_str(args[0])[:i]))), true
+	case "str_replace":
+		r, _ := strings.replace_all(as_str(args[0]), as_str(args[1]), as_str(args[2]), context.temp_allocator)
+		return vstr(r), true
+	case "str_starts_with":
+		return vbool(strings.has_prefix(as_str(args[0]), as_str(args[1]))), true
+	case "str_ends_with":
+		return vbool(strings.has_suffix(as_str(args[0]), as_str(args[1]))), true
+	case "str_to_int":
+		x, ok := strconv.parse_i64(strings.trim_space(as_str(args[0])))
+		if !ok do return ctor_val(vm, "None"), true
+		return ctor_val(vm, "Some", vint(x)), true
+	case "str_to_float":
+		x, ok := strconv.parse_f64(strings.trim_space(as_str(args[0])))
+		if !ok do return ctor_val(vm, "None"), true
+		return ctor_val(vm, "Some", vfloat(x)), true
 	case "ref_new":
 		r := gc_new(Ref_O, .Ref)
 		r.v = args[0]
