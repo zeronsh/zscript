@@ -71,6 +71,13 @@ expect :: proc(p: ^Parser, k: Tok, ctx: string) -> Token {
 	t := peek(p)
 	found := tok_text(t.kind)
 	if t.kind == .Ident || t.kind == .Upper do found = fmt.tprintf("`%s`", text(p, t))
+	if k == .Ident && t.span.hi > t.span.lo && is_keyword_text(text(p, t)) {
+		// `fn handle(...)`: the word is reserved; say so, and move past it as if it were a name
+		w := text(p, t)
+		d := diag.error(p.sink, "Z0110", t.span, "`%s` is a keyword, so it can't be used as a name here", w)
+		diag.with_help(d, "choose another name, such as `%sIt` or `on%s%s`", w, strings.to_upper(w[:1], context.temp_allocator), w[1:])
+		return advance(p)
+	}
 	d := diag.error(p.sink, "Z0110", t.span, "expected %s %s, found %s", tok_text(k), ctx, found)
 	if surplus_chain_end(p, d, t) {
 		advance(p) // recover: drop the surplus `end`
@@ -322,6 +329,13 @@ parse_type_decl :: proc(p: ^Parser) -> ^Type_Decl {
 			append(&td.ctors, cd)
 		} else {
 			td.alias = parse_type(p)
+			// `type Todo = { id: Int, done: Bool = false }` is the record declaration written on
+			// one line: the same type as the block form, defaults included
+			if rt, is_rec := td.alias.v.(Record_T); is_rec && len(td.params) == 0 {
+				for f in rt.fields do append(&td.fields, f)
+				td.is_record = true
+				td.alias = nil
+			}
 		}
 		td.span = diag.span_join(start.span, prev_span(p))
 		return td
@@ -1953,7 +1967,10 @@ parse_type :: proc(p: ^Parser) -> ^Type_Expr {
 		for !at(p, .RBrace) && !at(p, .EOF) {
 			n := expect_field_name(p, "for a field name")
 			expect(p, .Colon, "after the field name")
-			append(&r.fields, Field_T{name = text(p, n), ty = parse_type(p)})
+			ft := Field_T{name = text(p, n), ty = parse_type(p), span = n.span}
+			// a default, as in the block form: `type Todo = { done: Bool = false }`
+			if accept(p, .Assign) do ft.default = parse_expr(p)
+			append(&r.fields, ft)
 			if !accept(p, .Comma) do break
 		}
 		e := expect(p, .RBrace, "to close the record type")

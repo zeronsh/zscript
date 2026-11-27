@@ -1,0 +1,9 @@
+-- expect-codes: Z0110
+-- A keyword can't name a function; the message says so instead of "expected identifier",
+-- and the parse goes on without a cascade (found writing `fn handle(req)` in a real script).
+fn handle(req: String) -> String
+    req
+end
+
+fn main()
+end

@@ -1,0 +1,14 @@
+-- `type T = { ... }` on one line is the same record declaration as the block form, defaults
+-- included (found by writing a JSON service: `done: Bool = false` didn't parse inline).
+type Todo = { id: Int, title: String, done: Bool = false }
+
+fn keep(xs: List<Todo>, t: Todo) -> List<Todo>
+    xs.push(t)
+end
+
+fn main()
+    t: Todo = { id: 1, title: "write docs" }
+    print(t)
+    print(keep([], { id: 2, title: "ship" }))
+    print(Todo({ id: 3, title: "rest", done: true }))
+end

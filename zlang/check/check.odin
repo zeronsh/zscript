@@ -248,6 +248,39 @@ add_mismatch_help :: proc(c: ^Checker, d: ^diag.Diagnostic, got, want: Type_Id) 
 	if g.kind == .Fun && w.kind != .Fun && w.kind != .Var {
 		diag.with_help(d, "did you forget to call the function? add `()`")
 	}
+	if g.kind == .Record && w.kind == .Record {
+		// which fields differ, and whether the declared type's defaults would close the gap
+		have := row_labels(&c.s, g.a)
+		need := row_labels(&c.s, w.a)
+		missing := make([dynamic]string, context.temp_allocator)
+		for f in need do if !slice.contains(have[:], f) do append(&missing, f)
+		extra := make([dynamic]string, context.temp_allocator)
+		for f in have do if !slice.contains(need[:], f) do append(&extra, f)
+		name := ""
+		for al in c.s.aliases do if types_equal(&c.s, want, al.ty) do name = al.name
+		all_defaulted := len(missing) > 0 && len(extra) == 0
+		if ti, ok := c.types[name]; ok && ti.decl != nil && all_defaulted {
+			// the block form keeps fields on the declaration; `type T = { ... }` on its record
+			fields := ti.decl.fields[:]
+			if len(fields) == 0 && ti.decl.alias != nil {
+				if rt, isr := ti.decl.alias.v.(syntax.Record_T); isr do fields = rt.fields[:]
+			}
+			for m in missing {
+				has_default := false
+				for f in fields do if f.name == m && f.default != nil do has_default = true
+				if !has_default do all_defaulted = false
+			}
+		} else {
+			all_defaulted = false
+		}
+		if all_defaulted {
+			diag.with_help(d, "`%s` has defaults for `%s`: build the value as a `%s` where it is made (`%s({{ ... }})`, or annotate it: `x: %s = {{ ... }}`)", display_type_name(name), strings.join(missing[:], "`, `", context.temp_allocator), display_type_name(name), display_type_name(name), display_type_name(name))
+		} else if len(missing) > 0 {
+			diag.with_help(d, "the record lacks `%s`", strings.join(missing[:], "`, `", context.temp_allocator))
+		} else if len(extra) > 0 {
+			diag.with_help(d, "the record has fields the type doesn't: `%s`", strings.join(extra[:], "`, `", context.temp_allocator))
+		}
+	}
 }
 
 // ---------------------------------------------------------------- scopes

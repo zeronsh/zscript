@@ -9,7 +9,7 @@ zl> 9 : Int
 zl> ys = [3, 6, 9] : List<Int>
 zl> 3 : Int
 zl> defined Point
-zl> p = { x: 1, y: 2 } : { x: Int, y: Int }
+zl> p = { x: 1, y: 2 } : Point
 zl> 3 : Int
 zl> defect[Z0902]: division by zero
 zl> 3 : Int
@@ -17,5 +17,5 @@ zl> double
 Point
 x : Int
 ys : List<Int>
-p : { x: Int, y: Int }
+p : Point
 zl> 
