@@ -445,6 +445,9 @@ time (Z0127); prefer them:
     end`},
 	{"Z0926", "byte out of range (defect)", `Bytes.fromList takes values 0 to 255. Mask a larger value first:
     Bytes.fromList(xs.map(x => x & 0xff))`},
+	{"Z0927", "function in JSON (defect)", `Json.encode works on data: records, lists, maps, variants, strings, numbers,
+booleans, options and bytes. A function value has no JSON form. Encode the data
+the function would produce instead.`},
 	{"Z0921", "file used after close (defect)", `The checker proves that a File is used only while its owner holds it and is
 closed exactly once (spec §6.5). This defect is the run-time backstop for what
 that proof does not cover yet: a file captured by a first-class closure or a

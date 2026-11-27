@@ -1,0 +1,31 @@
+-- A method call `x.get()` links to every `T.get` in the dependency graph, which can put
+-- unrelated methods in one recursive component. Inference splits components by the calls it
+-- actually resolved, so each method stays generic (here `Stack.get` is used at two types).
+type Stack<T>
+    Empty
+    Push(T, Stack<T>)
+end
+
+fn Stack.get(s, i: Int) -> Option<a>
+    match s with
+        Empty then None
+        Push(x, rest) then if i == 0 then Some(x) else rest.get(i - 1) end
+    end
+end
+
+type Shelf
+    Shelf(Stack<String>)
+end
+
+fn Shelf.get(s, i: Int) -> Option<String>
+    match s with
+        Shelf(st) then st.get(i)
+    end
+end
+
+fn main()
+    ints = Push(1, Push(2, Empty))
+    print(ints.get(1))
+    print(Shelf(Push("a", Empty)).get(0))
+    print(Map.new().set("k", 1).get("k"))
+end

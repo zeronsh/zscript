@@ -1,0 +1,23 @@
+-- Json (spec §20.3): parse, accessors, stringify, pretty, structural encode; both engines.
+type Shape
+    Circle(Float)
+    Square(Float)
+    Empty
+end
+
+type Id = distinct Int
+
+fn main()
+    j = Json.parse("\{\"name\": \"Ada\", \"age\": 36, \"tags\": [\"x\", null, true, 1.5e2], \"name\": \"Ada L.\", \"nested\": \{\"a\": \{\}, \"b\": []\}, \"uni\": \"\\u00e9\\ud83d\\ude00\"\}")
+    print(j.stringify())
+    print(j.get("name").andThen(x => x.asString()))
+    print(j.get("age").andThen(x => x.asInt()))
+    print(j.get("tags").andThen((x: Json) => x.at(3)).andThen(x => x.asFloat()))
+    print(j.get("missing").isNone())
+    print(j.pretty())
+    handle print(Json.parse("[1, 2,]")) with
+        fn Fail.raise(JsonSyntax(msg, at)) print("syntax error at {at}: {msg}") end
+    end
+    print(Json.encode({ id: Id(7), shapes: [Circle(1.0), Empty], pair: (1, "two"), opt: Some(3), none: None, bytes: "hi".toBytes(), m: Map.new().set("k", 1) }))
+    print(Json.encode("quote \" and \n newline"))
+end

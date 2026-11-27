@@ -1351,6 +1351,8 @@ builtin_arity :: proc(name: string) -> int {
 		return 2
 	case "float_op2", "int_op2":
 		return 3
+	case "json_parse", "json_encode", "json_quote", "json_num":
+		return 1
 	case "bytes_len", "bytes_to_list", "utf8_valid", "bytes_hex", "bytes_unhex", "bytes_of_list":
 		return 1
 	case "bytes_get", "base64_enc", "base64_dec", "f64_to_bytes":
@@ -1606,6 +1608,22 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		return vfloat(x), true
 	case "f64_to_bytes":
 		return vstr(native.f64_to_bytes(args[0].f, args[1].b, context.temp_allocator)), true
+	case "json_parse":
+		node, msg, at := native.json_parse(as_str(args[0]), context.temp_allocator)
+		if msg != "" do return ctor_val(vm, "Result.Err", ctor_val(vm, "JsonError.JsonSyntax", vstr(msg), vint(i64(at)))), true
+		return ctor_val(vm, "Result.Ok", json_val(vm, node)), true
+	case "json_encode":
+		b := strings.builder_make(context.temp_allocator)
+		if !write_json(vm, &b, args[0]) {fail(vm, "Z0927", "a function can't be encoded as JSON"); return UNIT, false}
+		return vstr(strings.to_string(b)), true
+	case "json_quote":
+		b := strings.builder_make(context.temp_allocator)
+		native.json_quote(&b, as_str(args[0]))
+		return vstr(strings.to_string(b)), true
+	case "json_num":
+		b := strings.builder_make(context.temp_allocator)
+		native.json_number(&b, args[0].f)
+		return vstr(strings.to_string(b)), true
 	case "float_op":      return vfloat(native.float_op(args[0].f, args[1].i)), true
 	case "float_op2":     return vfloat(native.float_op2(args[0].f, args[1].f, args[2].i)), true
 	case "int_op":        return vint(native.int_op(args[0].i, args[1].i)), true
@@ -1706,3 +1724,110 @@ UNCAUGHT :: "error"
 // The defect code of `Process.exit(code)`: the message is the status; the CLI exits with it
 // silently.
 EXIT :: "exit"
+
+// ---------------------------------------------------------------- JSON (spec §20.3)
+
+// A parsed JSON tree as `Json` values; an object's `Map` is built balanced from its sorted keys.
+json_val :: proc(vm: ^VM, n: native.Json_Node) -> Val {
+	switch n.kind {
+	case .Null: return ctor_val(vm, "Json.Null")
+	case .Bool: return ctor_val(vm, "Json.Bool", vbool(n.b))
+	case .Num:  return ctor_val(vm, "Json.Num", vfloat(n.n))
+	case .Str:  return ctor_val(vm, "Json.Str", vstr(n.s))
+	case .Arr:
+		items := gc_vals(len(n.items))
+		for x, i in n.items do items[i] = json_val(vm, x)
+		return ctor_val(vm, "Json.Arr", new_list(items))
+	case .Obj:
+		build :: proc(vm: ^VM, n: native.Json_Node, lo, hi: int) -> (Val, i64) {
+			if lo >= hi do return ctor_val(vm, "Map.MapEmpty"), 0
+			mid := (lo + hi) / 2
+			l, hl := build(vm, n, lo, mid)
+			r, hr := build(vm, n, mid + 1, hi)
+			h := 1 + max(hl, hr)
+			return ctor_val(vm, "Map.MapNode", l, vstr(n.keys[mid]), json_val(vm, n.items[mid]), r, vint(h)), h
+		}
+		m, _ := build(vm, n, 0, len(n.keys))
+		return ctor_val(vm, "Json.Obj", m)
+	}
+	return UNIT
+}
+
+// `Json.encode(value)`: any value but a function (false), structurally (spec §20.3).
+write_json :: proc(vm: ^VM, b: ^strings.Builder, v: Val) -> bool {
+	#partial switch v.tag {
+	case .Unit: strings.write_string(b, "null")
+	case .Bool: strings.write_string(b, v.b ? "true" : "false")
+	case .Int:  fmt.sbprintf(b, "%d", v.i)
+	case .Float: native.json_number(b, v.f)
+	case .Str:  native.json_quote(b, as_str(v))
+	case .List:
+		strings.write_byte(b, '[')
+		for x, i in as_list(v).items {
+			if i > 0 do strings.write_byte(b, ',')
+			if !write_json(vm, b, x) do return false
+		}
+		strings.write_byte(b, ']')
+	case .Rec:
+		r := as_rec(v)
+		if is_tuple(r) {
+			strings.write_byte(b, '[')
+			for i in 0 ..< len(r.shape.names) {
+				if i > 0 do strings.write_byte(b, ',')
+				x, _ := rec_get(r, fmt.tprintf("_%d", i))
+				if !write_json(vm, b, x) do return false
+			}
+			strings.write_byte(b, ']')
+			return true
+		}
+		strings.write_byte(b, '{')
+		for name, i in r.shape.names {
+			if i > 0 do strings.write_byte(b, ',')
+			native.json_quote(b, name)
+			strings.write_byte(b, ':')
+			if !write_json(vm, b, r.vals[i]) do return false
+		}
+		strings.write_byte(b, '}')
+	case .Ctor:
+		c := as_ctor(v)
+		key := c.ctor.name
+		switch key {
+		case "Json.Null", "Option.None": strings.write_string(b, "null"); return true
+		case "Json.Bool", "Json.Num", "Json.Str", "Json.Arr", "Json.Obj", "Option.Some": return write_json(vm, b, c.args[0])
+		case "Bytes.BytesData":
+			strings.write_byte(b, '"')
+			strings.write_string(b, native.base64_encode(as_str(c.args[0]), false, context.temp_allocator))
+			strings.write_byte(b, '"')
+			return true
+		case "Map.MapEmpty", "Map.MapNode":
+			strings.write_byte(b, '{')
+			es := map_entries(v)
+			for i := 0; i < len(es); i += 2 {
+				if i > 0 do strings.write_byte(b, ',')
+				if es[i].tag == .Str do native.json_quote(b, as_str(es[i]))
+				else do native.json_quote(b, show(es[i]))
+				strings.write_byte(b, ':')
+				if !write_json(vm, b, es[i + 1]) do return false
+			}
+			strings.write_byte(b, '}')
+			return true
+		}
+		short := short_ctor_name(key)
+		if len(c.args) == 0 {
+			native.json_quote(b, short)
+			return true
+		}
+		if len(c.args) == 1 && c.ctor.type_name == short do return write_json(vm, b, c.args[0]) // a distinct type
+		strings.write_byte(b, '{')
+		native.json_quote(b, short)
+		strings.write_string(b, ":[")
+		for x, i in c.args {
+			if i > 0 do strings.write_byte(b, ',')
+			if !write_json(vm, b, x) do return false
+		}
+		strings.write_string(b, "]}")
+	case:
+		return false
+	}
+	return true
+}

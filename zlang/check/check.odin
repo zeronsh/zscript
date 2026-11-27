@@ -731,6 +731,12 @@ register_builtins :: proc(c: ^Checker) {
 	builtin(c, "int_op2", {I, I, I}, I)
 	builtin(c, "int_to_string", {I, I}, S)
 	builtin(c, "int_parse", {S, I}, con(s, "Option", I))
+	// JSON (spec §20.3)
+	builtin(c, "json_parse", {S}, con(s, "Result", con(s, "Json"), con(s, "JsonError")))
+	je := gv(c)
+	builtin(c, "json_encode", {je}, S)
+	builtin(c, "json_quote", {S}, S)
+	builtin(c, "json_num", {F}, S)
 	// byte strings (spec §20.3): `Bytes` wraps a string that may hold any bytes
 	builtin(c, "bytes_len", {S}, I)
 	builtin(c, "bytes_get", {S, I}, I)
@@ -1274,9 +1280,12 @@ collect_expr :: proc(e: ^syntax.Expr, refs: ^map[string]bool, bound: ^map[string
 // Infers one SCC. If a method call was ambiguous because its receiver's type was not known
 // yet, and the pass learned that type later, the SCC is re-inferred with the resolution as
 // a hint (spec §2.7: method constraints are solved once more is known, never by search).
-infer_scc :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int) {
-	clear(&c.method_hints)
+infer_scc :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int, refining := false) {
+	if !refining do clear(&c.method_hints)
 	cmark := len(c.constraints)
+	scc_diag_mark := len(c.sink.diags)
+	scc_err_mark := c.sink.error_count
+	scc_hole_mark := len(c.holes)
 	for _ in 0 ..< 6 {
 		diag_mark := len(c.sink.diags)
 		err_mark := c.sink.error_count
@@ -1313,6 +1322,128 @@ infer_scc :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int) {
 		resize(&c.holes, hole_mark)
 		clear(&c.num_cs)
 		clear(&c.pending_members)
+	}
+	if len(scc) > 1 && !refining {
+		// The dependency graph links a method call `x.get()` to every `T.get`, so unrelated
+		// methods can land in one component and be typed monomorphically together. Now that
+		// every call is resolved, split the component by its real calls and infer the parts
+		// separately, dependencies first; the method hints learned above carry over.
+		if parts := split_by_resolved_calls(c, nodes, scc); len(parts) > 1 {
+			resize(&c.constraints, cmark)
+			resize(&c.sink.diags, scc_diag_mark)
+			c.sink.error_count = scc_err_mark
+			resize(&c.holes, scc_hole_mark)
+			clear(&c.num_cs)
+			clear(&c.pending_members)
+			for part in parts do infer_scc(c, nodes, part[:], true)
+		}
+	}
+}
+
+// The components of `scc` under the calls inference actually resolved.
+@(private)
+split_by_resolved_calls :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int) -> [dynamic][dynamic]int {
+	local := make(map[string]int, len(scc), context.temp_allocator)
+	for i, j in scc do local[nodes[i].key] = j
+	sub := make([]Dep_Node, len(scc), context.temp_allocator)
+	for i, j in scc {
+		sub[j] = Dep_Node{key = nodes[i].key, kind = nodes[i].kind, file = nodes[i].file}
+		targets := make(map[string]bool, 8, context.temp_allocator)
+		switch nodes[i].kind {
+		case .Fn:
+			resolved_refs(c.globals[nodes[i].key].fn_decl.body, &targets)
+		case .Handler:
+			h := c.handlers[nodes[i].key]
+			resolved_refs(h.decl.init_expr, &targets)
+			for cl in h.decl.clauses do resolved_refs(cl.body, &targets)
+		case .Val:
+			resolved_refs(c.globals[nodes[i].key].val.value, &targets)
+		}
+		for t in targets {
+			if strings.has_prefix(t, ".") {
+				// a call dispatched at run time on an ability: any implementation may run
+				for k, jj in local do if strings.has_suffix(k, t) do append(&sub[j].edges, jj)
+			} else if jj, ok := local[t]; ok {
+				append(&sub[j].edges, jj)
+			}
+		}
+	}
+	parts := tarjan(sub)
+	out: [dynamic][dynamic]int
+	for part in parts {
+		mapped: [dynamic]int
+		for j in part do append(&mapped, scc[j])
+		append(&out, mapped)
+	}
+	return out
+}
+
+// The top-level declarations an inferred expression refers to: resolved call targets,
+// function and value names, handlers, and `.m` for ability calls.
+@(private)
+resolved_refs :: proc(e: ^syntax.Expr, out: ^map[string]bool) {
+	if e == nil do return
+	switch &v in e.v {
+	case syntax.Int_E, syntax.Float_E, syntax.Str_E, syntax.Bool_E, syntax.Unit_E, syntax.Hole_E:
+	case syntax.Ident_E:
+		if v.res == .Global_Fn || v.res == .Global_Val do out[v.key != "" ? v.key : v.name] = true
+	case syntax.Interp_E:
+		for x in v.parts do resolved_refs(x, out)
+	case syntax.List_E:
+		for x in v.elems do resolved_refs(x, out)
+	case syntax.Record_E:
+		resolved_refs(v.spread, out)
+		for f in v.fields do resolved_refs(f.value, out)
+	case syntax.Field_E:
+		resolved_refs(v.object, out)
+	case syntax.Index_E:
+		resolved_refs(v.object, out)
+		resolved_refs(v.index, out)
+	case syntax.Call_E:
+		#partial switch v.kind {
+		case .Global:  out[v.target] = true
+		case .Ability: out[fmt.tprintf(".%s", v.target)] = true
+		}
+		resolved_refs(v.callee, out)
+		for a in v.args do resolved_refs(a, out)
+	case syntax.Lambda_E:
+		resolved_refs(v.body, out)
+	case syntax.Binary_E:
+		resolved_refs(v.lhs, out)
+		resolved_refs(v.rhs, out)
+	case syntax.Unary_E:
+		resolved_refs(v.operand, out)
+	case syntax.If_E:
+		resolved_refs(v.cond, out)
+		resolved_refs(v.then_b, out)
+		resolved_refs(v.else_b, out)
+	case syntax.Match_E:
+		resolved_refs(v.scrutinee, out)
+		for a in v.arms {
+			resolved_refs(a.guard, out)
+			resolved_refs(a.body, out)
+		}
+	case syntax.Block_E:
+		for st in v.stmts {
+			switch x in st {
+			case ^syntax.Expr:    resolved_refs(x, out)
+			case ^syntax.Let_S:   resolved_refs(x.value, out)
+			case ^syntax.Fn_Decl: resolved_refs(x.body, out)
+			}
+		}
+	case syntax.Handle_E:
+		resolved_refs(v.body, out)
+		for item in v.items {
+			switch it in item {
+			case syntax.Handler_Ref:
+				out[it.name] = true
+				for a in it.args do resolved_refs(a, out)
+			case ^syntax.Clause:
+				resolved_refs(it.body, out)
+			case syntax.Handler_Val:
+				resolved_refs(it.value, out)
+			}
+		}
 	}
 }
 

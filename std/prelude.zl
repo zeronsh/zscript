@@ -352,6 +352,125 @@ fn ByteWriter.bytes(w, b: Bytes) -> Unit _put(w, _raw(b)) end
 
 fn ByteWriter.text(w, s: String) -> Unit _put(w, s) end
 
+--- A JSON value (spec §20.3), for data whose shape isn't known in advance. Objects are maps
+--- with sorted keys. `Json.parse(text)` reads one; `j.stringify()` and `j.pretty()` write one;
+--- `Json.encode(value)` writes any value structurally.
+type Json
+    Null
+    Bool(Bool)
+    Num(Float)
+    Str(String)
+    Arr(List<Json>)
+    Obj(Map<String, Json>)
+end
+
+--- Why text isn't JSON: a message and the byte offset where parsing stopped.
+type JsonError
+    JsonSyntax(String, Int)
+end
+
+--- Parses JSON text (RFC 8259), or `Fail<JsonError>`.
+fn Json.parse(text: String) -> Json ! {Fail<JsonError>}
+    match json_parse(text) with
+        Ok(j) then j
+        Err(e) then fail(e)
+    end
+end
+
+--- Any value as compact JSON: records and maps become objects, lists and tuples arrays,
+--- `None` null, `Some(x)` x, a constructor without fields its name, one with fields
+--- `{"Ctor": [fields…]}`, bytes Base64, and a `Json` value itself.
+fn Json.encode(value: a) -> String
+    json_encode(value)
+end
+
+--- Compact JSON text.
+fn Json.stringify(j) -> String
+    json_encode(j)
+end
+
+--- JSON text indented by two spaces, one member per line.
+fn Json.pretty(j) -> String
+    _jsonPretty(j, "")
+end
+
+fn _jsonPretty(j: Json, indent: String) -> String
+    inner = indent ++ "  "
+    match j with
+        Arr(xs) then
+            if xs.isEmpty() then "[]" else "[\n" ++ xs.map(x => inner ++ _jsonPretty(x, inner)).join(",\n") ++ "\n" ++ indent ++ "]" end
+        Obj(m) then
+            if m.isEmpty() then "\{\}" else "\{\n" ++ m.entries().map(e => inner ++ json_quote(e._0) ++ ": " ++ _jsonPretty(e._1, inner)).join(",\n") ++ "\n" ++ indent ++ "\}" end
+        _ then json_encode(j)
+    end
+end
+
+--- A member of an object, or `None`.
+fn Json.get(j, key: String) -> Option<Json>
+    match j with
+        Obj(m) then m.get(key)
+        _ then None
+    end
+end
+
+--- An element of an array, or `None`.
+fn Json.at(j, i: Int) -> Option<Json>
+    match j with
+        Arr(xs) then xs.get(i)
+        _ then None
+    end
+end
+
+fn Json.asString(j) -> Option<String>
+    match j with
+        Str(s) then Some(s)
+        _ then None
+    end
+end
+
+fn Json.asFloat(j) -> Option<Float>
+    match j with
+        Num(x) then Some(x)
+        _ then None
+    end
+end
+
+--- The number when it is a whole number, or `None`.
+fn Json.asInt(j) -> Option<Int>
+    match j with
+        Num(x) if x == x.trunc() and x.abs() < 9007199254740992.0 then Some(x.toInt())
+        _ then None
+    end
+end
+
+fn Json.asBool(j) -> Option<Bool>
+    match j with
+        Bool(b) then Some(b)
+        _ then None
+    end
+end
+
+fn Json.asList(j) -> Option<List<Json>>
+    match j with
+        Arr(xs) then Some(xs)
+        _ then None
+    end
+end
+
+fn Json.asMap(j) -> Option<Map<String, Json>>
+    match j with
+        Obj(m) then Some(m)
+        _ then None
+    end
+end
+
+fn Json.isNull(j) -> Bool
+    match j with
+        Null then true
+        _ then false
+    end
+end
+
 --- Why bytes are not text.
 type Utf8Error
     InvalidUtf8

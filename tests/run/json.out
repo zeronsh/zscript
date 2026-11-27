@@ -1,0 +1,23 @@
+{"age":36,"name":"Ada L.","nested":{"a":{},"b":[]},"tags":["x",null,true,150],"uni":"é😀"}
+Some("Ada L.")
+Some(36)
+Some(150.0)
+true
+{
+  "age": 36,
+  "name": "Ada L.",
+  "nested": {
+    "a": {},
+    "b": []
+  },
+  "tags": [
+    "x",
+    null,
+    true,
+    150
+  ],
+  "uni": "é😀"
+}
+syntax error at 6: unexpected character
+{"bytes":"aGk=","id":7,"m":{"k":1},"none":null,"opt":3,"pair":[1,"two"],"shapes":[{"Circle":[1]},"Empty"]}
+"quote \" and \n newline"

@@ -56,7 +56,7 @@ BUILTINS := []string {
 	"str_len", "str_slice", "str_split", "str_join", "str_contains", "str_chars", "str_trim",
 	"str_to_upper", "str_to_lower", "to_float", "to_int", "sqrt", "floor", "ref_new", "ref_get", "ref_set",
 	"str_index_of", "str_replace", "str_starts_with", "str_ends_with", "str_to_int", "str_to_float",
-	"cleanup_push", "str_codes", "str_from_codes", "parallel_map", "resource_close", "format_value", "float_op", "float_op2", "int_op", "int_op2", "int_to_string", "int_parse", "bytes_len", "bytes_get", "bytes_slice", "bytes_of_list", "bytes_to_list", "utf8_valid", "bytes_hex", "bytes_unhex", "base64_enc", "base64_dec", "bytes_read_int", "int_to_bytes", "bytes_read_f64", "f64_to_bytes",
+	"cleanup_push", "str_codes", "str_from_codes", "parallel_map", "resource_close", "format_value", "float_op", "float_op2", "int_op", "int_op2", "int_to_string", "int_parse", "json_parse", "json_encode", "json_quote", "json_num", "bytes_len", "bytes_get", "bytes_slice", "bytes_of_list", "bytes_to_list", "utf8_valid", "bytes_hex", "bytes_unhex", "base64_enc", "base64_dec", "bytes_read_int", "int_to_bytes", "bytes_read_f64", "f64_to_bytes",
 }
 
 compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_prefix: map[int]string, prev: ^Program = nil) -> ^Program {
