@@ -116,6 +116,8 @@ Checker :: struct {
 	user_file:    int,
 	cur_file:     int,
 	pending_members: [dynamic]Pending_Member,
+	modes:        map[string][]bool,          // fn key → which params are first-class
+	needs_first:  map[string]map[string]Needs, // fn/handler key → capabilities its stored callbacks capture
 }
 
 ROOT_EFFECTS := []string{"Console"}
@@ -238,6 +240,12 @@ type_from_ann :: proc(c: ^Checker, te: ^syntax.Type_Expr, tvars: ^map[string]Typ
 			return new_var(s, c.level)
 		case "Error":
 			return con(s, "Error") // any error value (only `show` applies)
+		case "Ref":
+			if len(args) != 1 {
+				err(c, "Z0207", te.span, "`Ref` takes one type argument: `Ref<T>`")
+				return con(s, "Ref", new_var(s, c.level))
+			}
+			return con(s, "Ref", args[0])
 		case "List":
 			if len(args) != 1 {
 				err(c, "Z0207", te.span, "`List` takes one type argument: `List<T>`")
@@ -495,6 +503,12 @@ register_builtins :: proc(c: ^Checker) {
 	builtin(c, "list_push", {list_of(s, l4), l4}, list_of(s, l4))
 	l5 := gv(c)
 	builtin(c, "list_slice", {list_of(s, l5), I, I}, list_of(s, l5))
+	r1 := gv(c)
+	builtin(c, "ref_new", {r1}, con(s, "Ref", r1))
+	r2 := gv(c)
+	builtin(c, "ref_get", {con(s, "Ref", r2)}, r2)
+	r3 := gv(c)
+	builtin(c, "ref_set", {con(s, "Ref", r3), r3}, U)
 	builtin(c, "str_len", {S}, I)
 	builtin(c, "str_slice", {S, I, I}, S)
 	builtin(c, "str_split", {S, S}, list_of(s, S))
@@ -586,6 +600,8 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 		check_root_row(c, c.eff, t.span, fmt.tprintf("test \"%s\"", t.name))
 		c.level = 0
 	}
+
+	if c.sink.error_count == 0 do run_escape(c, modules)
 
 	c.sink.current = c.user_file
 	if g, ok := c.globals["main"]; ok && g.kind == .Fn && g.file == user_file {
@@ -855,6 +871,8 @@ owner_type :: proc(c: ^Checker, owner: string) -> Type_Id {
 		return list_of(&c.s, new_var(&c.s, c.level))
 	case "String", "Int", "Float", "Bool":
 		return con(&c.s, owner)
+	case "Ref":
+		return con(&c.s, "Ref", new_var(&c.s, c.level))
 	}
 	if ti, ok := c.types[owner]; ok {
 		args := make([]Type_Id, ti.nparams)
@@ -879,7 +897,7 @@ infer_fn :: proc(c: ^Checker, f: ^syntax.Fn_Decl, fty: Type_Id) {
 		p.ty = fnode.args[i]
 		declare_local(c, p.name, fnode.args[i], p.span, true)
 	}
-	if f.owner != "" {
+	if f.owner != "" && (len(f.params) == 0 || f.params[0].ann == nil) {
 		if len(f.params) == 0 {
 			err(c, "Z0209", f.name_span, "method `%s.%s` needs the value as its first parameter", f.owner, f.name)
 		} else if ot := owner_type(c, f.owner); ot != 0 {

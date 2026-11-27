@@ -1,0 +1,15 @@
+-- State shared by escaping closures lives in a Ref (spec §2.3).
+fn counter()
+    count = Ref.new(0)
+    { inc: () => count.set(count.get() + 1), get: () => count.get() }
+end
+
+fn main()
+    c = counter()
+    c.inc()
+    c.inc()
+    c.inc()
+    print(c.get())
+    callbacks = [x => x + 1, x => x * 2].map(f => f(10))
+    print(callbacks)
+end

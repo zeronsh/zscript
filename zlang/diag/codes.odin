@@ -152,6 +152,21 @@ The note lists what it does raise. Remove the clause or handle the right type.`}
     fn Fail.raise(e) ... end                -- anything (e: Error when several types are raised)
 
 Handling every constructor of a type removes it from the signature; the rest is forwarded.`},
+	{"Z0420", "escaping closure assigns a captured variable", `A function value that is stored, returned or packed into data may outlive the
+variables it captures, so it cannot reassign them. Blocks passed to functions that
+only call them (each, map, loop, ...) may. For shared mutable state use a Ref:
+
+    count = Ref.new(0)
+    onClick = () => count.set(count.get() + 1)`},
+	{"Z0421", "stored callback uses a scoped handler", `A callback that is stored (or passed to a function that stores it) runs later,
+after the handle expression has finished. Handlers that abort (Fail, Escape, Break)
+or resume continuations live on the stack, so the callback cannot use them. Handle
+the effect inside the callback:
+
+    ui.button("Save", () => handle save() with fn Fail.raise(e) report(e) end end)
+
+Service handlers (plain fn clauses) and runtime effects such as Console may be
+captured freely.`},
 	{"Z0501", "typed hole", `? (or ?name) is a hole: a placeholder the compiler type-checks around. It
 reports the type needed, the effects available, and values in scope that fit.
 Programs with holes still compile; reaching a hole at run time is a defect.`},

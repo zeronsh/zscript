@@ -123,6 +123,8 @@ Lambda_E :: struct {
 	body:     ^Expr,
 	is_block: bool,          // written as `do ... end`
 	latent:   [dynamic]string, // (checker) effects supplied by the callee, not captured
+	captured: [dynamic]string, // (checker) effects captured from the creation site
+	first:    bool,            // (escape pass) the value escapes: stored, returned or packed
 }
 
 Binary_E :: struct {
@@ -313,6 +315,8 @@ Fn_Decl :: struct {
 	attrs:     [dynamic]string,
 	scheme:    Type_Id, // (checker)
 	is_local:  bool,
+	captured:  [dynamic]string, // (checker) local fns: effects captured from the enclosing scope
+	first:     bool,            // (escape pass) local fn value escapes
 }
 
 Ctor_Decl :: struct {

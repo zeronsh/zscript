@@ -1,0 +1,30 @@
+-- expect-codes: Z0420 Z0421
+type Err
+    Bad
+end
+
+fn register(handlers, cb)
+    handlers.push(cb)               -- stores its callback: `cb` is first-class
+end
+
+fn risky(n)
+    if n < 0 then fail(Bad) end
+    n
+end
+
+-- needs_first propagates: this function stores a callback that uses Fail from its caller
+fn subscribe(handlers)
+    register(handlers, x => risky(x))
+end
+
+fn main()
+    count = 0
+    _hs = register([]) do |x| count = count + x end    -- Z0420: escaping closure assigns `count`
+    r = handle subscribe([]) with                         -- Z0421: Fail is scoped here
+        fn Fail.raise(_e) []
+        end
+    end
+    print(r.len())
+    ok = handle risky(1) with fn Fail.raise(_e) 0 end end  -- fine: nothing escapes
+    print(ok)
+end

@@ -251,6 +251,29 @@ fn List.join(xs, sep)
     str_join(xs, sep)
 end
 
+-- ------------------------------------------------------------------ Ref
+
+--- A mutable cell, for state shared by closures that outlive their scope:
+--- `count = Ref.new(0)` … `count.set(count.get() + 1)`. Prefer plain variables otherwise.
+fn Ref.new(value: a) -> Ref<a>
+    ref_new(value)
+end
+
+--- The current value.
+fn Ref.get(r)
+    ref_get(r)
+end
+
+--- Replaces the value.
+fn Ref.set(r, value)
+    ref_set(r, value)
+end
+
+--- Applies `f` to the value.
+fn Ref.update(r, f)
+    ref_set(r, f(ref_get(r)))
+end
+
 -- ------------------------------------------------------------------ Option
 
 --- The contained value, or `default` when `None`.

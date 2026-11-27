@@ -75,6 +75,13 @@ first = escape do |found|               -- early exit with a value
 end
 ```
 
+Blocks may update the enclosing variables because they only run while the enclosing function is running. A function value that is *stored* (in a variable, record, list, or by a function such as `ui.button`) can't do that. Keep its state in a `Ref` instead:
+
+```
+count = Ref.new(0)
+onClick = () => count.set(count.get() + 1)
+```
+
 ## Collections
 
 ```

@@ -29,6 +29,11 @@ Value :: union {
 	^Ctor_V,
 	^Closure_V,
 	^Cont_V,
+	^Ref_V,
+}
+
+Ref_V :: struct {
+	value: Value,
 }
 
 List_V :: struct {
@@ -168,6 +173,10 @@ write_value :: proc(b: ^strings.Builder, v: Value, top: bool) {
 		strings.write_string(b, "<fn>")
 	case ^Cont_V:
 		strings.write_string(b, "<continuation>")
+	case ^Ref_V:
+		strings.write_string(b, "Ref(")
+		write_value(b, x.value, false)
+		strings.write_byte(b, ')')
 	}
 }
 
@@ -213,6 +222,9 @@ values_equal :: proc(a, b: Value) -> bool {
 	case ^Cont_V:
 		y, ok := b.(^Cont_V)
 		return ok && x == y
+	case ^Ref_V:
+		y, ok := b.(^Ref_V)
+		return ok && x == y
 	}
 	return false
 }
@@ -228,7 +240,7 @@ compare :: proc(a, b: Value) -> int {
 	case string:
 		y := b.(string)
 		return strings.compare(x, y)
-	case Unit_V, bool, ^List_V, ^Record_V, ^Ctor_V, ^Closure_V, ^Cont_V:
+	case Unit_V, bool, ^List_V, ^Record_V, ^Ctor_V, ^Closure_V, ^Cont_V, ^Ref_V:
 	}
 	return 0
 }

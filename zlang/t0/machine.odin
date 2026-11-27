@@ -517,7 +517,7 @@ apply_frame :: proc(m: ^Machine, st: ^State, f: ^Frame) {
 			ret(st, -x)
 		case f64:
 			ret(st, -x)
-		case Unit_V, bool, string, ^List_V, ^Record_V, ^Ctor_V, ^Closure_V, ^Cont_V:
+		case Unit_V, bool, string, ^List_V, ^Record_V, ^Ctor_V, ^Closure_V, ^Cont_V, ^Ref_V:
 			fail(m, "Z0911", e.span, "internal: negation of a non-number")
 		}
 	case .If:
@@ -698,7 +698,7 @@ apply_value :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, f: Value, args: []
 		}
 	case ^Cont_V:
 		resume(m, st, fv, len(args) > 0 ? args[0] : Unit_V{}, k)
-	case Unit_V, i64, f64, bool, string, ^List_V, ^Record_V, ^Ctor_V:
+	case Unit_V, i64, f64, bool, string, ^List_V, ^Record_V, ^Ctor_V, ^Ref_V:
 		fail(m, "Z0911", e.span, "internal: calling a non-function value `%s`", show(f))
 	}
 }
@@ -795,6 +795,7 @@ runtime_head :: proc(m: ^Machine, v: Value) -> string {
 	case ^Ctor_V:     return m.ctor_types[x.name]
 	case ^Closure_V:  return "fn"
 	case ^Cont_V:     return "fn"
+	case ^Ref_V:      return "Ref"
 	}
 	return ""
 }

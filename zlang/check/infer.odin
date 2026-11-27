@@ -637,7 +637,9 @@ infer_lambda :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Lambda_E, expected
 	// Latent effects: concrete labels in the expected function type are provided by the callee
 	// when it calls this function. Everything else is captured from the creation site.
 	latent_row := s.t_empty_row
-	body_eff := c.eff
+	// captured effects get their own row so the escape pass knows exactly what was captured
+	cap_row := new_var(s, c.level, true)
+	body_eff := cap_row
 	clear(&v.latent)
 	if exp_fn != nil {
 		labels: [dynamic]string
@@ -664,6 +666,9 @@ infer_lambda :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Lambda_E, expected
 	expect_type(c, bt, ret, last_expr_span(v.body), "the result of this function")
 	c.eff = saved
 	pop_scope(c, mark)
+	clear(&v.captured)
+	for l in row_labels(s, cap_row) do append(&v.captured, strings.clone(l))
+	require_row(c, cap_row, e.span, "the effects this function captures")
 	return fun(s, params, ret, latent_row)
 }
 
@@ -766,8 +771,15 @@ infer_local_fn :: proc(c: ^Checker, f: ^syntax.Fn_Decl) {
 		declare_local(c, p.name, ps[i], p.span, true)
 	}
 	if f.ret_ann != nil do expect_type(c, ret, type_from_ann(c, f.ret_ann, &tvars), f.ret_ann.span, "the declared return type")
+	cap_row := new_var(s, c.level, true)
+	saved_eff := c.eff
+	c.eff = cap_row
 	bt := infer(c, f.body)
+	c.eff = saved_eff
 	expect_type(c, bt, ret, last_expr_span(f.body), fmt.tprintf("the result of `%s`", f.name))
+	clear(&f.captured)
+	for l in row_labels(s, cap_row) do append(&f.captured, strings.clone(l))
+	require_row(c, cap_row, f.name_span, fmt.tprintf("the effects `%s` captures", f.name))
 	used_self := c.locals[self_idx].used
 	pop_scope(c, mark)
 	c.level -= 1

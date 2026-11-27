@@ -7,6 +7,10 @@ import "core:unicode/utf8"
 
 builtin_arity :: proc(name: string) -> int {
 	switch name {
+	case "ref_new", "ref_get":
+		return 1
+	case "ref_set":
+		return 2
 	case "show", "panic", "assert", "list_len", "str_len", "str_chars", "str_trim", "to_float", "to_int", "sqrt", "floor", "str_to_upper", "str_to_lower":
 		return 1
 	case "list_get", "list_push", "str_split", "str_join", "str_contains":
@@ -36,6 +40,15 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 			fail(m, "Z0905", span, "assertion failed")
 			return nil, false
 		}
+		return Unit_V{}, true
+	case "ref_new":
+		r := new(Ref_V)
+		r.value = args[0]
+		return r, true
+	case "ref_get":
+		return args[0].(^Ref_V).value, true
+	case "ref_set":
+		args[0].(^Ref_V).value = args[1]
 		return Unit_V{}, true
 	case "list_len":
 		return i64(len(args[0].(^List_V).items)), true
