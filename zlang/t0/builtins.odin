@@ -41,7 +41,7 @@ builtin_arity :: proc(name: string) -> int {
 		return 1
 	case "bytes_get", "base64_enc", "base64_dec", "f64_to_bytes":
 		return 2
-	case "bytes_slice", "int_to_bytes", "bytes_read_f64":
+	case "bytes_slice", "bytes_index", "int_to_bytes", "bytes_read_f64":
 		return 3
 	case "bytes_read_int":
 		return 5
@@ -93,6 +93,8 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 		n, ok := native.bytes_get(args[0].(string), args[1].(i64))
 		if !ok {fail(m, "Z0903", span, "byte index %d out of bounds (length %d)", args[1].(i64), len(args[0].(string))); return nil, false}
 		return n, true
+	case "bytes_index":
+		return native.bytes_index(args[0].(string), args[1].(string), args[2].(i64)), true
 	case "bytes_slice":
 		r, ok := native.bytes_slice(args[0].(string), args[1].(i64), args[2].(i64))
 		if !ok {fail(m, "Z0903", span, "byte slice %d..%d out of bounds (length %d)", args[1].(i64), args[2].(i64), len(args[0].(string))); return nil, false}
@@ -455,7 +457,7 @@ native_op :: proc(m: ^Machine, effect, op: string, args: []Value, span: diag.Spa
 		fail(m, "exit", span, "%d", args[0].(i64)) // unwinds with cleanups (spec §20.1)
 		return nil, false
 	}
-	if effect == "Fs" || effect == "Env" || effect == "UiCells" || effect == "Stdin" || effect == "Clock" || effect == "Process" || effect == "Random" {
+	if effect == "Fs" || effect == "Env" || effect == "UiCells" || effect == "Stdin" || effect == "Clock" || effect == "Process" || effect == "Net" || effect == "Random" {
 		if v, ok := native_io(effect, op, args); ok {
 			if str, iss := v.(string); iss && str == CLOSED_FILE {
 				fail(m, "Z0921", span, "this file is already closed")

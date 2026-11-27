@@ -34,7 +34,7 @@ import "core:fmt"
 // pattern is not supported (whole values move); handlers can't own resources yet; values
 // captured by first-class closures are checked after the escape pass, for concrete types.
 
-RESOURCE_TYPES := [?]string{"File", "Child"}
+RESOURCE_TYPES := [?]string{"File", "Child", "Socket", "Listener", "HttpStream"}
 UNRESTRICTED :: "$Unrestricted"
 
 Kind_Sum :: struct {
@@ -861,12 +861,12 @@ insert_closes :: proc(c: ^Checker, lv: ^Lv) -> bool {
 			span := in_.span
 			if flag != "" do append(&b.stmts, flag_let(flag, span))
 			body := len(rest.stmts) > 0 ? syntax.new_expr(span, rest) : syntax.new_expr(span, syntax.Unit_E{})
-			append(&b.stmts, closing_call(in_.name, flag, body, span))
+			append(&b.stmts, closing_call(c, in_.name, flag, body, span))
 		case .Param:
 			f := in_.fn
-			f.body = wrap_body(in_.name, flag, f.body, in_.span)
+			f.body = wrap_body(c, in_.name, flag, f.body, in_.span)
 		case .Arm:
-			in_.arm.body = wrap_body(in_.name, flag, in_.arm.body, in_.span)
+			in_.arm.body = wrap_body(c, in_.name, flag, in_.arm.body, in_.span)
 		}
 	}
 	return any
@@ -883,15 +883,15 @@ flag_let :: proc(flag: string, span: Span) -> ^syntax.Let_S {
 
 // `body` → `x$own = true; ensure(() => resource_close(x)) do body end`
 @(private)
-wrap_body :: proc(name, flag: string, body: ^syntax.Expr, span: Span) -> ^syntax.Expr {
+wrap_body :: proc(c: ^Checker, name, flag: string, body: ^syntax.Expr, span: Span) -> ^syntax.Expr {
 	b := syntax.Block_E{}
 	if flag != "" do append(&b.stmts, flag_let(flag, span))
-	append(&b.stmts, closing_call(name, flag, body, span))
+	append(&b.stmts, closing_call(c, name, flag, body, span))
 	return syntax.new_expr(span, b)
 }
 
 @(private)
-closing_call :: proc(name, flag: string, body: ^syntax.Expr, span: Span) -> ^syntax.Expr {
+closing_call :: proc(c: ^Checker, name, flag: string, body: ^syntax.Expr, span: Span) -> ^syntax.Expr {
 	close := syntax.Call_E{callee = syntax.new_expr(span, syntax.Ident_E{name = "resource_close"})}
 	append(&close.args, syntax.new_expr(span, syntax.Ident_E{name = name}))
 	cleanup_body := syntax.new_expr(span, close)
@@ -902,7 +902,9 @@ closing_call :: proc(name, flag: string, body: ^syntax.Expr, span: Span) -> ^syn
 	}
 	cleanup := syntax.new_expr(span, syntax.Lambda_E{body = cleanup_body, closer = true})
 	rest := syntax.new_expr(span, syntax.Lambda_E{body = body, is_block = true, once = true})
-	call := syntax.Call_E{callee = syntax.new_expr(span, syntax.Ident_E{name = "ensure"})}
+	// the prelude's `ensure`, even where the program declares its own
+	ek := prelude_key(c, "ensure")
+	call := syntax.Call_E{callee = syntax.new_expr(span, syntax.Ident_E{name = ek, res = .Global_Fn, key = ek}), kind = .Global, target = ek}
 	append(&call.args, cleanup)
 	append(&call.args, rest)
 	return syntax.new_expr(span, call)

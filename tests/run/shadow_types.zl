@@ -1,0 +1,32 @@
+-- A program's own types shadow the prelude's (spec §20.3, register 90): the standard library
+-- can add `Request`, `Response` or `Url` without breaking a program that already has one.
+-- Prelude code, and the natives that build prelude values, keep using the prelude's types.
+type IoError
+    Mine(String)
+end
+
+type Url = { href: String }
+
+type Response
+    Fine
+    Broken(Int)
+end
+
+fn describe(r: Response) -> String
+    match r with
+        Fine then "fine"
+        Broken(n) then "broken {n}"
+    end
+end
+
+fn main()
+    print(Mine("mine"))
+    u: Url = { href: "x" }
+    print(u.href)
+    print(describe(Broken(3)))
+    -- a native raises the prelude's IoError; its constructors are still reachable by name
+    handle print(readFile("/definitely/not/here.txt")) with
+        fn Fail.raise(FileNotFound(p)) print("missing {p}") end
+        fn Fail.raise(e) print("other {e}") end
+    end
+end

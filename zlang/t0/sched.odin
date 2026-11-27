@@ -449,7 +449,7 @@ native_async :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, op: string, args:
 		fb.scope = sc
 		append(&s.queue, fb)
 		done(st, k, fb)
-	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext":
+	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext", "netFinishConnect", "netAccept", "netLocalPort", "sockRead", "sockReadLine", "sockReadExact", "sockWrite", "sockShutdown":
 		v, ok, fd := child_attempt(m, op, args)
 		if ok {
 			done(st, k, v)
@@ -675,6 +675,45 @@ child_attempt :: proc(m: ^Machine, op: string, args: []Value, retry := false) ->
 		k := native.take_delivered(id) // args[0] is the mask here
 		if k < 0 do return Unit_V{}, false, native.signal_fd()
 		return i64(k), true, -1
+	case "netFinishConnect":
+		st, wfd, err, msg := native.net_connect_finish(id)
+		switch st {
+		case .Got, .Eof:   return ctor("Result.Ok", Unit_V{}), true, -1
+		case .Would_Block: return Unit_V{}, false, wfd
+		case .Closed:      return ctor("Result.Err", net_error_val(err, msg)), true, -1
+		}
+	case "netAccept":
+		conn, st, wfd := native.net_accept(id)
+		if st == .Would_Block do return Unit_V{}, false, wfd
+		return i64(conn), true, -1
+	case "netLocalPort":
+		return i64(native.net_local_port(id)), true, -1
+	case "sockReadLine":
+		line, st, wfd := native.sock_read_line(id)
+		switch st {
+		case .Got:          return ctor("Option.Some", line), true, -1
+		case .Eof, .Closed: return ctor("Option.None"), true, -1
+		case .Would_Block:  return Unit_V{}, false, wfd
+		}
+	case "sockRead", "sockReadExact":
+		data: string
+		st: native.Io_Status
+		wfd: int
+		if op == "sockRead" do data, st, wfd = native.sock_read(id, int(max(args[1].(i64), 1)))
+		else do data, st, wfd = native.sock_read_exact(id, int(max(args[1].(i64), 0)))
+		switch st {
+		case .Got:          return ctor("Option.Some", ctor("Bytes.BytesData", data)), true, -1
+		case .Eof, .Closed: return ctor("Option.None"), true, -1
+		case .Would_Block:  return Unit_V{}, false, wfd
+		}
+	case "sockWrite":
+		msg, st, wfd := native.sock_write(id, args[1].(^Ctor_V).args[0].(string), !retry)
+		if st == .Would_Block do return Unit_V{}, false, wfd
+		if st == .Closed do return ctor("Result.Err", ctor("IoError.IoFailed", msg)), true, -1
+		return ctor("Result.Ok", Unit_V{}), true, -1
+	case "sockShutdown":
+		native.sock_shutdown_write(id)
+		return Unit_V{}, true, -1
 	case "childReadLine":
 		line, st, wfd := native.child_read_line(id, int(args[1].(i64)))
 		switch st {
@@ -723,7 +762,7 @@ poll_io :: proc(m: ^Machine, timeout_ms: int) {
 	for w in s.io_waits {
 		if w.fd >= 0 {
 			append(&fds, w.fd)
-			append(&writing, w.op == "childWrite")
+			append(&writing, w.op == "childWrite" || w.op == "sockWrite" || w.op == "netFinishConnect")
 		} else do timed = true
 	}
 	timeout := timeout_ms

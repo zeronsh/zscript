@@ -58,6 +58,14 @@ effect Async
     channel() -> Channel<a>
     channelBounded(capacity: Int) -> Channel<a>
     signalNext(mask: Int) -> Int
+    netFinishConnect(sock: Int) -> Result<Unit, NetError>
+    netAccept(listener: Int) -> Int
+    netLocalPort(sock: Int) -> Int
+    sockRead(sock: Int, maxBytes: Int) -> Option<Bytes>
+    sockReadLine(sock: Int) -> Option<String>
+    sockReadExact(sock: Int, n: Int) -> Option<Bytes>
+    sockWrite(sock: Int, data: Bytes) -> Result<Unit, IoError>
+    sockShutdown(sock: Int) -> Unit
     childRead(child: Int, stream: Int, maxBytes: Int) -> Option<Bytes>
     childReadLine(child: Int, stream: Int) -> Option<String>
     childWrite(child: Int, data: Bytes) -> Result<Unit, IoError>
@@ -132,6 +140,36 @@ effect Process
     trySpawn(cmd: String, args: List<String>, cwd: String, env: List<String>) -> Result<Child, ProcessError>
     exit(code: Int) -> Never
     pid() -> Int
+end
+
+--- The network (spec §20.2), granted by name (`--allow +Net`). Prefer `Net.connect`,
+--- `Net.listen` and `Http`, which raise `NetError`.
+effect Net
+    tryConnect(host: String, port: Int) -> Result<Int, NetError>
+    tryListen(host: String, port: Int) -> Result<Listener, NetError>
+end
+
+--- Why a connection or a listener could not be made. Failures of an open connection are
+--- `IoError`s, like a file's.
+type NetError
+    DnsFailed(String)
+    ConnectionRefused(String)
+    ConnectFailed(String)
+    BindFailed(String)
+    TimedOut(String)
+    TlsFailed(String)
+    ConnectionLost(String)
+end
+
+--- A TCP connection (spec §20.2), from `Net.connect` or `Listener.accept`. A resource: closed
+--- when its owner's scope ends. A `Reader` and a `Writer`; waiting suspends only the fiber.
+type Socket
+    SocketHandle(Int)
+end
+
+--- A listening TCP socket, from `Net.listen`. A resource.
+type Listener
+    ListenerHandle(Int)
 end
 
 --- Signals a script can handle itself (spec §20.1), granted by name (`--allow +Signal`).
@@ -282,6 +320,12 @@ fn Bytes.slice(b, lo: Int, hi: Int) -> Bytes
 end
 
 --- The bytes of `a` followed by those of `b`.
+--- The offset of `part` at or after `from`, or `None`: `data.indexOf("\r\n".toBytes(), 0)`.
+fn Bytes.indexOf(b, part: Bytes, from: Int) -> Option<Int>
+    i = bytes_index(_raw(b), _raw(part), from)
+    if i < 0 then None else Some(i) end
+end
+
 fn Bytes.concat(a, b: Bytes) -> Bytes
     BytesData(_raw(a) ++ _raw(b))
 end
@@ -1637,6 +1681,608 @@ end
 --- Sends the child SIGKILL.
 fn Child.kill(c) -> Unit ! {Async}
     Async.childKill(c._slot())
+end
+
+--- Connects to `host:port` over TCP: `s = Net.connect("example.com", 80)`.
+fn Net.connect(host: String, port: Int) -> Socket ! {Net, Async, Fail<NetError>}
+    match Net.tryConnect(host, port) with
+        Err(e) then fail(e)
+        Ok(id) then
+            match Async.netFinishConnect(id) with
+                Ok(_) then SocketHandle(id)
+                Err(e) then fail(e)
+            end
+    end
+end
+
+--- Listens on `host:port` ("" for every interface; port 0 picks a free port, see `port`).
+fn Net.listen(host: String, port: Int) -> Listener ! {Net, Fail<NetError>}
+    match Net.tryListen(host, port) with
+        Ok(l) then l
+        Err(e) then fail(e)
+    end
+end
+
+fn Listener._slot(l) -> Int
+    match l with
+        ListenerHandle(id) then id
+    end
+end
+
+--- The port it listens on (the one picked for port 0).
+fn Listener.port(l) -> Int ! {Async}
+    Async.netLocalPort(l._slot())
+end
+
+--- Waits (this fiber only) for the next connection.
+fn Listener.accept(l) -> Socket ! {Async, Fail<IoError>}
+    id = Async.netAccept(l._slot())
+    if id < 0 then fail(IoFailed("the listener is closed")) else SocketHandle(id) end
+end
+
+--- Accepts connections until the listener closes, each in a fiber of its own that owns its
+--- socket (closed when the fiber ends). A connection that fails with `IoError` (the peer
+--- went away) ends alone; the others go on.
+fn Listener.serve(l, body: (Socket) -> Unit ! {Fail<IoError>})
+    Async.scope do
+        loop do
+            id = Async.netAccept(l._slot())
+            if id < 0 then break() end
+            Async.spawn do
+                s = SocketHandle(id)
+                handle body(s) with
+                    fn Fail.raise(_e) () end
+                end
+            end
+            ()
+        end
+    end
+end
+
+fn Socket._slot(s) -> Int
+    match s with
+        SocketHandle(id) then id
+    end
+end
+
+--- The next line (without `\n` or `\r\n`), or `None` when the peer closed the connection.
+fn Socket.readLine(s) -> Option<String> ! {Async, Fail<IoError>}
+    Async.sockReadLine(s._slot())
+end
+
+--- Up to `maxBytes`, as soon as some arrive, or `None` at the end of the stream.
+fn Socket.read(s, maxBytes: Int) -> Option<Bytes> ! {Async, Fail<IoError>}
+    Async.sockRead(s._slot(), maxBytes)
+end
+
+--- Exactly `n` bytes, or `Fail<IoError>` if the stream ends first.
+fn Socket.readExact(s, n: Int) -> Bytes ! {Async, Fail<IoError>}
+    match Async.sockReadExact(s._slot(), n) with
+        Some(b) then if b.len() == n then b else fail(IoFailed("the connection ended after {b.len()} of {n} bytes")) end
+        None then if n == 0 then Bytes.fromList([]) else fail(IoFailed("the connection ended before {n} bytes")) end
+    end
+end
+
+--- Writes all of `data` (this fiber waits while the peer is slow).
+fn Socket.write(s, data: Bytes) -> Unit ! {Async, Fail<IoError>}
+    match Async.sockWrite(s._slot(), data) with
+        Ok(_) then ()
+        Err(e) then fail(e)
+    end
+end
+
+--- Ends the writing half: the peer reads the end of the stream; reading still works.
+fn Socket.shutdownWrite(s) -> Unit ! {Async}
+    Async.sockShutdown(s._slot())
+end
+
+--- The local port of the connection.
+fn Socket.port(s) -> Int ! {Async}
+    Async.netLocalPort(s._slot())
+end
+
+-- ------------------------------------------------------------------ HTTP (spec §20.2)
+
+--- A request or response body: all at once, or written as it goes with chunked transfer
+--- encoding: `Streamed(w => rows.each do |r| writeText(w, r) end)`.
+type Body
+    Full(Bytes)
+    Streamed((BodyWriter) -> Unit ! {Async, Fail<IoError>})
+end
+
+--- Where a `Streamed` body writes: each `write` goes out as one chunk.
+type BodyWriter
+    BodyWriter(Int)
+end
+
+fn BodyWriter.write(w, data: Bytes) -> Unit ! {Async, Fail<IoError>}
+    if data.len() > 0 then
+        match w with
+            BodyWriter(id) then
+                _sockWrite(id, "{Int.toString(data.len(), 16)}\r\n".toBytes())
+                _sockWrite(id, data)
+                _sockWrite(id, "\r\n".toBytes())
+        end
+    end
+end
+
+--- An HTTP request. Header names are matched without regard to case.
+type Request
+    method: String = "GET"
+    url: String
+    headers: Map<String, String> = Map.new()
+    body: Body = Full(Bytes.empty)
+    timeout: Option<Duration>
+end
+
+--- An HTTP response. A status that isn't 2xx is data, not an error.
+type Response
+    status: Int = 200
+    headers: Map<String, String> = Map.new()
+    body: Body = Full(Bytes.empty)
+end
+
+--- The body's bytes (a streamed body has none to give back).
+fn Response.bytes(r) -> Bytes
+    match r.body with
+        Full(b) then b
+        Streamed(_) then Bytes.empty
+    end
+end
+
+--- The body as UTF-8 text.
+fn Response.text(r) -> String ! {Fail<Utf8Error>}
+    r.bytes().toString()
+end
+
+--- The body parsed as JSON.
+fn Response.json(r) -> Json ! {Fail<JsonError | Utf8Error>}
+    Json.parse(r.text())
+end
+
+--- A header's value (names are matched without regard to case).
+fn Response.header(r, name: String) -> Option<String>
+    r.headers.get(name.lower())
+end
+
+--- A response with a text body: `Response.ofText(404, "no such page")`.
+fn Response.ofText(status: Int, text: String) -> Response
+    { status: status, headers: Map.new().set("content-type", "text/plain; charset=utf-8"), body: Full(text.toBytes()) }
+end
+
+--- A response with a JSON body.
+fn Response.ofJson(status: Int, value: Json) -> Response
+    { status: status, headers: Map.new().set("content-type", "application/json"), body: Full(value.encode().toBytes()) }
+end
+
+--- The body's bytes.
+fn Request.bytes(r) -> Bytes
+    match r.body with
+        Full(b) then b
+        Streamed(_) then Bytes.empty
+    end
+end
+
+--- The body as UTF-8 text.
+fn Request.text(r) -> String ! {Fail<Utf8Error>}
+    r.bytes().toString()
+end
+
+--- The body parsed as JSON.
+fn Request.json(r) -> Json ! {Fail<JsonError | Utf8Error>}
+    Json.parse(r.text())
+end
+
+--- A header's value (names are matched without regard to case).
+fn Request.header(r, name: String) -> Option<String>
+    r.headers.get(name.lower())
+end
+
+--- The path of the URL, without the query: `/users/7` for `/users/7?full=1`.
+fn Request.path(r) -> String
+    t = _target(r.url)
+    match t.indexOf("?") with
+        Some(i) then t.slice(0, i)
+        None then t
+    end
+end
+
+--- The query parameters: `{"full": "1"}` for `/users/7?full=1`.
+fn Request.query(r) -> Map<String, String>
+    t = _target(r.url)
+    match t.indexOf("?") with
+        Some(i) then Url.parseQuery(t.slice(i + 1, t.len()))
+        None then Map.new()
+    end
+end
+
+fn _target(url: String) -> String
+    match Url.parse(url) with
+        Some(u) then if u.query == "" then u.path else "{u.path}?{u.query}" end
+        None then url
+    end
+end
+
+--- GET a URL; the whole body is read: `Http.get(url).text()`.
+fn Http.get(url: String) -> Response ! {Net, Async, Fail<NetError>}
+    Http.request({ url: url })
+end
+
+--- Sends a request and reads the whole response. DNS, connection, TLS and timeout failures
+--- raise `NetError`; a status that isn't 2xx is data.
+fn Http.request(req: Request) -> Response ! {Net, Async, Fail<NetError>}
+    match req.timeout with
+        None then _exchange(req)
+        Some(limit) then
+            match Async.timeout(limit, => _exchange(req)) with
+                Some(r) then r
+                None then fail(TimedOut(req.url))
+            end
+    end
+end
+
+fn _exchange(req: Request) -> Response ! {Net, Async, Fail<NetError>}
+    u = _httpUrl(req.url)
+    s = Net.connect(u.host, _port(u))
+    handle
+        _sendRequest(s._slot(), req, u)
+        head = _readHead(s._slot())
+        state = Ref.new(_framing(head, req.method))
+        data = Bytes.build do |w|
+            loop do
+                match _bodyRaw(s._slot(), state, 65536) with
+                    Some(b) then w.bytes(b)
+                    None then break()
+                end
+            end
+        end
+        { status: head.status, headers: head.headers, body: Full(data) }
+    with
+        fn Fail.raise(e: IoError) fail(ConnectionLost("{req.url}: {e}")) end
+    end
+end
+
+--- A response whose body is read as it arrives (spec §20.2): `Http.stream(req)` returns once
+--- the headers are in; the result is a `Reader` of the body and a resource (closed with its
+--- owner's scope). For downloads too big to hold and for server-sent events.
+fn Http.stream(req: Request) -> HttpStream ! {Net, Async, Fail<NetError>}
+    u = _httpUrl(req.url)
+    id = match Net.tryConnect(u.host, _port(u)) with
+        Ok(i) then i
+        Err(e) then fail(e)
+    end
+    stream = HttpStreamHandle(id, Ref.new(_framing({ status: 0, headers: Map.new() }, "HEAD")))
+    match Async.netFinishConnect(id) with
+        Ok(_) then ()
+        Err(e) then fail(e)
+    end
+    handle
+        _sendRequest(id, req, u)
+        head = _readHead(id)
+        stream.state().set(_framing(head, req.method))
+    with
+        fn Fail.raise(e: IoError) fail(ConnectionLost("{req.url}: {e}")) end
+    end
+    stream
+end
+
+--- A streamed HTTP response (see `Http.stream`).
+type HttpStream
+    HttpStreamHandle(Int, Ref<HttpBodyState>)
+end
+
+fn HttpStream.state(h) -> Ref<HttpBodyState>
+    match h with
+        HttpStreamHandle(_, st) then st
+    end
+end
+
+fn HttpStream._slot(h) -> Int
+    match h with
+        HttpStreamHandle(id, _) then id
+    end
+end
+
+fn HttpStream.status(h) -> Int
+    h.state().get().status
+end
+
+fn HttpStream.headers(h) -> Map<String, String>
+    h.state().get().headers
+end
+
+--- A header's value (names are matched without regard to case).
+fn HttpStream.header(h, name: String) -> Option<String>
+    h.headers().get(name.lower())
+end
+
+--- Up to `maxBytes` of the body as soon as some arrive, or `None` at its end.
+fn HttpStream.read(h, maxBytes: Int) -> Option<Bytes> ! {Async, Fail<IoError>}
+    st = h.state()
+    f = st.get()
+    if f.carry.len() > 0 then
+        k = if maxBytes < f.carry.len() then maxBytes else f.carry.len() end
+        st.set({ ...f, carry: f.carry.slice(k, f.carry.len()) })
+        Some(f.carry.slice(0, k))
+    else
+        _bodyRaw(h._slot(), st, maxBytes)
+    end
+end
+
+--- The next line of the body (without `\n` or `\r\n`), or `None` at its end.
+fn HttpStream.readLine(h) -> Option<String> ! {Async, Fail<IoError>}
+    st = h.state()
+    found = Ref.new(None)
+    loop do
+        f = st.get()
+        match f.carry.indexOf("\n".toBytes(), 0) with
+            Some(i) then
+                stop = if i > 0 and f.carry.at(i - 1) == 13 then i - 1 else i end
+                st.set({ ...f, carry: f.carry.slice(i + 1, f.carry.len()) })
+                found.set(Some(_utf8Line(f.carry.slice(0, stop))))
+                break()
+            None then
+                match _bodyRaw(h._slot(), st, 65536) with
+                    Some(b) then st.set({ ...st.get(), carry: st.get().carry.concat(b) })
+                    None then
+                        rest = st.get().carry
+                        st.set({ ...st.get(), carry: Bytes.empty })
+                        if rest.len() > 0 then found.set(Some(_utf8Line(rest))) end
+                        break()
+                end
+        end
+    end
+    found.get()
+end
+
+fn _utf8Line(b: Bytes) -> String ! {Fail<IoError>}
+    handle b.toString() with
+        fn Fail.raise(_e) fail(IoFailed("a line of the body is not UTF-8")) end
+    end
+end
+
+--- The state of a response body being read: its framing (0: until the connection closes,
+--- 1: `remaining` bytes, 2: chunked) and bytes read past a line's end.
+type HttpBodyState = { status: Int, headers: Map<String, String>, mode: Int, remaining: Int, crlf: Bool, done: Bool, carry: Bytes }
+
+type HttpHead = { status: Int, headers: Map<String, String> }
+
+fn _framing(head: HttpHead, method: String) -> HttpBodyState
+    base = { status: head.status, headers: head.headers, mode: 0, remaining: 0, crlf: false, done: false, carry: Bytes.empty }
+    noBody = method == "HEAD" or head.status == 204 or head.status == 304 or (head.status >= 100 and head.status < 200)
+    if noBody then
+        { ...base, done: true }
+    else if head.headers.get("transfer-encoding").unwrapOr("").lower().contains("chunked") then
+        { ...base, mode: 2 }
+    else
+        match head.headers.get("content-length").andThen(n => n.trim().toInt()) with
+            Some(n) then { ...base, mode: 1, remaining: n, done: n == 0 }
+            None then base
+        end
+    end
+end
+
+-- The next piece of the body from the connection, honouring its framing.
+fn _bodyRaw(id: Int, st: Ref<HttpBodyState>, maxBytes: Int) -> Option<Bytes> ! {Async, Fail<IoError>}
+    f = st.get()
+    if f.done then
+        None
+    else if f.mode == 1 then
+        want = if maxBytes < f.remaining then maxBytes else f.remaining end
+        match Async.sockRead(id, want) with
+            Some(b) then
+                st.set({ ...f, remaining: f.remaining - b.len(), done: f.remaining - b.len() == 0 })
+                Some(b)
+            None then fail(IoFailed("the connection ended {f.remaining} bytes before the body did"))
+        end
+    else if f.mode == 2 then
+        _chunk(id, st, maxBytes)
+    else
+        r = Async.sockRead(id, maxBytes)
+        if r.isNone() then st.set({ ...f, done: true }) end
+        r
+    end
+end
+
+fn _chunk(id: Int, st: Ref<HttpBodyState>, maxBytes: Int) -> Option<Bytes> ! {Async, Fail<IoError>}
+    f = st.get()
+    if f.remaining == 0 then
+        if f.crlf then _expectLine(id, "") end
+        sizeLine = _line(id)
+        hex = match sizeLine.indexOf(";") with
+            Some(i) then sizeLine.slice(0, i)
+            None then sizeLine
+        end
+        match Int.parse(hex.trim(), 16) with
+            Some(0) then
+                -- trailers, then the blank line that ends the message
+                loop do
+                    if _line(id) == "" then break() end
+                end
+                st.set({ ...f, done: true })
+                None
+            Some(n) then
+                st.set({ ...f, remaining: n, crlf: true })
+                _chunk(id, st, maxBytes)
+            None then fail(IoFailed("a bad chunk size: {sizeLine}"))
+        end
+    else
+        want = if maxBytes < f.remaining then maxBytes else f.remaining end
+        match Async.sockRead(id, want) with
+            Some(b) then
+                st.set({ ...f, remaining: f.remaining - b.len() })
+                Some(b)
+            None then fail(IoFailed("the connection ended inside a chunk"))
+        end
+    end
+end
+
+fn _line(id: Int) -> String ! {Async, Fail<IoError>}
+    match Async.sockReadLine(id) with
+        Some(l) then l
+        None then fail(IoFailed("the connection ended inside the message head"))
+    end
+end
+
+fn _expectLine(id: Int, want: String) -> Unit ! {Async, Fail<IoError>}
+    got = _line(id)
+    if got != want then fail(IoFailed("expected the end of a chunk, found {got}")) end
+end
+
+fn _httpUrl(url: String) -> Url ! {Fail<NetError>}
+    match Url.parse(url) with
+        Some(u) then
+            if u.scheme == "http" then
+                u
+            else if u.scheme == "https" then
+                fail(TlsFailed("{url}: https is not available yet"))
+            else
+                fail(ConnectFailed("{url}: not an http URL"))
+            end
+        None then fail(ConnectFailed("not a URL: {url}"))
+    end
+end
+
+fn _port(u: Url) -> Int
+    u.port.unwrapOr(if u.scheme == "https" then 443 else 80 end)
+end
+
+fn _sockWrite(id: Int, data: Bytes) -> Unit ! {Async, Fail<IoError>}
+    match Async.sockWrite(id, data) with
+        Ok(_) then ()
+        Err(e) then fail(e)
+    end
+end
+
+fn _hasHeader(h: Map<String, String>, name: String) -> Bool
+    h.keys().any(k => k.lower() == name)
+end
+
+-- Sends the head and the body. One request per connection (`Connection: close`).
+fn _sendRequest(id: Int, req: Request, u: Url) -> Unit ! {Async, Fail<IoError>}
+    target = (if u.path == "" then "/" else u.path end) ++ (if u.query == "" then "" else "?{u.query}" end)
+    host = match u.port with
+        Some(p) then "{u.host}:{p}"
+        None then u.host
+    end
+    _sendMessage(id, "{req.method} {target} HTTP/1.1", req.headers, req.body, [("host", host), ("connection", "close")], req.method != "GET" and req.method != "HEAD")
+end
+
+-- A message head and body; `defaults` are added unless the program set them.
+fn _sendMessage(id: Int, first: String, headers: Map<String, String>, body: Body, defaults: List<(String, String)>, lengthAlways: Bool) -> Unit ! {Async, Fail<IoError>}
+    lines = Ref.new([first])
+    headers.entries().each do |e| lines.set(lines.get().push("{e._0}: {e._1}")) end
+    defaults.each do |d|
+        if not _hasHeader(headers, d._0) then lines.set(lines.get().push("{d._0}: {d._1}")) end
+    end
+    match body with
+        Full(b) then
+            if b.len() > 0 or lengthAlways then lines.set(lines.get().push("content-length: {b.len()}")) end
+            _sockWrite(id, (lines.get().join("\r\n") ++ "\r\n\r\n").toBytes().concat(b))
+        Streamed(write) then
+            lines.set(lines.get().push("transfer-encoding: chunked"))
+            _sockWrite(id, (lines.get().join("\r\n") ++ "\r\n\r\n").toBytes())
+            write(BodyWriter(id))
+            _sockWrite(id, "0\r\n\r\n".toBytes())
+    end
+end
+
+-- The status line (or request line) and the headers, names lowercased; a repeated header's
+-- values are joined with ", ".
+fn _readHead(id: Int) -> HttpHead ! {Async, Fail<IoError>}
+    status = _statusOf(_line(id))
+    headers = _readHeaders(id)
+    -- `100 Continue` and other interim responses come before the real one
+    if status >= 100 and status < 200 and status != 101 then _readHead(id) else { status: status, headers: headers } end
+end
+
+fn _statusOf(line: String) -> Int ! {Fail<IoError>}
+    parts = line.split(" ")
+    if parts.len() < 2 or not parts[0].startsWith("HTTP/") then fail(IoFailed("not an HTTP response: {line}")) end
+    match parts[1].toInt() with
+        Some(n) then n
+        None then fail(IoFailed("not an HTTP response: {line}"))
+    end
+end
+
+fn _readHeaders(id: Int) -> Map<String, String> ! {Async, Fail<IoError>}
+    headers = Ref.new(Map.new())
+    loop do
+        line = _line(id)
+        if line == "" then break() end
+        match line.indexOf(":") with
+            Some(i) then
+                name = line.slice(0, i).trim().lower()
+                value = line.slice(i + 1, line.len()).trim()
+                joined = match headers.get().get(name) with
+                    Some(old) then "{old}, {value}"
+                    None then value
+                end
+                headers.set(headers.get().set(name, joined))
+            None then fail(IoFailed("a bad header line: {line}"))
+        end
+    end
+    headers.get()
+end
+
+--- Serves HTTP/1.1 on `host:port` until the program ends: each request is handled in a fiber
+--- of its own by `respond`. A small server for tools, tests and local services, not a
+--- production web stack (spec §20.2).
+fn Http.serve(host: String, port: Int, respond: (Request) -> Response)
+    l = Net.listen(host, port)
+    Http.serveOn(l, respond)
+end
+
+--- `Http.serve` on a listener the program made (port 0 picks a free one: `l.port()`).
+fn Http.serveOn(l: Listener, respond: (Request) -> Response)
+    l.serve do |s| _serveOne(s, respond) end
+end
+
+fn _serveOne(s: Socket, respond: (Request) -> Response) -> Unit ! {Async, Fail<IoError>}
+    id = s._slot()
+    requestLine = _line(id)
+    parts = requestLine.split(" ")
+    if parts.len() < 3 then fail(IoFailed("a bad request line: {requestLine}")) end
+    headers = _readHeaders(id)
+    state = Ref.new(_framing({ status: 200, headers: headers }, parts[0]))
+    if parts[0] == "GET" or parts[0] == "HEAD" then
+        if not headers.has("content-length") and not headers.has("transfer-encoding") then state.set({ ...state.get(), done: true }) end
+    end
+    if state.get().mode == 0 then state.set({ ...state.get(), done: true }) end
+    data = Bytes.build do |w|
+        loop do
+            match _bodyRaw(id, state, 65536) with
+                Some(b) then w.bytes(b)
+                None then break()
+            end
+        end
+    end
+    resp = respond({ method: parts[0], url: parts[1], headers: headers, body: Full(data), timeout: None })
+    _sendMessage(id, "HTTP/1.1 {resp.status} {_reason(resp.status)}", resp.headers, resp.body, [("connection", "close")], true)
+end
+
+fn _reason(status: Int) -> String
+    match status with
+        200 then "OK"
+        201 then "Created"
+        202 then "Accepted"
+        204 then "No Content"
+        301 then "Moved Permanently"
+        302 then "Found"
+        304 then "Not Modified"
+        400 then "Bad Request"
+        401 then "Unauthorized"
+        403 then "Forbidden"
+        404 then "Not Found"
+        405 then "Method Not Allowed"
+        409 then "Conflict"
+        422 then "Unprocessable Content"
+        429 then "Too Many Requests"
+        500 then "Internal Server Error"
+        502 then "Bad Gateway"
+        503 then "Service Unavailable"
+        _ then "Status"
+    end
 end
 
 --- Waits (this fiber only) until one of `kinds` arrives and returns it. The first call takes

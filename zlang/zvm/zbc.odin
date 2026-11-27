@@ -540,6 +540,7 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 		}
 		p.instances[name] = inst
 	}
+	for c in p.ctors do if strings.contains(c.name, "@prelude") do p.has_shadowed = true
 	p.has_main = r_bool(&r)
 	n_eff := r_count(&r)
 	for _ in 0 ..< n_eff do append(&p.main_effects, r_str(&r))

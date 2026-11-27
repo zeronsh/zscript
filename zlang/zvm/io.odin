@@ -15,7 +15,13 @@ program_args: []string // set by the host (`zl run file.zl -- args…`)
 @(private)
 ctor_val :: proc(vm: ^VM, name: string, args: ..Val) -> Val {
 	p := vm.p
-	info := p.ctors[p.ctor_ids[name]]
+	id, found := p.ctor_ids[name]
+	// natives build the prelude's values, also when a program shadows the type's name
+	if dot := strings.index_byte(name, '.'); dot > 0 && p.has_shadowed {
+		if pid, ok := p.ctor_ids[strings.concatenate({name[:dot], "@prelude", name[dot:]}, context.temp_allocator)]; ok do id, found = pid, true
+	}
+	_ = found
+	info := p.ctors[id]
 	c := gc_new(Ctor_O, .Ctor)
 	c.ctor = info
 	if len(args) > 0 {
@@ -150,6 +156,17 @@ native_io :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 			vm.ui_cursor += 1
 			return v, true
 		}
+	case "Net":
+		switch op {
+		case "tryConnect":
+			id, err, msg := native.net_connect_start(as_str(args[0]), int(args[1].i))
+			if err != .None do return ctor_val(vm, "Result.Err", net_error_val(vm, err, msg)), true
+			return ctor_val(vm, "Result.Ok", vint(i64(id))), true
+		case "tryListen":
+			id, err, msg := native.net_listen(as_str(args[0]), int(args[1].i))
+			if err != .None do return ctor_val(vm, "Result.Err", net_error_val(vm, err, msg)), true
+			return ctor_val(vm, "Result.Ok", ctor_val(vm, "Listener.ListenerHandle", vint(i64(id)))), true
+		}
 	case "Process":
 		switch op {
 		case "pid":
@@ -253,6 +270,10 @@ close_resources :: proc(v: Val) {
 			native.child_close(int(c.args[0].i))
 			return
 		}
+		if c.ctor.name == "Socket.SocketHandle" || c.ctor.name == "Listener.ListenerHandle" {
+			native.sock_close(int(c.args[0].i))
+			return
+		}
 		for a in c.args do close_resources(a)
 	case .Rec:
 		r := as_rec(v)
@@ -278,4 +299,15 @@ fs_err_val :: proc(vm: ^VM, k: native.Fs_Error, msg, path: string) -> Val {
 unit_result :: proc(vm: ^VM, k: native.Fs_Error, msg, path: string) -> Val {
 	if k == .None do return ctor_val(vm, "Result.Ok", UNIT)
 	return ctor_val(vm, "Result.Err", fs_err_val(vm, k, msg, path))
+}
+
+@(private)
+net_error_val :: proc(vm: ^VM, err: native.Net_Err, msg: string) -> Val {
+	name := "NetError.ConnectFailed"
+	#partial switch err {
+	case .Dns:     name = "NetError.DnsFailed"
+	case .Refused: name = "NetError.ConnectionRefused"
+	case .Bind:    name = "NetError.BindFailed"
+	}
+	return ctor_val(vm, name, vstr(msg))
 }

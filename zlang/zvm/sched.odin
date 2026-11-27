@@ -518,7 +518,7 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 		fb.scope = sc
 		append(&s.queue, fb)
 		return set(vm, dest, vptr(.Fiber, fb))
-	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext":
+	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext", "netFinishConnect", "netAccept", "netLocalPort", "sockRead", "sockReadLine", "sockReadExact", "sockWrite", "sockShutdown":
 		// a child's I/O (or a signal) is input from outside: recorded when it completes, replayed from the log
 		if vm.replaying {
 			v, waits, ok := replay_op(vm, op_effect(op), op, args)
@@ -838,6 +838,45 @@ child_attempt :: proc(vm: ^VM, op: string, args: []Val, retry := false) -> (v: V
 		k := native.take_delivered(id) // args[0] is the mask here
 		if k < 0 do return UNIT, false, native.signal_fd()
 		return vint(i64(k)), true, -1
+	case "netFinishConnect":
+		st, wfd, err, msg := native.net_connect_finish(id)
+		switch st {
+		case .Got, .Eof:   return ctor_val(vm, "Result.Ok", UNIT), true, -1
+		case .Would_Block: return UNIT, false, wfd
+		case .Closed:      return ctor_val(vm, "Result.Err", net_error_val(vm, err, msg)), true, -1
+		}
+	case "netAccept":
+		conn, st, wfd := native.net_accept(id)
+		if st == .Would_Block do return UNIT, false, wfd
+		return vint(i64(conn)), true, -1
+	case "netLocalPort":
+		return vint(i64(native.net_local_port(id))), true, -1
+	case "sockReadLine":
+		line, st, wfd := native.sock_read_line(id, context.temp_allocator)
+		switch st {
+		case .Got:          return ctor_val(vm, "Option.Some", vstr(line)), true, -1
+		case .Eof, .Closed: return ctor_val(vm, "Option.None"), true, -1
+		case .Would_Block:  return UNIT, false, wfd
+		}
+	case "sockRead", "sockReadExact":
+		data: string
+		st: native.Io_Status
+		wfd: int
+		if op == "sockRead" do data, st, wfd = native.sock_read(id, int(max(args[1].i, 1)), context.temp_allocator)
+		else do data, st, wfd = native.sock_read_exact(id, int(max(args[1].i, 0)), context.temp_allocator)
+		switch st {
+		case .Got:          return ctor_val(vm, "Option.Some", ctor_val(vm, "Bytes.BytesData", vstr(data))), true, -1
+		case .Eof, .Closed: return ctor_val(vm, "Option.None"), true, -1
+		case .Would_Block:  return UNIT, false, wfd
+		}
+	case "sockWrite":
+		msg, st, wfd := native.sock_write(id, as_str(as_ctor(args[1]).args[0]), !retry)
+		if st == .Would_Block do return UNIT, false, wfd
+		if st == .Closed do return ctor_val(vm, "Result.Err", ctor_val(vm, "IoError.IoFailed", vstr(msg))), true, -1
+		return ctor_val(vm, "Result.Ok", UNIT), true, -1
+	case "sockShutdown":
+		native.sock_shutdown_write(id)
+		return UNIT, true, -1
 	case "childReadLine":
 		line, st, wfd := native.child_read_line(id, int(args[1].i), context.temp_allocator)
 		switch st {
@@ -890,7 +929,7 @@ poll_io :: proc(vm: ^VM, timeout_ms: int) -> bool {
 	for w in s.io_waits {
 		if w.fd >= 0 {
 			append(&fds, w.fd)
-			append(&writing, w.op == "childWrite")
+			append(&writing, waits_to_write(w.op))
 		} else do timed = true
 	}
 	timeout := timeout_ms
@@ -1006,5 +1045,12 @@ replay_sched_event :: proc(vm: ^VM, first: ^Replay_Event) -> bool {
 
 // The effect a waiting operation is recorded under: what the program was granted to do it.
 op_effect :: proc(op: string) -> string {
-	return op == "signalNext" ? "Signal" : "Process"
+	if op == "signalNext" do return "Signal"
+	if op[0] == 'n' || op[0] == 's' do return "Net" // net…, sock…
+	return "Process"
+}
+
+// Whether a waiting operation waits for its descriptor to be writable (else readable).
+waits_to_write :: proc(op: string) -> bool {
+	return op == "childWrite" || op == "sockWrite" || op == "netFinishConnect"
 }

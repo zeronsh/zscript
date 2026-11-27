@@ -15,10 +15,18 @@ ui_key: i64
 ui_cursor: int
 ui_next_key: i64
 
+// Prelude types a program shadows (check/shadow.odin): natives build the prelude's values.
+prelude_shadowed_types: map[string]string
+
 @(private)
 ctor :: proc(name: string, args: ..Value) -> Value {
 	c := new(Ctor_V)
 	c.name = name
+	if len(prelude_shadowed_types) > 0 {
+		if dot := strings.index_byte(name, '.'); dot > 0 {
+			if nn, ok := prelude_shadowed_types[name[:dot]]; ok do c.name = strings.concatenate({nn, name[dot:]})
+		}
+	}
 	if len(args) > 0 {
 		c.args = make([]Value, len(args))
 		copy(c.args, args)
@@ -151,6 +159,17 @@ native_io :: proc(effect, op: string, args: []Value) -> (Value, bool) {
 			ui_cursor += 1
 			return r, true
 		}
+	case "Net":
+		switch op {
+		case "tryConnect":
+			id, err, msg := native.net_connect_start(args[0].(string), int(args[1].(i64)))
+			if err != .None do return ctor("Result.Err", net_error_val(err, msg)), true
+			return ctor("Result.Ok", i64(id)), true
+		case "tryListen":
+			id, err, msg := native.net_listen(args[0].(string), int(args[1].(i64)))
+			if err != .None do return ctor("Result.Err", net_error_val(err, msg)), true
+			return ctor("Result.Ok", ctor("Listener.ListenerHandle", i64(id))), true
+		}
 	case "Process":
 		switch op {
 		case "pid":
@@ -255,6 +274,10 @@ close_resources :: proc(v: Value) {
 			native.child_close(int(x.args[0].(i64)))
 			return
 		}
+		if x.name == "Socket.SocketHandle" || x.name == "Listener.ListenerHandle" {
+			native.sock_close(int(x.args[0].(i64)))
+			return
+		}
 		for a in x.args do close_resources(a)
 	case ^Record_V:
 		for f in x.vals do close_resources(f)
@@ -279,4 +302,15 @@ fs_err_val :: proc(k: native.Fs_Error, msg, path: string) -> Value {
 unit_result :: proc(k: native.Fs_Error, msg, path: string) -> Value {
 	if k == .None do return ctor("Result.Ok", Unit_V{})
 	return ctor("Result.Err", fs_err_val(k, msg, path))
+}
+
+@(private)
+net_error_val :: proc(err: native.Net_Err, msg: string) -> Value {
+	name := "NetError.ConnectFailed"
+	#partial switch err {
+	case .Dns:     name = "NetError.DnsFailed"
+	case .Refused: name = "NetError.ConnectionRefused"
+	case .Bind:    name = "NetError.BindFailed"
+	}
+	return ctor(name, msg)
 }

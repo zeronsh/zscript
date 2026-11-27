@@ -1,0 +1,36 @@
+-- run-args: --allow +Net
+-- TCP (spec §20.2): a listener on a free port, a client and a server fiber talking over
+-- loopback, every wait suspending only its fiber; refused and unresolvable connections are
+-- `NetError`s; sockets are Readers and Writers.
+fn echo(s: Socket) -> Unit ! {Async, Fail<IoError>}
+    eachLine(s) do |line| writeText(s, "echo: {line}\n") end
+end
+
+fn connects(host: String, port: Int) -> Bool ! {Net, Async, Fail<NetError>}
+    _c = Net.connect(host, port)
+    true
+end
+
+fn main()
+    l = Net.listen("127.0.0.1", 0)
+    port = l.port()
+    print(port > 0)
+    Async.scope do
+        Async.spawn do
+            conn = l.accept()
+            echo(conn)
+        end
+        c = Net.connect("127.0.0.1", port)
+        writeText(c, "hello\nworld\r\n")
+        c.shutdownWrite()
+        eachLine(c) do |line| print(line) end
+    end
+    handle print(connects("127.0.0.1", 1)) with
+        fn Fail.raise(ConnectionRefused(_m)) print("refused") end
+        fn Fail.raise(e) print("other {e}") end
+    end
+    handle print(connects("no-such-host.invalid", 80)) with
+        fn Fail.raise(DnsFailed(_m)) print("no such host") end
+        fn Fail.raise(e) print("other {e}") end
+    end
+end

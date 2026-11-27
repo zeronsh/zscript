@@ -413,6 +413,7 @@ print_trace :: proc(s: ^Session, d: t0.Defect) {
 
 make_machine :: proc(s: ^Session) -> ^t0.Machine {
 	m := new(t0.Machine)
+	t0.prelude_shadowed_types = s.checker.prelude_types
 	arity := make(map[string]int)
 	for name, ci in s.checker.ctors do arity[name] = ci.arity
 	t0.machine_init(m, s.modules[:], arity, s.checker.file_prefix)

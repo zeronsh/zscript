@@ -138,3 +138,10 @@ f64_to_bytes :: proc(x: f64, little: bool, allocator := context.allocator) -> st
 	s, _ := int_to_bytes(transmute(i64)x, 8, little, allocator)
 	return s
 }
+
+// The byte offset of `needle` in `s` at or after `from`, or -1.
+bytes_index :: proc(s, needle: string, from: i64) -> i64 {
+	if from < 0 || from > i64(len(s)) do return -1
+	i := strings.index(s[from:], needle)
+	return i < 0 ? -1 : from + i64(i)
+}

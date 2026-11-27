@@ -342,7 +342,7 @@ vm_init :: proc(vm: ^VM, p: ^Program, slots_of: ^VM = nil) {
 	async := gc_new(Inst, .Inst)
 	async^ = Inst{effect = "Async", native = true}
 	vm.root_caps = push_cap(push_cap(nil, "Console", console), "Async", async)
-	for name in ([]string{"Spawn", "Fs", "Env", "UiCells", "Stderr", "Stdin", "Clock", "Process", "Signal", "Random", "Debug"}) {
+	for name in ([]string{"Spawn", "Fs", "Env", "UiCells", "Stderr", "Stdin", "Clock", "Process", "Signal", "Net", "Random", "Debug"}) {
 		inst := gc_new(Inst, .Inst)
 		inst^ = Inst{effect = name, native = true}
 		vm.root_caps = push_cap(vm.root_caps, name, inst)
@@ -1446,7 +1446,7 @@ builtin_arity :: proc(name: string) -> int {
 		return 1
 	case "bytes_get", "base64_enc", "base64_dec", "f64_to_bytes":
 		return 2
-	case "bytes_slice", "int_to_bytes", "bytes_read_f64":
+	case "bytes_slice", "bytes_index", "int_to_bytes", "bytes_read_f64":
 		return 3
 	case "bytes_read_int":
 		return 5
@@ -1654,6 +1654,8 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		n, ok := native.bytes_get(as_str(args[0]), args[1].i)
 		if !ok {fail(vm, "Z0903", "byte index %d out of bounds (length %d)", args[1].i, len(as_str(args[0]))); return UNIT, false}
 		return vint(n), true
+	case "bytes_index":
+		return vint(native.bytes_index(as_str(args[0]), as_str(args[1]), args[2].i)), true
 	case "bytes_slice":
 		r, ok := native.bytes_slice(as_str(args[0]), args[1].i, args[2].i)
 		if !ok {fail(vm, "Z0903", "byte slice %d..%d out of bounds (length %d)", args[1].i, args[2].i, len(as_str(args[0]))); return UNIT, false}
@@ -1878,7 +1880,7 @@ native_op :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 		fail(vm, EXIT, "%d", args[0].i)
 		return UNIT, false
 	}
-	if effect == "Fs" || effect == "Env" || effect == "Stdin" || effect == "Clock" || effect == "Process" || effect == "Random" {
+	if effect == "Fs" || effect == "Env" || effect == "Stdin" || effect == "Clock" || effect == "Process" || effect == "Net" || effect == "Random" {
 		// an input from outside: replayed from a recording, or performed and recorded
 		if vm.replaying do return replay_next(vm, effect, op, args)
 		v, ok := native_io(vm, effect, op, args)

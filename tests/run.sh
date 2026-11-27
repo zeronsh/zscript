@@ -50,7 +50,7 @@ if python3 tests/lsp_session.py >/dev/null 2>&1; then pass=$((pass+1)); echo "PA
 # record/replay (spec §6.6): a run's host inputs are recorded with --trace and fed back with
 # --replay, which must reproduce the output exactly
 # (child processes too: their output, and when each fiber waited and resumed)
-for rp in io spawn spawn_pipes; do
+for rp in io spawn spawn_pipes net_tcp http; do
   rp_args=$(grep -oP '^-- run-args: \K.*' tests/run/$rp.zl || true)
   rp_trace=$(mktemp --suffix=.jsonl)
   if $ZL run tests/run/$rp.zl --trace "$rp_trace" $rp_args >/dev/null 2>&1 && [[ "$($ZL run tests/run/$rp.zl --replay "$rp_trace" $rp_args 2>&1)" == "$(cat tests/run/$rp.out)" ]]; then pass=$((pass+1)); echo "PASS record/replay ($rp.zl)"; else fail=$((fail+1)); echo "FAIL record/replay ($rp.zl)"; fi

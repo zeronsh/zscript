@@ -1,0 +1,211 @@
+package check
+
+import "../syntax"
+import "core:strings"
+
+// A program's own types shadow the prelude's (spec §20.3, register 90). The standard library
+// keeps growing, and a type it adds (`Request`, `Response`, `Socket`) must never break a
+// program that already declares one. Functions shadow by re-keying (`shadow_prelude`); a type
+// is renamed in the prelude's syntax before anything is registered: `Response` becomes
+// `Response@prelude` there, a name no program can write. Prelude code keeps meaning its own
+// type, natives that build prelude values find it (zvm `ctor_val`, t0 `ctor`), and
+// diagnostics print the plain name (`display_type_name`).
+
+PRELUDE_SUFFIX :: "@prelude"
+
+// The name to show for a type (a shadowed prelude type shows as the name it was declared with).
+display_type_name :: proc(name: string) -> string {
+	return strings.trim_suffix(name, PRELUDE_SUFFIX)
+}
+
+// Renames the prelude's types that a program also declares. `modules[0]` is the prelude.
+shadow_prelude_types :: proc(c: ^Checker, modules: []^syntax.Module) {
+	if len(modules) < 2 || modules[0].file != 0 do return
+	declared := make(map[string]bool, 16, context.temp_allocator)
+	for m in modules[1:] {
+		for item in m.items {
+			if td, ok := item.(^syntax.Type_Decl); ok do declared[td.name] = true
+		}
+	}
+	ren := make(map[string]string)
+	for item in modules[0].items {
+		if td, ok := item.(^syntax.Type_Decl); ok && declared[td.name] {
+			ren[td.name] = strings.concatenate({td.name, PRELUDE_SUFFIX})
+		}
+	}
+	if len(ren) == 0 do return
+	c.prelude_types = ren
+	r := Renamer{ren = ren}
+	for item in modules[0].items {
+		switch it in item {
+		case ^syntax.Type_Decl:
+			it.name = r_name(&r, it.name)
+			for &cd in it.ctors do for f in cd.fields do r_type(&r, f)
+			for &f in it.fields {
+				r_type(&r, f.ty)
+				r_expr(&r, f.default)
+			}
+			for &sg in it.sigs {
+				for &p in sg.params do r_type(&r, p.ann)
+				r_type(&r, sg.ret)
+				r_row(&r, sg.eff)
+			}
+			r_type(&r, it.alias)
+		case ^syntax.Fn_Decl:
+			r_fn(&r, it)
+		case ^syntax.Effect_Decl:
+			for &op in it.ops {
+				for &p in op.params do r_type(&r, p.ann)
+				r_type(&r, op.ret)
+			}
+		case ^syntax.Handler_Decl:
+			for &p in it.params do r_type(&r, p.ann)
+			r_type(&r, it.effect)
+			for cl in it.clauses do r_clause(&r, cl)
+			r_expr(&r, it.init_expr)
+		case ^syntax.Let_S:
+			r_let(&r, it)
+		case ^syntax.Export_Decl, ^syntax.Test_Decl:
+		}
+	}
+}
+
+@(private = "file")
+Renamer :: struct {
+	ren: map[string]string,
+}
+
+// `T` or `T.member` with T renamed.
+@(private = "file")
+r_name :: proc(r: ^Renamer, name: string) -> string {
+	if nn, ok := r.ren[name]; ok do return nn
+	if dot := strings.index_byte(name, '.'); dot > 0 {
+		if nn, ok := r.ren[name[:dot]]; ok do return strings.concatenate({nn, name[dot:]})
+	}
+	return name
+}
+
+@(private = "file")
+r_type :: proc(r: ^Renamer, t: ^syntax.Type_Expr) {
+	if t == nil do return
+	switch &v in t.v {
+	case syntax.Named_T:
+		v.name = r_name(r, v.name)
+		for a in v.args do r_type(r, a)
+	case syntax.Fun_T:
+		for p in v.params do r_type(r, p)
+		r_type(r, v.ret)
+		r_row(r, v.eff)
+	case syntax.Record_T:
+		for &f in v.fields {
+			r_type(r, f.ty)
+			r_expr(r, f.default)
+		}
+	case syntax.Unit_T, syntax.Var_T:
+	}
+}
+
+@(private = "file")
+r_row :: proc(r: ^Renamer, row: ^syntax.Row_T) {
+	if row == nil do return
+	for l in row.labels do r_type(r, l)
+}
+
+@(private = "file")
+r_fn :: proc(r: ^Renamer, fd: ^syntax.Fn_Decl) {
+	if fd.owner != "" do fd.owner = r_name(r, fd.owner)
+	for &p in fd.params do r_type(r, p.ann)
+	r_type(r, fd.ret_ann)
+	r_row(r, fd.eff_ann)
+	r_expr(r, fd.body)
+}
+
+@(private = "file")
+r_let :: proc(r: ^Renamer, ls: ^syntax.Let_S) {
+	if strings.contains(ls.name, ".") do ls.name = r_name(r, ls.name) // `Bytes.empty = …`
+	r_type(r, ls.ann)
+	r_expr(r, ls.value)
+}
+
+@(private = "file")
+r_clause :: proc(r: ^Renamer, cl: ^syntax.Clause) {
+	for &p in cl.params do r_type(r, p.ann)
+	for p in cl.pats do r_pat(r, p)
+	r_expr(r, cl.body)
+}
+
+@(private = "file")
+r_pat :: proc(r: ^Renamer, p: ^syntax.Pattern) {
+	if p == nil do return
+	#partial switch &v in p.v {
+	case syntax.Ctor_P:
+		v.name = r_name(r, v.name)
+		for a in v.args do r_pat(r, a)
+	case syntax.Record_P:
+		for f in v.fields do r_pat(r, f.pat)
+	case syntax.List_P:
+		for x in v.elems do r_pat(r, x)
+		r_pat(r, v.rest)
+	}
+}
+
+@(private = "file")
+r_expr :: proc(r: ^Renamer, e: ^syntax.Expr) {
+	if e == nil do return
+	switch &v in e.v {
+	case syntax.Ident_E:
+		v.name = r_name(r, v.name) // `Response.ofText`, `NetError.TimedOut` (qualified)
+	case syntax.Int_E, syntax.Float_E, syntax.Str_E, syntax.Bool_E, syntax.Unit_E, syntax.Hole_E:
+	case syntax.Interp_E:
+		for x in v.parts do r_expr(r, x)
+	case syntax.List_E:
+		for x in v.elems do r_expr(r, x)
+	case syntax.Record_E:
+		r_expr(r, v.spread)
+		for f in v.fields do r_expr(r, f.value)
+	case syntax.Field_E:
+		r_expr(r, v.object) // `Response.ofText(…)`: the object is the type's name
+	case syntax.Index_E:
+		r_expr(r, v.object)
+		r_expr(r, v.index)
+	case syntax.Call_E:
+		r_expr(r, v.callee)
+		for a in v.args do r_expr(r, a)
+	case syntax.Lambda_E:
+		for &p in v.params do r_type(r, p.ann)
+		r_expr(r, v.body)
+	case syntax.Binary_E:
+		r_expr(r, v.lhs)
+		r_expr(r, v.rhs)
+	case syntax.Unary_E:
+		r_expr(r, v.operand)
+	case syntax.If_E:
+		r_expr(r, v.cond)
+		r_expr(r, v.then_b)
+		r_expr(r, v.else_b)
+	case syntax.Match_E:
+		r_expr(r, v.scrutinee)
+		for &a in v.arms {
+			r_pat(r, a.pat)
+			r_expr(r, a.guard)
+			r_expr(r, a.body)
+		}
+	case syntax.Block_E:
+		for st in v.stmts {
+			switch x in st {
+			case ^syntax.Expr:    r_expr(r, x)
+			case ^syntax.Let_S:   r_let(r, x)
+			case ^syntax.Fn_Decl: r_fn(r, x)
+			}
+		}
+	case syntax.Handle_E:
+		r_expr(r, v.body)
+		for item in v.items {
+			switch it in item {
+			case ^syntax.Clause:      r_clause(r, it)
+			case syntax.Handler_Ref:  for a in it.args do r_expr(r, a)
+			case syntax.Handler_Val:  r_expr(r, it.value)
+			}
+		}
+	}
+}

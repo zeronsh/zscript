@@ -1,0 +1,29 @@
+-- run-args: --allow +Net
+-- HTTP/1.1 (spec §20.2), written in Zlang over sockets: a server on a free port, and a client
+-- that GETs, POSTs, sees a 404 as data, and streams a chunked response line by line.
+fn route(req: Request) -> Response
+    match req.path() with
+        "/hello" then Response.ofText(200, "hello {req.query().get("name").unwrapOr("world")}")
+        "/echo" then { status: 201, headers: Map.new().set("x-len", "{req.bytes().len()}"), body: Full(req.bytes()) }
+        "/events" then { status: 200, headers: Map.new(), body: Streamed(w => [1, 2, 3].each do |i| writeText(w, "data: {i}\n") end) }
+        _ then Response.ofText(404, "no such page: {req.path()}")
+    end
+end
+
+fn main()
+    l = Net.listen("127.0.0.1", 0)
+    base = "http://127.0.0.1:{l.port()}"
+    Async.scope do
+        server = Async.spawn do Http.serveOn(l, route) end
+        r = Http.get("{base}/hello?name=zl")
+        print("{r.status} {r.text()} {r.header("Content-Type")}")
+        p = Http.request({ url: "{base}/echo", method: "POST", body: Full("payload".toBytes()) })
+        print("{p.status} {p.text()} {p.header("X-Len")}")
+        n = Http.get("{base}/missing")
+        print("{n.status} {n.text()}")
+        s = Http.stream({ url: "{base}/events" })
+        print("{s.status()} {s.header("transfer-encoding")}")
+        eachLine(s) do |line| print(line) end
+        server.cancel()
+    end
+end

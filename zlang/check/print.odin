@@ -169,7 +169,7 @@ write_type :: proc(b: ^strings.Builder, s: ^Store, t: Type_Id, n: ^Namer) {
 			fmt.sbprintf(b, "Handler<%s>", node(s, nd.args[0]).name)
 			return
 		}
-		strings.write_string(b, nd.name)
+		strings.write_string(b, display_type_name(nd.name))
 		if nd.name == "Error" {
 			// Error<A | B>: the union of error types a catch-all clause received
 			if len(nd.args) == 1 && len(row_labels(s, nd.args[0])) > 0 {

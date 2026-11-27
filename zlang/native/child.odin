@@ -6,39 +6,26 @@ import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 
-// Child processes for `Process.spawn` (spec §20.2). A child's stdout and stderr are
-// non-blocking pipes: a read that would block reports `Would_Block` with the descriptor to
-// wait on, and the scheduler suspends the fiber until the poller says it is readable. A
-// `Child` is a resource: closing it (its owner's scope ending) kills it if it still runs and
-// reaps it, so no zombie is left behind.
-
-Io_Status :: enum u8 {
-	Got,
-	Eof,
-	Would_Block,
-	Closed,
-}
+// Child processes for `Process.spawn` (spec §20.2). A child's stdin, stdout and stderr are
+// non-blocking pipes (stream.odin): an operation that would block reports `Would_Block` with
+// the descriptor to wait on, and the engine suspends only the fiber. A `Child` is a
+// resource: closing it (its owner's scope ending) kills it if it still runs and reaps it, so
+// no zombie is left behind.
 
 @(private)
 Child_Slot :: struct {
-	process:  os.Process,
-	in_fd:    posix.FD, // -1 once closed
-	in_buf:   [dynamic]u8, // written by the program, not yet taken by the pipe
-	out_fd:   posix.FD,
-	err_fd:   posix.FD,
-	out_buf:  [dynamic]u8,
-	err_buf:  [dynamic]u8,
-	out_eof:  bool,
-	err_eof:  bool,
-	exited:   bool,
-	code:     int,
-	closed:   bool,
-	exit_fd:  int, // Linux pidfd, readable once the child exits; -1 elsewhere
-	gen:      int, // bumped when the slot is reused: a stale id (a ChildStderr) finds nothing
+	process: os.Process,
+	stdin:   Wbuf,
+	out:     Rbuf,
+	err:     Rbuf,
+	exited:  bool,
+	code:    int,
+	closed:  bool,
+	exit_fd: int, // Linux pidfd, readable once the child exits; -1 elsewhere
+	gen:     int, // bumped when the slot is reused: a stale id (a ChildStderr) finds nothing
 }
 
-// An id is a slot and its generation, so ids are never reused while anything holds one.
-@(private)
+// An id is a slot and its generation, so an id is never reused while anything holds one.
 SLOT_BITS :: 24
 
 @(private)
@@ -72,22 +59,19 @@ child_spawn :: proc(cmd: string, args: []string, cwd: string, env: []string) -> 
 		}
 		return -1, .Failed, m
 	}
-	// our ends: reads never block; the descriptors stay with us (os.File for stdin)
+	// our ends, as plain descriptors: non-blocking, and never inherited by later children
 	ofd := posix.dup(posix.FD(os.fd(out_r)))
 	efd := posix.dup(posix.FD(os.fd(err_r)))
 	ifd := posix.dup(posix.FD(os.fd(in_w)))
 	os.close(out_r)
 	os.close(err_r)
 	os.close(in_w)
-	for fd in ([]posix.FD{ofd, efd, ifd}) {
-		posix.fcntl(fd, .SETFD, posix.FD_CLOEXEC) // later children must not inherit them
-		flags := posix.fcntl(fd, .GETFL)
-		posix.fcntl(fd, .SETFL, flags | posix.O_NONBLOCK)
-	}
+	for fd in ([]posix.FD{ofd, efd, ifd}) do set_nonblocking(fd)
 	sync.mutex_lock(&child_lock)
 	defer sync.mutex_unlock(&child_lock)
 	if children.allocator.procedure == nil do children.allocator = runtime.heap_allocator()
-	slot := Child_Slot{process = p, in_fd = ifd, in_buf = make([dynamic]u8, runtime.heap_allocator()), out_fd = ofd, err_fd = efd, out_buf = make([dynamic]u8, runtime.heap_allocator()), err_buf = make([dynamic]u8, runtime.heap_allocator()), exit_fd = open_pidfd(p.pid)}
+	h := runtime.heap_allocator()
+	slot := Child_Slot{process = p, stdin = {fd = ifd, buf = make([dynamic]u8, h)}, out = {fd = ofd, buf = make([dynamic]u8, h)}, err = {fd = efd, buf = make([dynamic]u8, h)}, exit_fd = open_pidfd(p.pid)}
 	// reuse a closed slot (a program that spawns forever stays bounded), with a new generation
 	for &c, i in children {
 		if c.closed {
@@ -107,28 +91,6 @@ child_slot :: proc(id: int) -> ^Child_Slot {
 	return &children[i]
 }
 
-// Pulls what the pipe has now into the buffer; false when nothing is available yet.
-@(private)
-fill_pipe :: proc(fd: posix.FD, buf: ^[dynamic]u8, eof: ^bool) -> (would_block: bool) {
-	chunk: [8192]u8
-	for {
-		n := posix.read(fd, raw_data(chunk[:]), len(chunk))
-		if n > 0 {
-			append(buf, ..chunk[:n])
-			continue
-		}
-		if n == 0 {
-			eof^ = true
-			return false
-		}
-		e := posix.errno()
-		if e == .EAGAIN || e == .EWOULDBLOCK do return true
-		if e == .EINTR do continue
-		eof^ = true
-		return false
-	}
-}
-
 // The next line of stdout (which = 1) or stderr (2), without its terminator. On
 // Would_Block, wait for `fd` to be readable and try again.
 child_read_line :: proc(id: int, which: int, allocator := context.allocator) -> (line: string, st: Io_Status, fd: int) {
@@ -136,28 +98,7 @@ child_read_line :: proc(id: int, which: int, allocator := context.allocator) -> 
 	defer sync.mutex_unlock(&child_lock)
 	s := child_slot(id)
 	if s == nil || s.closed do return "", .Closed, -1
-	pfd := which == 2 ? s.err_fd : s.out_fd
-	buf := which == 2 ? &s.err_buf : &s.out_buf
-	eof := which == 2 ? &s.err_eof : &s.out_eof
-	for {
-		for c, i in buf {
-			if c == '\n' {
-				out := strings.clone(string(buf[:i]), allocator)
-				remove_range(buf, 0, i + 1)
-				return strings.trim_suffix(out, "\r"), .Got, -1
-			}
-		}
-		if eof^ {
-			if len(buf) == 0 do return "", .Eof, -1
-			out := strings.clone(string(buf[:]), allocator)
-			clear(buf)
-			return out, .Got, -1
-		}
-		if fill_pipe(pfd, buf, eof) && !eof^ {
-			// nothing more yet: is there a full line already? (checked above) — wait
-			if strings.index_byte(string(buf[:]), '\n') < 0 do return "", .Would_Block, int(pfd)
-		}
-	}
+	return rbuf_line(which == 2 ? &s.err : &s.out, allocator)
 }
 
 // Up to `max` bytes of stdout or stderr.
@@ -166,66 +107,27 @@ child_read :: proc(id: int, which: int, max: int, allocator := context.allocator
 	defer sync.mutex_unlock(&child_lock)
 	s := child_slot(id)
 	if s == nil || s.closed do return "", .Closed, -1
-	pfd := which == 2 ? s.err_fd : s.out_fd
-	buf := which == 2 ? &s.err_buf : &s.out_buf
-	eof := which == 2 ? &s.err_eof : &s.out_eof
-	if len(buf) == 0 && !eof^ {
-		if fill_pipe(pfd, buf, eof) && len(buf) == 0 && !eof^ do return "", .Would_Block, int(pfd)
-	}
-	if len(buf) == 0 do return "", .Eof, -1
-	k := min(max, len(buf))
-	out := strings.clone(string(buf[:k]), allocator)
-	remove_range(buf, 0, k)
-	return out, .Got, -1
+	return rbuf_read(which == 2 ? &s.err : &s.out, max, allocator)
 }
 
-// Writes to the child's stdin without blocking: `data` is queued (pass it on the first attempt
-// only) and as much as the pipe takes is written. On Would_Block, wait for `fd` to be writable
-// and call again with first = false. A child that stopped reading gives .Closed with a message.
+// Writes to the child's stdin without blocking (see wbuf_write).
 child_write :: proc(id: int, data: string, first: bool) -> (msg: string, st: Io_Status, fd: int) {
 	sync.mutex_lock(&child_lock)
 	defer sync.mutex_unlock(&child_lock)
 	s := child_slot(id)
-	if s == nil || s.closed || s.in_fd < 0 do return "", .Closed, -1
-	if first do append(&s.in_buf, ..transmute([]u8)data)
-	// a child that exited makes the write raise SIGPIPE, which would kill this process: block
-	// it on this thread for the write and swallow it, so the write reports EPIPE instead
-	pipe_set, old: posix.sigset_t
-	posix.sigemptyset(&pipe_set)
-	posix.sigaddset(&pipe_set, .SIGPIPE)
-	posix.pthread_sigmask(.BLOCK, &pipe_set, &old)
-	defer {
-		pending: posix.sigset_t
-		posix.sigpending(&pending)
-		if posix.sigismember(&pending, .SIGPIPE) == 1 {
-			sig: posix.Signal
-			posix.sigwait(&pipe_set, &sig)
-		}
-		posix.pthread_sigmask(.SETMASK, &old, nil)
-	}
-	for len(s.in_buf) > 0 {
-		n := posix.write(s.in_fd, raw_data(s.in_buf), uint(len(s.in_buf)))
-		if n > 0 {
-			remove_range(&s.in_buf, 0, n)
-			continue
-		}
-		e := posix.errno()
-		if e == .EINTR do continue
-		if e == .EAGAIN || e == .EWOULDBLOCK do return "", .Would_Block, int(s.in_fd)
-		clear(&s.in_buf)
-		if e == .EPIPE do return "the child closed its stdin", .Closed, -1
-		return string(posix.strerror(e)), .Closed, -1
-	}
-	return "", .Got, -1
+	if s == nil || s.closed do return "", .Closed, -1
+	msg, st, fd = wbuf_write(&s.stdin, data, first)
+	if st == .Closed && msg == "the other end closed the connection" do msg = "the child closed its stdin"
+	return
 }
 
 child_close_stdin :: proc(id: int) {
 	sync.mutex_lock(&child_lock)
 	defer sync.mutex_unlock(&child_lock)
 	s := child_slot(id)
-	if s == nil || s.closed || s.in_fd < 0 do return
-	posix.close(s.in_fd)
-	s.in_fd = -1
+	if s == nil || s.closed || s.stdin.fd < 0 do return
+	posix.close(s.stdin.fd)
+	s.stdin.fd = -1
 }
 
 // The exit status once the child has exited. On Would_Block, wait for `fd` (a pidfd) to be
@@ -256,27 +158,24 @@ child_kill :: proc(id: int) {
 // Closing a Child: kill it if it still runs, reap it, release the pipes.
 child_close :: proc(id: int) {
 	sync.mutex_lock(&child_lock)
+	defer sync.mutex_unlock(&child_lock)
 	s := child_slot(id)
-	if s == nil || s.closed {
-		sync.mutex_unlock(&child_lock)
-		return
-	}
+	if s == nil || s.closed do return
 	if !s.exited {
 		posix.kill(posix.pid_t(s.process.pid), .SIGKILL)
 		status: i32
 		posix.waitpid(posix.pid_t(s.process.pid), &status, {})
 		s.exited = true
 	}
-	if s.in_fd >= 0 do posix.close(s.in_fd)
-	delete(s.in_buf)
-	posix.close(s.out_fd)
-	posix.close(s.err_fd)
+	if s.stdin.fd >= 0 do posix.close(s.stdin.fd)
+	posix.close(s.out.fd)
+	posix.close(s.err.fd)
 	if s.exit_fd >= 0 do posix.close(posix.FD(s.exit_fd))
-	delete(s.out_buf)
-	delete(s.err_buf)
-	s.out_buf, s.err_buf = nil, nil
+	delete(s.stdin.buf)
+	delete(s.out.buf)
+	delete(s.err.buf)
+	s.stdin.buf, s.out.buf, s.err.buf = nil, nil, nil
 	s.closed = true
-	sync.mutex_unlock(&child_lock)
 }
 
 child_pid :: proc(id: int) -> int {

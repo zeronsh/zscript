@@ -30,7 +30,7 @@ Replay_Event :: struct {
 // Effects whose results come from outside the program (and so are recorded and replayed).
 recorded :: proc(vm: ^VM, effect: string) -> bool {
 	switch effect {
-	case "Fs", "Env", "Stdin", "Clock", "Process", "Random": return true
+	case "Fs", "Env", "Stdin", "Clock", "Process", "Net", "Signal", "Random": return true
 	}
 	return lookup_cap(vm.root_caps, effect) != nil && lookup_cap(vm.root_caps, effect).host != nil
 }

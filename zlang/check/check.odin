@@ -171,6 +171,7 @@ Checker :: struct {
 	sinks:             map[string][]bool, // fn key → which parameters it moves
 	closed_intros:     map[rawptr]bool,   // owners whose closes were inserted
 	resource_captures: [dynamic]Resource_Capture,
+	prelude_types:     map[string]string, // prelude types a program shadows → their renamed keys (shadow.odin)
 	linear_rewrote:    bool,
 	format_checks:     [dynamic]Format_Check,
 	derive_requests:   [dynamic]Derive_Request,
@@ -200,7 +201,7 @@ Checker :: struct {
 
 SPAWN_EFFECT :: "Spawn"
 
-ROOT_EFFECTS := []string{"Console", "Stderr", "Stdin", "Clock", "Async", "Spawn", "Fs", "Env", "UiCells", "Process", "Signal", "Random", "Debug"}
+ROOT_EFFECTS := []string{"Console", "Stderr", "Stdin", "Clock", "Async", "Spawn", "Fs", "Env", "UiCells", "Process", "Signal", "Net", "Random", "Debug"}
 
 // Root effects that `zl run` grants only when named in `--allow` (spec §20.2): new authority
 // over the machine, not over the program's own streams and files.
@@ -778,6 +779,7 @@ register_builtins :: proc(c: ^Checker) {
 	builtin(c, "bytes_len", {S}, I)
 	builtin(c, "bytes_get", {S, I}, I)
 	builtin(c, "bytes_slice", {S, I, I}, S)
+	builtin(c, "bytes_index", {S, S, I}, I)
 	builtin(c, "bytes_of_list", {list_of(s, I)}, S)
 	builtin(c, "bytes_to_list", {S}, list_of(s, I))
 	builtin(c, "utf8_valid", {S}, B)
@@ -837,6 +839,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 	}
 	for m in modules do synthesize_defaults(m)
 	for m in modules do synthesize_distinct_ops(c, m)
+	shadow_prelude_types(c, modules)
 	for m in modules do register_decls(c, m)
 	for m in modules do resolve_type_decls(c, m)
 	for m in modules do resolve_effect_decls(c, m)
@@ -893,6 +896,10 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 			}
 		case .Val:
 			collect_expr(c.globals[n.key].val.value, &refs)
+		}
+		if n.kind == .Fn {
+			// closing a resource calls the prelude's `ensure` (linear.odin), which must be inferred first
+			if j, ok := index[prelude_key(c, "ensure")]; ok do append(&n.edges, j)
 		}
 		for r0 in refs {
 			r := r0
@@ -2102,4 +2109,10 @@ reset_spans :: proc(e: ^syntax.Expr, span: Span) {
 is_private_name :: proc(name: string) -> bool {
 	dot := strings.last_index_byte(name, '.')
 	return strings.has_prefix(name[dot + 1:], "_")
+}
+
+// The key of the prelude's `name`, even when the program declares its own `name`.
+prelude_key :: proc(c: ^Checker, name: string) -> string {
+	if nk, shadowed := c.prelude_shadowed[name]; shadowed do return nk
+	return name
 }
