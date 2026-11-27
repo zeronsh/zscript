@@ -143,6 +143,9 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 
 // Operations of root effects, implemented by the host.
 native_op :: proc(m: ^Machine, effect, op: string, args: []Value, span: diag.Span) -> (Value, bool) {
+	if effect == "Fs" || effect == "Env" {
+		if v, ok := native_io(effect, op, args); ok do return v, true
+	}
 	if effect == "Console" && op == "print" {
 		strings.write_string(&m.out, args[0].(string))
 		strings.write_byte(&m.out, '\n')

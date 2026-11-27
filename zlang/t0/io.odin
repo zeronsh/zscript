@@ -1,0 +1,76 @@
+package t0
+
+import "core:os"
+import "core:slice"
+import "core:strings"
+
+// Host I/O root effects for the reference evaluator (identical to zvm/io.odin).
+
+program_args: []string
+
+@(private)
+ctor :: proc(name: string, args: ..Value) -> Value {
+	c := new(Ctor_V)
+	c.name = name
+	if len(args) > 0 {
+		c.args = make([]Value, len(args))
+		copy(c.args, args)
+	}
+	return c
+}
+
+@(private)
+io_error :: proc(err: os.Error, path: string) -> Value {
+	#partial switch e in err {
+	case os.General_Error:
+		#partial switch e {
+		case .Not_Exist: return ctor("FileNotFound", path)
+		}
+	}
+	if strings.contains(os.error_string(err), "ermission") do return ctor("AccessDenied", path)
+	return ctor("IoFailed", strings.concatenate({path, ": ", os.error_string(err)}))
+}
+
+native_io :: proc(effect, op: string, args: []Value) -> (Value, bool) {
+	switch effect {
+	case "Fs":
+		switch op {
+		case "tryRead":
+			path := args[0].(string)
+			data, err := os.read_entire_file(path, context.allocator)
+			if err != nil do return ctor("Err", io_error(err, path)), true
+			return ctor("Ok", string(data)), true
+		case "tryWrite":
+			path := args[0].(string)
+			err := os.write_entire_file(path, transmute([]u8)args[1].(string))
+			if err != nil do return ctor("Err", io_error(err, path)), true
+			return ctor("Ok", Unit_V{}), true
+		case "exists":
+			return os.exists(args[0].(string)), true
+		case "tryList":
+			dir := args[0].(string)
+			entries, err := os.read_all_directory_by_path(dir, context.allocator)
+			if err != nil do return ctor("Err", io_error(err, dir)), true
+			names := make([]string, len(entries))
+			for e, i in entries do names[i] = strings.clone(e.name)
+			slice.sort(names)
+			l := new(List_V)
+			l.items = make([]Value, len(names))
+			for n, i in names do l.items[i] = n
+			return ctor("Ok", l), true
+		}
+	case "Env":
+		switch op {
+		case "args":
+			l := new(List_V)
+			l.items = make([]Value, len(program_args))
+			for a, i in program_args do l.items[i] = a
+			return l, true
+		case "get":
+			v, found := os.lookup_env(args[0].(string), context.allocator)
+			if !found do return ctor("None"), true
+			return ctor("Some", v), true
+		}
+	}
+	return nil, false
+}

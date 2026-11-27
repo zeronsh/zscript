@@ -79,6 +79,11 @@ machine_init :: proc(m: ^Machine, modules: []^syntax.Module, ctor_arity: map[str
 	async := new(Instance)
 	async^ = Instance{effect = "Async", native = true}
 	m.root_caps = push_cap(push_cap(nil, "Console", console), "Async", async)
+	for name in ([]string{"Fs", "Env"}) {
+		inst := new(Instance)
+		inst^ = Instance{effect = name, native = true}
+		m.root_caps = push_cap(m.root_caps, name, inst)
+	}
 	for mod in modules {
 		for item in mod.items {
 			#partial switch it in item {

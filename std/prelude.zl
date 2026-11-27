@@ -47,6 +47,28 @@ effect Async
     close(scope: Int) -> Unit
 end
 
+--- Files, provided by the host (grant with `--allow Fs`). Prefer the wrappers below,
+--- which turn failures into typed errors: `readFile(path)` has `! {Fs, Fail<IoError>}`.
+effect Fs
+    tryRead(path: String) -> Result<String, IoError>
+    tryWrite(path: String, text: String) -> Result<Unit, IoError>
+    exists(path: String) -> Bool
+    tryList(dir: String) -> Result<List<String>, IoError>
+end
+
+--- Why a file operation failed.
+type IoError
+    FileNotFound(String)
+    AccessDenied(String)
+    IoFailed(String)
+end
+
+--- The process environment, provided by the host (grant with `--allow Env`).
+effect Env
+    args() -> List<String>
+    get(name: String) -> Option<String>
+end
+
 --- An optional value.
 type Option<T>
     Some(T)
@@ -334,6 +356,32 @@ end
 --- Runs every thunk concurrently and returns their results in order.
 fn Async.all(bodies: List<() -> a>) -> List<a>
     bodies.map(b => Async.spawn(b)).map(f => f.join())
+end
+
+-- ------------------------------------------------------------------ files
+
+--- The contents of a file, or `Fail<IoError>`.
+fn readFile(path)
+    match Fs.tryRead(path) with
+        Ok(text) then text
+        Err(e) then fail(e)
+    end
+end
+
+--- Writes (replaces) a file, or `Fail<IoError>`.
+fn writeFile(path, text)
+    match Fs.tryWrite(path, text) with
+        Ok(_) then ()
+        Err(e) then fail(e)
+    end
+end
+
+--- Entries of a directory, sorted, or `Fail<IoError>`.
+fn listDir(dir)
+    match Fs.tryList(dir) with
+        Ok(names) then names
+        Err(e) then fail(e)
+    end
 end
 
 -- ------------------------------------------------------------------ Option

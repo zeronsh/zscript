@@ -1,0 +1,26 @@
+-- run-args: -- first second
+-- Host I/O (Fs, Env) as capabilities; failures are typed: readFile has ! {Fs, Fail<IoError>}.
+fn countLines(path)
+    readFile(path).trim().split("\n").len()
+end
+
+fn describe(path)
+    handle "{path}: {countLines(path)} lines" with
+        fn Fail.raise(FileNotFound(p)) "{p}: missing"
+        end
+        fn Fail.raise(e) "{path}: {e}" end
+    end
+end
+
+fn main()
+    print(Env.args())
+    print(describe("tests/run/data/words.txt"))
+    print(describe("tests/run/data/nope.txt"))
+    print(Fs.exists("tests/run/data"))
+    files = handle listDir("tests/run/data") with
+        fn Fail.raise(_e) []
+        end
+    end
+    print(files.filter(n => n.contains(".txt")))
+    print(Env.get("ZL_SURELY_UNSET_VAR"))
+end

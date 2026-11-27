@@ -1,0 +1,6 @@
+["first", "second"]
+tests/run/data/words.txt: 3 lines
+tests/run/data/nope.txt: missing
+true
+["words.txt"]
+None

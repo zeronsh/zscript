@@ -273,6 +273,11 @@ vm_init :: proc(vm: ^VM, p: ^Program) {
 	async := gc_new(Inst, .Inst)
 	async^ = Inst{effect = "Async", native = true}
 	vm.root_caps = push_cap(push_cap(nil, "Console", console), "Async", async)
+	for name in ([]string{"Fs", "Env"}) {
+		inst := gc_new(Inst, .Inst)
+		inst^ = Inst{effect = name, native = true}
+		vm.root_caps = push_cap(vm.root_caps, name, inst)
+	}
 	heap.perm_mode = false
 	if heap.threshold == 0 do heap.threshold = gc_initial_threshold()
 }
@@ -1196,6 +1201,7 @@ trace_effect :: proc(vm: ^VM, effect, op: string, args: []Val) {
 
 native_op :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 	trace_effect(vm, effect, op, args)
+	if effect == "Fs" || effect == "Env" do return native_io(vm, effect, op, args)
 	if effect == "Console" && op == "print" {
 		if vm.stream_out {
 			os.write_string(os.stdout, as_str(args[0]))

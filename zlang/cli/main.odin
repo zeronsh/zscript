@@ -24,7 +24,7 @@ VERSION :: "0.2.0-bootstrap"
 USAGE :: `zl — the Zlang toolchain (bootstrap: front end + T0 reference evaluator)
 
 usage:
-  zl run   <file.zl> [--json] [--fuel N] [--engine vm|t0] [--allow Console,Async] [--trace out.jsonl]
+  zl run   <file.zl> [--json] [--fuel N] [--engine vm|t0] [--allow Console,Async,Fs,Env] [--trace out.jsonl] [-- args…]
                                            type-check, then run fn main() (bytecode VM by default)
   zl dev   <file.zl>                       run with live reload: save the file to swap code in, state kept
   zl check <file.zl> [--json]              diagnostics only (holes are reported, not errors)
@@ -166,6 +166,12 @@ main :: proc() {
 	positional: [dynamic]string
 	for i := 1; i < len(args); i += 1 {
 		a := args[i]
+		if a == "--" {
+			// everything after `--` belongs to the program (Env.args)
+			zvm.program_args = args[i + 1:]
+			t0.program_args = args[i + 1:]
+			break
+		}
 		if a == "--json" || a == "--check" || a == "--stdout" do continue
 		if a == "--allow" && i + 1 < len(args) {
 			allow_set = true
