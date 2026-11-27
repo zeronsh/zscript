@@ -1011,6 +1011,11 @@ run :: proc(vm: ^VM) -> Val {
 				break inner
 			case .Hole:
 				f.pc = pc
+				if len(f.proto.consts) == 0 {
+					// a function tree shaking removed (shake.odin): reaching it is a toolchain bug
+					fail(vm, "Z0906", "`%s` was %s", f.proto.name, STUB_MESSAGE)
+					return UNIT
+				}
 				fail(vm, "Z0906", "reached hole `%s` at run time; fill it in", as_str(f.proto.consts[ins.b]))
 				return UNIT
 			case .MatchFail:

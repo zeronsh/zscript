@@ -683,6 +683,8 @@ verify_proto :: proc(p: ^Program, pr: ^Proto) -> string {
 			if d.value_slot >= 0 do top = max(top, d.value_slot + 1)
 			if !W(pr, ins.c, top) do return fmt.tprintf("pc %d: handle window", pc)
 		case .Hole:
+			// a hole names its text in a constant; a function tree shaking removed has none
+			if len(pr.consts) == 0 do break
 			if int(ins.b) >= len(pr.consts) || pr.consts[ins.b].tag != .Str do return fmt.tprintf("pc %d: hole name", pc)
 		}
 	}

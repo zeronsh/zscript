@@ -896,6 +896,10 @@ cmd_build :: proc(args: []string, out: string) -> int {
 	srcs := make([dynamic]zvm.Source_File)
 	for src in s.sink.sources do append(&srcs, zvm.Source_File{path = src.path, text = src.text})
 	for gr in extra_grants do append(&p.grants, gr)
+	// an image carries only the prelude code the program can reach, and not the prelude's
+	// source text (traces leave the prelude out; a defect in it is reported at the program's call)
+	zvm.shake_program(p)
+	if len(srcs) > 0 do srcs[0].text = ""
 	data := zvm.serialize(p, srcs[:])
 	if build_exe {
 		path := out != "" ? out : strings.trim_suffix(args[0], ".zl")
