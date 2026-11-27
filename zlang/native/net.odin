@@ -82,10 +82,11 @@ new_sock :: proc(fd: posix.FD, listener: bool) -> int {
 }
 
 @(private)
-resolve :: proc(host: string, port: int, passive: bool) -> (addrs: [dynamic]Addr, err: Net_Err, msg: string) {
+resolve :: proc(host: string, port: int, passive: bool, datagram := false, numeric := false) -> (addrs: [dynamic]Addr, err: Net_Err, msg: string) {
 	addrs = make([dynamic]Addr, runtime.heap_allocator())
-	hints := posix.addrinfo{ai_family = posix.AF(posix.AF_UNSPEC), ai_socktype = .STREAM}
+	hints := posix.addrinfo{ai_family = posix.AF(posix.AF_UNSPEC), ai_socktype = datagram ? .DGRAM : .STREAM}
 	if passive do hints.ai_flags = {.PASSIVE}
+	if numeric do hints.ai_flags += {.NUMERICHOST}
 	res: ^posix.addrinfo
 	node := host == "" ? nil : strings.clone_to_cstring(host, context.temp_allocator)
 	service := strings.clone_to_cstring(fmt.tprint(port), context.temp_allocator)
@@ -451,4 +452,87 @@ sock_close :: proc(id: int) {
 	sync.mutex_lock(&sock_lock)
 	defer sync.mutex_unlock(&sock_lock)
 	if s := sock_slot(id); s != nil do close_slot(s)
+}
+
+// ---------------------------------------------------------------- UDP (spec §20.2)
+
+// A datagram socket bound to `host:port` (port 0 picks one). Its id is an ordinary socket
+// slot, so `net_local_port` and `sock_close` serve it too.
+udp_bind :: proc(host: string, port: int) -> (id: int, err: Net_Err, msg: string) {
+	addrs, rerr, rmsg := resolve(host, port, true, datagram = true)
+	defer delete(addrs)
+	if rerr != .None do return -1, rerr, fmt.aprintf("%s: %s", host, rmsg)
+	last := ""
+	for a in addrs {
+		fd := posix.socket(a.family, .DGRAM)
+		if fd < 0 do continue
+		a := a
+		if posix.bind(fd, (^posix.sockaddr)(&a.storage), a.len) != .OK {
+			last = string(posix.strerror(posix.errno()))
+			posix.close(fd)
+			continue
+		}
+		set_nonblocking(fd)
+		sync.mutex_lock(&sock_lock)
+		defer sync.mutex_unlock(&sock_lock)
+		return new_sock(fd, false), .None, ""
+	}
+	return -1, .Bind, fmt.aprintf("%s:%d: %s", host, port, last)
+}
+
+// Sends one datagram to `host:port`: an IP address (or `localhost`, the socket's loopback);
+// names need a lookup, which a send doesn't do. Would_Block when the send buffer is full.
+udp_send_to :: proc(id: int, host: string, port: int, data: string) -> (st: Io_Status, fd: int, msg: string) {
+	sync.mutex_lock(&sock_lock)
+	defer sync.mutex_unlock(&sock_lock)
+	s := sock_slot(id)
+	if s == nil do return .Closed, -1, "the socket is closed"
+	target := host
+	// the socket's own family decides what `localhost` means
+	own: posix.sockaddr_storage
+	own_len := posix.socklen_t(size_of(own))
+	posix.getsockname(s.fd, (^posix.sockaddr)(&own), &own_len)
+	if host == "localhost" do target = own.ss_family == .INET6 ? "::1" : "127.0.0.1"
+	addrs, rerr, _ := resolve(target, port, false, datagram = true, numeric = true)
+	defer delete(addrs)
+	if rerr != .None || len(addrs) == 0 do return .Closed, -1, fmt.aprintf("%s: a datagram goes to an IP address (or localhost); resolve names first", host)
+	a := addrs[0]
+	n := posix.sendto(s.fd, raw_data(data), uint(len(data)), {}, (^posix.sockaddr)(&a.storage), a.len)
+	if n < 0 {
+		e := posix.errno()
+		if e == .EAGAIN || e == .EWOULDBLOCK {
+			s.last_write = true
+			return .Would_Block, int(s.fd), ""
+		}
+		return .Closed, -1, strings.clone(string(posix.strerror(e)))
+	}
+	return .Got, -1, ""
+}
+
+// Receives one datagram of up to `max_bytes` bytes, with the sender's address and port.
+// Would_Block when none has arrived.
+udp_recv_from :: proc(id: int, max_bytes: int, allocator := context.allocator) -> (data: string, host: string, port: int, st: Io_Status, fd: int, msg: string) {
+	sync.mutex_lock(&sock_lock)
+	defer sync.mutex_unlock(&sock_lock)
+	s := sock_slot(id)
+	if s == nil do return "", "", 0, .Closed, -1, "the socket is closed"
+	buf := make([]u8, max(max_bytes, 1), allocator)
+	from: posix.sockaddr_storage
+	from_len := posix.socklen_t(size_of(from))
+	n := posix.recvfrom(s.fd, raw_data(buf), uint(len(buf)), {}, (^posix.sockaddr)(&from), &from_len)
+	if n < 0 {
+		e := posix.errno()
+		if e == .EAGAIN || e == .EWOULDBLOCK {
+			s.last_write = false
+			return "", "", 0, .Would_Block, int(s.fd), ""
+		}
+		return "", "", 0, .Closed, -1, strings.clone(string(posix.strerror(e)), allocator)
+	}
+	hostbuf: [64]u8
+	servbuf: [16]u8
+	posix.getnameinfo((^posix.sockaddr)(&from), from_len, raw_data(hostbuf[:]), size_of(hostbuf), raw_data(servbuf[:]), size_of(servbuf), {.NUMERICHOST, .NUMERICSERV})
+	h := strings.clone(string(cstring(raw_data(hostbuf[:]))), allocator)
+	p := 0
+	for ch in string(cstring(raw_data(servbuf[:]))) do if ch >= '0' && ch <= '9' do p = p * 10 + int(ch - '0')
+	return string(buf[:n]), h, p, .Got, -1, ""
 }

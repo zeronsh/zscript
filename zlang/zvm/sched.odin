@@ -530,7 +530,7 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 		fb.scope = sc
 		append(&s.queue, fb)
 		return set(vm, dest, vptr(.Fiber, fb))
-	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext", "netFinishConnect", "netAccept", "netLocalPort", "sockRead", "sockReadLine", "sockReadExact", "sockWrite", "sockShutdown", "netTls", "watchNext":
+	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext", "netFinishConnect", "netAccept", "netLocalPort", "sockRead", "sockReadLine", "sockReadExact", "sockWrite", "sockShutdown", "netTls", "watchNext", "sockSendTo", "sockReceiveFrom":
 		// a child's I/O (or a signal) is input from outside: recorded when it completes, replayed from the log
 		if vm.replaying {
 			v, waits, ok := replay_op(vm, op_effect(op), op, args)
@@ -919,6 +919,16 @@ child_attempt :: proc(vm: ^VM, op: string, args: []Val, retry := false) -> (v: V
 	case "sockShutdown":
 		native.sock_shutdown_write(id)
 		return UNIT, true, -1
+	case "sockSendTo":
+		st, wfd, msg := native.udp_send_to(id, as_str(args[1]), int(args[2].i), as_str(as_ctor(args[3]).args[0]))
+		if st == .Would_Block do return UNIT, false, wfd
+		if st == .Closed do return ctor_val(vm, "Result.Err", ctor_val(vm, "IoError.IoFailed", vstr(msg))), true, -1
+		return ctor_val(vm, "Result.Ok", UNIT), true, -1
+	case "sockReceiveFrom":
+		data, host, port, st, wfd, msg := native.udp_recv_from(id, int(args[1].i), context.temp_allocator)
+		if st == .Would_Block do return UNIT, false, wfd
+		if st == .Closed do return ctor_val(vm, "Result.Err", ctor_val(vm, "IoError.IoFailed", vstr(msg))), true, -1
+		return ctor_val(vm, "Result.Ok", ctor_val(vm, "UdpData.UdpData", ctor_val(vm, "Bytes.BytesData", vstr(data)), vstr(host), vint(i64(port)))), true, -1
 	case "childReadLine":
 		line, st, wfd := native.child_read_line(id, int(args[1].i), context.temp_allocator)
 		switch st {

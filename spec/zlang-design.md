@@ -1849,6 +1849,8 @@ Net.connect(host, port) -> Socket        Net.listen(host, port) -> Listener
 listener.accept() -> Socket              socket.read(n) -> Bytes   socket.readLine() -> Option<String>
 socket.write(bytes)  socket.writeText(s)  socket.close()
 Net.udp(host, port) -> UdpSocket         Net.unix(path) -> Socket
+udp.sendTo(host, port, bytes)            udp.receive(maxBytes) -> Datagram   udp.port() -> Int
+type Datagram = { data: Bytes, host: String, port: Int }
 Http.get(url) -> Response                Http.request(req: Request) -> Response
 type Request = { method: String = "GET", url: String, headers: Map<String, String> = Map.new(),
                  body: Bytes = Bytes.empty, timeout: Option<Duration> }
@@ -1857,7 +1859,7 @@ resp.text() -> String   resp.json() -> Json
 Http.serve(host, port, handle: (Request) -> Response ! {e}) ! {Net, e}
 ```
 
-Sockets and listeners are resources. Every read, write, connect and accept suspends the fiber, so a server is a loop that spawns one fiber per connection in a scope (§6.2). A non-2xx status is data, not an error; DNS, connection, TLS and timeout failures raise `Fail<NetError>`. `Http.serve` is a small HTTP/1.1 server for tools, tests and local services, not a production web stack.
+Sockets, listeners and UDP sockets are resources. A datagram is sent to an IP address (or `localhost`, the socket's own loopback); a send does no name lookup, so a name is an `IoError` that says so. Every read, write, connect, accept, send and receive suspends the fiber, so a server is a loop that spawns one fiber per connection in a scope (§6.2). A non-2xx status is data, not an error; DNS, connection, TLS and timeout failures raise `Fail<NetError>`. `Http.serve` is a small HTTP/1.1 server for tools, tests and local services, not a production web stack.
 
 **Streams: `Reader` and `Writer`.** Every handle that produces or consumes bytes implements two abilities (§3.8), so one vocabulary covers files, sockets, child-process pipes, standard input and streamed HTTP bodies, and helpers are written once:
 

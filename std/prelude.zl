@@ -63,6 +63,8 @@ effect Async
     netFinishConnect(sock: Int) -> Result<Unit, NetError>
     netAccept(listener: Int) -> Int
     netLocalPort(sock: Int) -> Int
+    sockSendTo(sock: Int, host: String, port: Int, data: Bytes) -> Result<Unit, IoError>
+    sockReceiveFrom(sock: Int, maxBytes: Int) -> Result<UdpData, IoError>
     sockRead(sock: Int, maxBytes: Int) -> Option<Bytes>
     sockReadLine(sock: Int) -> Option<String>
     sockReadExact(sock: Int, n: Int) -> Option<Bytes>
@@ -185,6 +187,7 @@ end
 effect Net
     tryConnect(host: String, port: Int) -> Result<Int, NetError>
     tryListen(host: String, port: Int) -> Result<Listener, NetError>
+    tryUdp(host: String, port: Int) -> Result<UdpSocket, NetError>
 end
 
 --- Why a connection or a listener could not be made. Failures of an open connection are
@@ -208,6 +211,20 @@ end
 --- A listening TCP socket, from `Net.listen`. A resource.
 type Listener
     ListenerHandle(Int)
+end
+
+--- A UDP socket (spec §20.2): `u = Net.udp("127.0.0.1", 0)`, then `u.sendTo(host, port, bytes)`
+--- and `u.receive(maxBytes)`. A resource: its scope ending closes it.
+type UdpSocket
+    UdpHandle(Int)
+end
+
+--- One datagram and where it came from.
+type Datagram = { data: Bytes, host: String, port: Int }
+
+--- The raw result of `Async.sockReceiveFrom`.
+type UdpData
+    UdpData(Bytes, String, Int)
 end
 
 --- Code compiled while the program runs (spec §20.4): `m = Eval.compile(source, "rules")`,
@@ -2015,6 +2032,42 @@ end
 fn Net.listen(host: String, port: Int) -> Listener ! {Net, Fail<NetError>}
     match Net.tryListen(host, port) with
         Ok(l) then l
+        Err(e) then fail(e)
+    end
+end
+
+--- A UDP socket bound to `host:port` (port 0 picks a free one: `u.port()`).
+fn Net.udp(host: String, port: Int) -> UdpSocket ! {Net, Fail<NetError>}
+    match Net.tryUdp(host, port) with
+        Ok(u) then u
+        Err(e) then fail(e)
+    end
+end
+
+fn UdpSocket._slot(u) -> Int
+    match u with
+        UdpHandle(id) then id
+    end
+end
+
+--- The port this socket is bound to.
+fn UdpSocket.port(u) -> Int ! {Async}
+    Async.netLocalPort(u._slot())
+end
+
+--- Sends one datagram to `host:port`, an IP address or `localhost`. Waits (this fiber only)
+--- while the send buffer is full.
+fn UdpSocket.sendTo(u, host: String, port: Int, data: Bytes) -> Unit ! {Async, Fail<IoError>}
+    match Async.sockSendTo(u._slot(), host, port, data) with
+        Ok(_) then ()
+        Err(e) then fail(e)
+    end
+end
+
+--- The next datagram (up to `maxBytes` of it), waiting for one to arrive.
+fn UdpSocket.receive(u, maxBytes: Int) -> Datagram ! {Async, Fail<IoError>}
+    match Async.sockReceiveFrom(u._slot(), maxBytes) with
+        Ok(UdpData(data, host, port)) then { data: data, host: host, port: port }
         Err(e) then fail(e)
     end
 end

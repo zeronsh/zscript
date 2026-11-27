@@ -1,0 +1,29 @@
+-- run-args: --allow +Net
+-- UDP (spec §20.2): datagrams between two sockets on free ports, an echo server fiber,
+-- `localhost`, and a send to a name (which needs a lookup the send doesn't do) as IoError.
+fn main()
+    server = Net.udp("127.0.0.1", 0)
+    client = Net.udp("127.0.0.1", 0)
+    port = server.port()
+    Async.scope do
+        echo = Async.spawn do
+            for(0..2) do |_i|
+                d = server.receive(1024)
+                server.sendTo(d.host, d.port, "echo: {d.data.toString()}".toBytes())
+            end
+        end
+        client.sendTo("127.0.0.1", port, "ping".toBytes())
+        print(client.receive(1024).data.toString())
+        client.sendTo("localhost", port, "pong".toBytes())
+        reply = client.receive(1024)
+        print("{reply.data.toString()} from {reply.host}:{reply.port == port}")
+        echo.join()
+    end
+    r = handle
+        client.sendTo("example.com", 9, "x".toBytes())
+        "sent"
+    with
+        fn Fail.raise(e) "refused: {e}" end
+    end
+    print(r)
+end

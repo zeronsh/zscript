@@ -192,6 +192,10 @@ native_io :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 			id, err, msg := native.net_listen(as_str(args[0]), int(args[1].i))
 			if err != .None do return ctor_val(vm, "Result.Err", net_error_val(vm, err, msg)), true
 			return ctor_val(vm, "Result.Ok", ctor_val(vm, "Listener.ListenerHandle", vint(i64(id)))), true
+		case "tryUdp":
+			id, err, msg := native.udp_bind(as_str(args[0]), int(args[1].i))
+			if err != .None do return ctor_val(vm, "Result.Err", net_error_val(vm, err, msg)), true
+			return ctor_val(vm, "Result.Ok", ctor_val(vm, "UdpSocket.UdpHandle", vint(i64(id)))), true
 		}
 	case "Process":
 		switch op {
@@ -287,7 +291,7 @@ close_resources :: proc(v: Val) {
 			native.child_close(int(c.args[0].i))
 			return
 		}
-		if c.ctor.name == "Socket.SocketHandle" || c.ctor.name == "Listener.ListenerHandle" {
+		if c.ctor.name == "Socket.SocketHandle" || c.ctor.name == "Listener.ListenerHandle" || c.ctor.name == "UdpSocket.UdpHandle" {
 			native.sock_close(int(c.args[0].i))
 			return
 		}

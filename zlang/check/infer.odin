@@ -1082,6 +1082,22 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 			}
 		}
 	}
+	// `n.times do |i| … end` (Ruby): a range loop, `for(0..n) do |i| … end`
+	if target == "" && f.name == "times" && len(v.args) == 1 && on.kind == .Con && on.name == "Int" {
+		if _, isl := v.args[0].v.(syntax.Lambda_E); isl {
+			n := expr_text(c, f.object)
+			repl := fmt.tprintf("for(0..%s)", n)
+			d := err(c, "Z0208", f.name_span, "Zlang counts with a range: `%s do |i| … end`", repl)
+			diag.with_fix(d, fmt.tprintf("write `%s`", repl), Span{f.object.span.lo, f.name_span.hi}, repl, .Machine)
+			r := syntax.Call_E{callee = syntax.new_expr(f.object.span, syntax.Ident_E{name = "Range"})}
+			append(&r.args, syntax.new_expr(f.object.span, syntax.Int_E{value = 0}), f.object)
+			lam := v.args[0]
+			v.callee = syntax.new_expr(f.name_span, syntax.Ident_E{name = "for"})
+			v.args = make([dynamic]^syntax.Expr)
+			append(&v.args, syntax.new_expr(f.object.span, r), lam)
+			return infer_call(c, e, v), true
+		}
+	}
 	// `s.split()` (Python): splitting on whitespace is `words()`
 	if target == "String.split" && len(v.args) == 0 {
 		d := err(c, "Z0303", f.name_span, "`split` takes the separator; splitting on whitespace is `.words()`")
@@ -3017,6 +3033,7 @@ rewrite_targets :: proc(name: string, refs: ^map[string]bool) {
 	case "dumps", "Marshal", "stringify":               for t in ([]string{"Json.encode"}) do refs[t] = true
 	case "loads", "Unmarshal":                          for t in ([]string{"Json.parse"}) do refs[t] = true
 	case "json":                                        for t in ([]string{"Response.ofJson"}) do refs[t] = true
+	case "times":                                       for t in ([]string{"for"}) do refs[t] = true
 	case "text":                                        for t in ([]string{"Response.ofText"}) do refs[t] = true
 	}
 	for t in ([]string{}) do refs[t] = true
