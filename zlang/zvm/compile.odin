@@ -283,99 +283,11 @@ compile_clause_proto :: proc(p: ^Program, chk: ^check.Checker, parent: ^FnC, cl:
 
 // ---------------------------------------------------------------- loop specialization (§8.5)
 
-// A prelude loop called with a literal block, whose `break()`/`continue()` calls aimed at it
-// are all lexical (none inside a nested function, where they would be performed through the
-// loop's handler), is compiled to a jump loop. Anything else keeps the library semantics.
-LOOP_FNS :: []string{"for", "List.each", "while", "loop"}
-
-@(private)
-loop_block_arity :: proc(target: string) -> int {
-	switch target {
-	case "for", "List.each": return 1
-	}
-	return 0
-}
-
+// Loop specialization (§8.5): the predicate lives in the checker (check.is_inlinable_loop),
+// which also proves `#inline_blocks`.
 @(private)
 is_inlinable_loop :: proc(v: ^syntax.Call_E) -> bool {
-	if v.kind != .Global || len(v.args) == 0 do return false
-	ok := false
-	for t in LOOP_FNS do if t == v.target do ok = true
-	if !ok do return false
-	lam, isl := v.args[len(v.args) - 1].v.(syntax.Lambda_E)
-	if !isl || len(lam.params) != loop_block_arity(v.target) do return false
-	if v.target == "while" {
-		cond, isc := v.args[0].v.(syntax.Lambda_E)
-		if !isc || len(cond.params) != 0 do return false
-		if ctl_escapes(cond.body, false) do return false
-	}
-	return !ctl_escapes(lam.body, false)
-}
-
-// Does `e` contain a break()/continue() that targets the enclosing loop from inside a
-// nested function? `nested` is true once inside one.
-@(private)
-ctl_escapes :: proc(e: ^syntax.Expr, nested: bool) -> bool {
-	if e == nil do return false
-	switch &v in e.v {
-	case syntax.Ident_E:
-		// `break`/`continue` passed as a value could be called from anywhere
-		if v.res == .Global_Fn && (v.name == "break" || v.name == "continue") do return true
-	case syntax.Int_E, syntax.Float_E, syntax.Str_E, syntax.Bool_E, syntax.Unit_E, syntax.Hole_E:
-	case syntax.Interp_E:
-		for x in v.parts do if ctl_escapes(x, nested) do return true
-	case syntax.List_E:
-		for x in v.elems do if ctl_escapes(x, nested) do return true
-	case syntax.Record_E:
-		if ctl_escapes(v.spread, nested) do return true
-		for f in v.fields do if ctl_escapes(f.value, nested) do return true
-	case syntax.Field_E:
-		return ctl_escapes(v.object, nested)
-	case syntax.Index_E:
-		return ctl_escapes(v.object, nested) || ctl_escapes(v.index, nested)
-	case syntax.Call_E:
-		if v.kind == .Global && (v.target == "break" || v.target == "continue") do return nested
-		if is_inlinable_loop(&v) {
-			// an inner inlined loop owns the break/continue in its own block
-			for a, i in v.args {
-				if i == len(v.args) - 1 do continue
-				if lam, isl := a.v.(syntax.Lambda_E); isl && v.target == "while" && i == 0 {
-					if ctl_escapes(lam.body, nested) do return true
-					continue
-				}
-				if ctl_escapes(a, nested) do return true
-			}
-			return false
-		}
-		if ctl_escapes(v.callee, nested) do return true
-		for a in v.args do if ctl_escapes(a, nested) do return true
-	case syntax.Lambda_E:
-		return ctl_escapes(v.body, true)
-	case syntax.Binary_E:
-		return ctl_escapes(v.lhs, nested) || ctl_escapes(v.rhs, nested)
-	case syntax.Unary_E:
-		return ctl_escapes(v.operand, nested)
-	case syntax.If_E:
-		return ctl_escapes(v.cond, nested) || ctl_escapes(v.then_b, nested) || ctl_escapes(v.else_b, nested)
-	case syntax.Match_E:
-		if ctl_escapes(v.scrutinee, nested) do return true
-		for a in v.arms do if ctl_escapes(a.guard, nested) || ctl_escapes(a.body, nested) do return true
-	case syntax.Block_E:
-		for st in v.stmts {
-			switch s in st {
-			case ^syntax.Expr:    if ctl_escapes(s, nested) do return true
-			case ^syntax.Let_S:   if ctl_escapes(s.value, nested) do return true
-			case ^syntax.Fn_Decl: if ctl_escapes(s.body, true) do return true
-			}
-		}
-	case syntax.Handle_E:
-		if ctl_escapes(v.body, true) do return true
-		for item in v.items {
-			if cl, ok := item.(^syntax.Clause); ok && ctl_escapes(cl.body, true) do return true
-			if ref, isr := item.(syntax.Handler_Ref); isr do for a in ref.args do if ctl_escapes(a, nested) do return true
-		}
-	}
-	return false
+	return check.is_inlinable_loop(v)
 }
 
 // Marks every inlinable loop call in a body (including inside nested functions).

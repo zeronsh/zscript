@@ -50,10 +50,16 @@ format_source :: proc(src: string) -> (string, bool) {
 	nlines := len(line_starts)
 	first_tok := make([]int, nlines, context.temp_allocator) // index of first token on line, -1 if none
 	for i in 0 ..< nlines do first_tok[i] = -1
+	// lines inside a raw string after its first are text, kept exactly as written
+	verbatim := make([]bool, nlines, context.temp_allocator)
 	for t, i in toks {
 		if t.kind == .Newline || t.kind == .EOF do continue
 		ln := line_of(line_starts[:], int(t.span.lo))
 		if first_tok[ln] < 0 do first_tok[ln] = i
+		if t.kind == .String {
+			last := line_of(line_starts[:], max(int(t.span.hi) - 1, int(t.span.lo)))
+			for x in ln + 1 ..= last do verbatim[x] = true
+		}
 	}
 
 	stack := make([dynamic]Entry, context.temp_allocator)
@@ -75,6 +81,12 @@ format_source :: proc(src: string) -> (string, bool) {
 		start := line_starts[ln]
 		end_ := ln + 1 < nlines ? line_starts[ln + 1] - 1 : len(src)
 		if end_ < start do end_ = start
+		if verbatim[ln] {
+			strings.write_string(&out, src[start:end_])
+			strings.write_byte(&out, '\n')
+			blank_run = 0
+			continue
+		}
 		raw := strings.trim_right(src[start:end_], " \t\r")
 		content := strings.trim_left(raw, " \t")
 		if content == "" {

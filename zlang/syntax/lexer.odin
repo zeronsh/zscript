@@ -2,6 +2,7 @@ package syntax
 
 import "../diag"
 import "core:fmt"
+import "core:strings"
 
 Span :: diag.Span
 
@@ -367,6 +368,19 @@ lex_punct :: proc(l: ^Lexer) {
 		if c1 == '|' do foreign_op(l, s, 2, "Zlang uses `or`, not `||`", "or", .Or)
 		else do one(l, .Pipe, 1)
 	case '\'':
+		if c1 == '\'' && l.pos + 2 < len(l.src) && l.src[l.pos + 2] == '\'' {
+			// a raw string: `'''` to `'''`, any lines, no escapes, no interpolation
+			e := strings.index(l.src[l.pos + 3:], "\'\'\'")
+			if e < 0 {
+				diag.error(l.sink, "Z0102", sp(l, s, s + 3), "this raw string is never closed (with \'\'\')")
+				l.pos = len(l.src)
+				push(l, .String, s, l.pos)
+				return
+			}
+			l.pos = l.pos + 3 + e + 3
+			push(l, .String, s, l.pos)
+			return
+		}
 		d := diag.error(l.sink, "Z0102", sp(l, s, s + 1), "strings use double quotes in Zlang")
 		diag.with_help(d, "write \"text\" instead of 'text'")
 		e := l.pos + 1

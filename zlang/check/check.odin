@@ -779,6 +779,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 	sccs := tarjan(nodes[:])
 	for scc in sccs do infer_scc(c, nodes[:], scc[:])
 	check_instances(c)
+	if c.sink.error_count == 0 do check_attributes(c, modules)
 
 	// tests
 	for t in c.tests {

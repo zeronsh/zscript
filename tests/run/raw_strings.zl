@@ -1,0 +1,14 @@
+-- Raw strings: ''' … ''', any lines, no escapes or interpolation; the closing line's
+-- indentation is removed from every line.
+fn poem()
+    '''
+    Roses are "red",
+      {violets} are \blue\
+    '''
+end
+
+fn main()
+    print(poem())
+    print('''one line''')
+    print(poem().split("\n").len())
+end

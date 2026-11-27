@@ -22,6 +22,10 @@ xs = [1, 2, 3]
 xs[0] = 10                -- same: value semantics
 _ = sideEffect()          -- discard deliberately
 total: Int = 0            -- an annotation, when it helps the reader (or the checker)
+sql = '''
+    SELECT name FROM users
+    WHERE id = ?
+    '''                     -- raw string: no escapes or {interpolation}; this indentation is removed
 ```
 
 Shadowing is forbidden and unused variables are errors. There is no `let`, `var` or `const`.

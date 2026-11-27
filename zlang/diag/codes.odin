@@ -274,6 +274,21 @@ way to choose the implementation. Annotate the value where it is introduced.`},
 	{"Z0440", "ability used as a type", `Abilities constrain types; they are not types themselves. Write a type variable
 and let inference add the requirement: fn report(s: a) ... s.area() ... end gives
 report : (a) -> String where a: Shape.`},
+	{"Z0441", "attribute not supported", `Attributes request guarantees that the compiler proves (spec §2.1): #tail and
+#inline_blocks. They never change meaning, so removing one leaves the program the same.`},
+	{"Z0442", "#tail: recursive call not in tail position", `#tail asks for proof that every call of the function to itself is its last action,
+so recursion runs in constant stack. Pass the pending work in an accumulator:
+
+    #tail
+    fn sum(xs, acc)
+        match xs with
+            [] then acc
+            [x, ...rest] then sum(rest, acc + x)
+        end
+    end`},
+	{"Z0443", "#inline_blocks: loop can't be inlined", `#inline_blocks asks for proof that every loop with a literal block compiles to a
+jump loop (spec §8.5). A break() or continue() for the loop inside a nested function
+(a lambda or local fn) keeps it an effect. Move it into the loop's own block.`},
 	{"Z0940", "host call refused (embedding)", `zl_call checks arguments against the function's inferred parameter types before
 running anything: the host boundary is typed (spec §12.2). Pass the right zl_value tag,
 or check the signature with zl sig.`},

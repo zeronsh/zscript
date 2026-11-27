@@ -1396,6 +1396,29 @@ parse_handle :: proc(p: ^Parser) -> ^Expr {
 
 // ---------------------------------------------------------------- strings
 
+// The value of a raw string `'''…'''`: no escapes or interpolation. A newline right after the
+// opening quotes is dropped, and when the closing quotes start their own line, that line's
+// indentation is removed from every line (with the newline before it), so the code's
+// indentation never leaks into the text.
+raw_string_value :: proc(raw: string) -> string {
+	if len(raw) < 6 do return ""
+	content := raw[3:len(raw) - 3]
+	if strings.has_prefix(content, "\r\n") do content = content[2:]
+	else if strings.has_prefix(content, "\n") do content = content[1:]
+	last := strings.last_index_byte(content, '\n')
+	if last < 0 do return strings.clone(content)
+	indent := content[last + 1:]
+	if strings.trim_space(indent) != "" do return strings.clone(content)
+	body := content[:last]
+	b := strings.builder_make()
+	lines := strings.split(body, "\n", context.temp_allocator)
+	for line, i in lines {
+		if i > 0 do strings.write_byte(&b, '\n')
+		strings.write_string(&b, strings.has_prefix(line, indent) ? line[len(indent):] : strings.trim_left(line, " \t"))
+	}
+	return strings.to_string(b)
+}
+
 @(private)
 decode_plain_string :: proc(p: ^Parser, t: Token) -> string {
 	raw := text(p, t)
@@ -1425,6 +1448,7 @@ decode_plain_string :: proc(p: ^Parser, t: Token) -> string {
 @(private)
 parse_string_lit :: proc(p: ^Parser, t: Token) -> ^Expr {
 	raw := text(p, t)
+	if strings.has_prefix(raw, "\'\'\'") do return new_expr(t.span, Str_E{value = raw_string_value(raw)})
 	if len(raw) < 2 || raw[len(raw) - 1] != raw[0] {
 		return new_expr(t.span, Str_E{value = ""})
 	}

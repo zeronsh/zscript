@@ -1,0 +1,42 @@
+-- expect-codes: Z0441 Z0442 Z0443
+#tail
+fn sum(xs, acc)
+    match xs with
+        [] then acc
+        [x, ...rest] then sum(rest, acc + x)
+    end
+end
+
+#tail
+fn fact(n)
+    if n <= 1 then 1 else n * fact(n - 1) end
+end
+
+#inline_blocks
+fn firstBig(xs)
+    found = 0
+    xs.each do |x|
+        check = () => if x > 10 then break() end
+        check()
+        found = x
+    end
+    found
+end
+
+#inline_blocks
+fn total(xs)
+    t = 0
+    xs.each do |x|
+        if x < 0 then continue() end
+        t = t + x
+    end
+    t
+end
+
+#fast
+fn noop() () end
+
+fn main()
+    print(sum([1, 2], 0) + fact(3) + firstBig([1]) + total([1]))
+    noop()
+end
