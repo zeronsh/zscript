@@ -804,7 +804,8 @@ compile_expr :: proc(f: ^FnC, e: ^syntax.Expr, dest: int, tail: bool) {
 		f.next = mark
 		jf := emit(f, .JmpF, t, 0, 0, e.span)
 		compile_expr(f, v.then_b, dest, tail)
-		jend := emit(f, .Jmp, 0, 0, 0, e.span)
+		jend := -1
+		if !tail do jend = emit(f, .Jmp, 0, 0, 0, e.span) // in tail position both branches return
 		patch(f, jf)
 		if v.else_b != nil {
 			compile_expr(f, v.else_b, dest, tail)
@@ -812,7 +813,7 @@ compile_expr :: proc(f: ^FnC, e: ^syntax.Expr, dest: int, tail: bool) {
 			emit(f, .LoadUnit, dest, 0, 0, e.span)
 			ret_or_move(f, dest, tail, e.span)
 		}
-		patch(f, jend)
+		if jend >= 0 do patch(f, jend)
 		return
 	case syntax.Match_E:
 		compile_match(f, e, &v, dest, tail)
@@ -1167,7 +1168,7 @@ compile_match :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Match_E, dest: int, t
 		fails := make([dynamic]int, context.temp_allocator)
 		compile_pattern(f, arm.pat, s, &fails)
 		compile_expr(f, arm.body, dest, tail)
-		append(&ends, emit(f, .Jmp, 0, 0, 0, arm.body.span))
+		if !tail do append(&ends, emit(f, .Jmp, 0, 0, 0, arm.body.span)) // tail arms return
 		for j in fails do patch(f, j)
 		resize(&f.locals, lmark)
 		f.next = amark

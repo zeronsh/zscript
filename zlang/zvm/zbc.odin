@@ -1,0 +1,631 @@
+package zvm
+
+import "../diag"
+import "../syntax"
+import "core:fmt"
+import "core:mem"
+import "core:strings"
+
+// ZBC: the serialized program (spec §8.7) and its verifier.
+//
+// Layout: magic "ZBC1", then sections in a fixed order (sources, ctors, ops, builtins,
+// records, protos, fns, vals, named handlers, handles), all little-endian with explicit
+// lengths. Loading never trusts the file: every read is bounds-checked, and `verify` checks
+// every instruction's operands before anything runs.
+//
+// Verification here is structural (registers, constants, jumps, ids and argument windows are
+// in range; code cannot run off its end). The typed-register verification of §8.7, which
+// would make untrusted ZBC memory-safe, is not implemented yet: load only ZBC you built.
+
+ZBC_MAGIC :: "ZBC1"
+
+Source_File :: struct {
+	path, text: string,
+}
+
+// ---------------------------------------------------------------- writer
+
+@(private)
+Writer :: struct {
+	buf: [dynamic]u8,
+}
+
+@(private)
+w_u32 :: proc(w: ^Writer, x: u32) {
+	b := transmute([4]u8)x
+	append(&w.buf, ..b[:])
+}
+@(private)
+w_i64 :: proc(w: ^Writer, x: i64) {
+	b := transmute([8]u8)x
+	append(&w.buf, ..b[:])
+}
+@(private)
+w_str :: proc(w: ^Writer, s: string) {
+	w_u32(w, u32(len(s)))
+	append(&w.buf, ..transmute([]u8)s)
+}
+@(private)
+w_bool :: proc(w: ^Writer, b: bool) {append(&w.buf, b ? 1 : 0)}
+
+@(private)
+w_pattern :: proc(w: ^Writer, p: ^syntax.Pattern) {
+	if p == nil {
+		append(&w.buf, 0)
+		return
+	}
+	switch v in p.v {
+	case syntax.Wild_P:  append(&w.buf, 1)
+	case syntax.Bind_P:  append(&w.buf, 2); w_str(w, v.name)
+	case syntax.Int_P:   append(&w.buf, 3); w_i64(w, v.value)
+	case syntax.Str_P:   append(&w.buf, 4); w_str(w, v.value)
+	case syntax.Bool_P:  append(&w.buf, 5); w_bool(w, v.value)
+	case syntax.Unit_P:  append(&w.buf, 6)
+	case syntax.Ctor_P:
+		append(&w.buf, 7)
+		w_str(w, v.name)
+		w_u32(w, u32(len(v.args)))
+		for a in v.args do w_pattern(w, a)
+	case syntax.Record_P:
+		append(&w.buf, 8)
+		w_u32(w, u32(len(v.fields)))
+		for f in v.fields {
+			w_str(w, f.name)
+			w_pattern(w, f.pat)
+		}
+	case syntax.List_P:
+		append(&w.buf, 9)
+		w_u32(w, u32(len(v.elems)))
+		for x in v.elems do w_pattern(w, x)
+		w_pattern(w, v.rest)
+	}
+}
+
+@(private)
+w_clause :: proc(w: ^Writer, cl: ^syntax.Clause) {
+	w_str(w, cl.effect)
+	w_str(w, cl.op)
+	w_u32(w, u32(len(cl.params)))
+	for p in cl.params do w_str(w, p.name)
+	w_u32(w, u32(len(cl.pats)))
+	for pt in cl.pats do w_pattern(w, pt)
+	w_u32(w, u32(len(cl.heads)))
+	for h in cl.heads do w_str(w, h)
+	w_str(w, cl.resume)
+	w_bool(w, cl.abortive)
+}
+
+@(private)
+w_val :: proc(w: ^Writer, v: Val) {
+	append(&w.buf, u8(v.tag))
+	#partial switch v.tag {
+	case .Int:   w_i64(w, v.i)
+	case .Float: w_i64(w, transmute(i64)v.f)
+	case .Bool:  w_bool(w, v.b)
+	case .Str:   w_str(w, as_str(v))
+	}
+}
+
+@(private)
+w_proto :: proc(w: ^Writer, p: ^Program, pr: ^Proto) {
+	w_str(w, pr.name)
+	w_u32(w, u32(pr.nparams))
+	w_u32(w, u32(pr.nregs))
+	w_u32(w, u32(pr.file))
+	w_bool(w, pr.captures_caps)
+	w_i64(w, transmute(i64)pr.iface)
+	w_i64(w, transmute(i64)pr.body_hash)
+	w_u32(w, u32(len(pr.code)))
+	for ins, i in pr.code {
+		append(&w.buf, u8(ins.op))
+		w_u32(w, u32(ins.a))
+		w_u32(w, ins.b)
+		w_u32(w, ins.c)
+		w_u32(w, pr.spans[i].lo)
+		w_u32(w, pr.spans[i].hi)
+	}
+	w_u32(w, u32(len(pr.consts)))
+	for k in pr.consts do w_val(w, k)
+	w_u32(w, u32(len(pr.caps)))
+	for c in pr.caps {
+		w_bool(w, c.from_reg)
+		w_i64(w, i64(c.idx))
+		w_str(w, c.name)
+	}
+	w_u32(w, u32(len(pr.latent)))
+	for l in pr.latent do w_str(w, l)
+}
+
+serialize :: proc(p: ^Program, sources: []Source_File) -> []u8 {
+	w: Writer
+	append(&w.buf, ..transmute([]u8)string(ZBC_MAGIC))
+	w_u32(&w, u32(len(sources)))
+	for s in sources {
+		w_str(&w, s.path)
+		w_str(&w, s.text)
+	}
+	w_u32(&w, u32(len(p.ctors)))
+	for c in p.ctors {
+		w_str(&w, c.name)
+		w_str(&w, c.type_name)
+		w_u32(&w, u32(c.arity))
+		w_u32(&w, u32(c.tag))
+	}
+	w_u32(&w, u32(len(p.ops)))
+	for o in p.ops {
+		w_str(&w, o.effect)
+		w_str(&w, o.op)
+		w_u32(&w, u32(o.nargs))
+	}
+	w_u32(&w, u32(len(p.builtins)))
+	for b in p.builtins do w_str(&w, b)
+	w_u32(&w, u32(len(p.recs)))
+	for r in p.recs {
+		w_bool(&w, r.shape != nil)
+		if r.shape != nil {
+			w_u32(&w, u32(len(r.shape.names)))
+			for n in r.shape.names do w_str(&w, n)
+		}
+		w_u32(&w, u32(len(r.perm)))
+		for x in r.perm do w_u32(&w, u32(x))
+		w_u32(&w, u32(len(r.names)))
+		for n in r.names do w_str(&w, n)
+	}
+	w_u32(&w, u32(len(p.protos)))
+	for pr in p.protos do w_proto(&w, p, pr)
+	w_u32(&w, u32(len(p.fns)))
+	for pr in p.fns do w_proto(&w, p, pr)
+	w_u32(&w, u32(len(p.vals)))
+	for pr in p.vals do w_proto(&w, p, pr)
+	names := make([dynamic]string, context.temp_allocator)
+	for k in p.named do append(&names, k)
+	slice_sort_strings(names[:])
+	w_u32(&w, u32(len(names)))
+	for k in names {
+		nh := p.named[k]
+		w_str(&w, nh.name)
+		w_str(&w, nh.effect)
+		w_u32(&w, u32(nh.nparams))
+		w_u32(&w, u32(len(nh.protos)))
+		for pr in nh.protos do w_proto(&w, p, pr)
+		w_bool(&w, nh.value != nil)
+		if nh.value != nil do w_proto(&w, p, nh.value)
+		w_u32(&w, u32(len(nh.clauses)))
+		for cd in nh.clauses {
+			w_str(&w, cd.op)
+			append(&w.buf, u8(cd.kind))
+			w_u32(&w, u32(cd.slot))
+			w_clause(&w, cd.src)
+		}
+	}
+	w_u32(&w, u32(len(p.handles)))
+	for d in p.handles {
+		w_i64(&w, i64(d.value_slot))
+		w_u32(&w, u32(len(d.insts)))
+		for id in d.insts {
+			w_str(&w, id.effect)
+			w_str(&w, id.named != nil ? id.named.name : "")
+			w_u32(&w, u32(id.arg_slot))
+			w_u32(&w, u32(len(id.clauses)))
+			for cd in id.clauses {
+				w_str(&w, cd.op)
+				append(&w.buf, u8(cd.kind))
+				w_u32(&w, u32(cd.slot))
+				w_clause(&w, cd.src)
+			}
+		}
+	}
+	return w.buf[:]
+}
+
+@(private)
+slice_sort_strings :: proc(xs: []string) {
+	for i in 1 ..< len(xs) {
+		j := i
+		for j > 0 && xs[j - 1] > xs[j] {
+			xs[j - 1], xs[j] = xs[j], xs[j - 1]
+			j -= 1
+		}
+	}
+}
+
+// ---------------------------------------------------------------- reader
+
+@(private)
+Reader :: struct {
+	data: []u8,
+	pos:  int,
+	bad:  bool,
+}
+
+@(private)
+r_need :: proc(r: ^Reader, n: int) -> bool {
+	if r.bad || n < 0 || r.pos + n > len(r.data) {
+		r.bad = true
+		return false
+	}
+	return true
+}
+@(private)
+r_u8 :: proc(r: ^Reader) -> u8 {
+	if !r_need(r, 1) do return 0
+	r.pos += 1
+	return r.data[r.pos - 1]
+}
+@(private)
+r_u32 :: proc(r: ^Reader) -> u32 {
+	if !r_need(r, 4) do return 0
+	x: [4]u8
+	copy(x[:], r.data[r.pos:r.pos + 4])
+	r.pos += 4
+	return transmute(u32)x
+}
+@(private)
+r_i64 :: proc(r: ^Reader) -> i64 {
+	if !r_need(r, 8) do return 0
+	x: [8]u8
+	copy(x[:], r.data[r.pos:r.pos + 8])
+	r.pos += 8
+	return transmute(i64)x
+}
+@(private)
+r_count :: proc(r: ^Reader) -> int {
+	n := int(r_u32(r))
+	if n > len(r.data) do r.bad = true // a count can never exceed the file size
+	return r.bad ? 0 : n
+}
+@(private)
+r_str :: proc(r: ^Reader) -> string {
+	n := r_count(r)
+	if !r_need(r, n) do return ""
+	s := strings.clone(string(r.data[r.pos:r.pos + n]))
+	r.pos += n
+	return s
+}
+@(private)
+r_bool :: proc(r: ^Reader) -> bool {return r_u8(r) != 0}
+
+@(private)
+r_pattern :: proc(r: ^Reader, depth := 0) -> ^syntax.Pattern {
+	if depth > 256 {
+		r.bad = true
+		return nil
+	}
+	tag := r_u8(r)
+	switch tag {
+	case 0: return nil
+	case 1: return syntax.new_pat({}, syntax.Wild_P{})
+	case 2: return syntax.new_pat({}, syntax.Bind_P{name = r_str(r)})
+	case 3: return syntax.new_pat({}, syntax.Int_P{value = r_i64(r)})
+	case 4: return syntax.new_pat({}, syntax.Str_P{value = r_str(r)})
+	case 5: return syntax.new_pat({}, syntax.Bool_P{value = r_bool(r)})
+	case 6: return syntax.new_pat({}, syntax.Unit_P{})
+	case 7:
+		c := syntax.Ctor_P{name = r_str(r)}
+		n1 := r_count(r)
+		for _ in 0 ..< n1 do append(&c.args, r_pattern(r, depth + 1))
+		return syntax.new_pat({}, c)
+	case 8:
+		rp := syntax.Record_P{}
+		n2 := r_count(r)
+		for _ in 0 ..< n2 {
+			name := r_str(r)
+			append(&rp.fields, syntax.Field_Pat{name = name, pat = r_pattern(r, depth + 1)})
+		}
+		return syntax.new_pat({}, rp)
+	case 9:
+		lp := syntax.List_P{}
+		n3 := r_count(r)
+		for _ in 0 ..< n3 do append(&lp.elems, r_pattern(r, depth + 1))
+		lp.rest = r_pattern(r, depth + 1)
+		return syntax.new_pat({}, lp)
+	}
+	r.bad = true
+	return nil
+}
+
+@(private)
+r_clause :: proc(r: ^Reader) -> ^syntax.Clause {
+	cl := new(syntax.Clause)
+	cl.effect = r_str(r)
+	cl.op = r_str(r)
+	n4 := r_count(r)
+	for _ in 0 ..< n4 do append(&cl.params, syntax.Param{name = r_str(r)})
+	n5 := r_count(r)
+	for _ in 0 ..< n5 do append(&cl.pats, r_pattern(r))
+	n6 := r_count(r)
+	for _ in 0 ..< n6 do append(&cl.heads, r_str(r))
+	cl.resume = r_str(r)
+	cl.abortive = r_bool(r)
+	return cl
+}
+
+@(private)
+r_val :: proc(r: ^Reader) -> Val {
+	tag := Tag(r_u8(r))
+	#partial switch tag {
+	case .Unit:  return UNIT
+	case .Int:   return vint(r_i64(r))
+	case .Float: return vfloat(transmute(f64)r_i64(r))
+	case .Bool:  return vbool(r_bool(r))
+	case .Str:   return vstr(r_str(r))
+	}
+	r.bad = true
+	return UNIT
+}
+
+@(private)
+r_proto :: proc(r: ^Reader, p: ^Program) -> ^Proto {
+	pr := new(Proto)
+	pr.prog = p
+	pr.name = r_str(r)
+	pr.nparams = int(r_u32(r))
+	pr.nregs = int(r_u32(r))
+	pr.file = int(r_u32(r))
+	pr.captures_caps = r_bool(r)
+	pr.iface = transmute(u64)r_i64(r)
+	pr.body_hash = transmute(u64)r_i64(r)
+	n := r_count(r)
+	for _ in 0 ..< n {
+		op := r_u8(r)
+		if op > u8(max(Op)) do r.bad = true
+		ins := Instr{op = Op(op), a = u16(r_u32(r)), b = r_u32(r), c = r_u32(r)}
+		append(&pr.code, ins)
+		append(&pr.spans, diag.Span{r_u32(r), r_u32(r)})
+	}
+	n7 := r_count(r)
+	for _ in 0 ..< n7 do append(&pr.consts, r_val(r))
+	n8 := r_count(r)
+	for _ in 0 ..< n8 {
+		from_reg := r_bool(r)
+		idx := int(r_i64(r))
+		append(&pr.caps, Cap_Src{from_reg = from_reg, idx = idx, name = r_str(r)})
+	}
+	latent := make([dynamic]string)
+	n9 := r_count(r)
+	for _ in 0 ..< n9 do append(&latent, r_str(r))
+	pr.latent = latent[:]
+	return pr
+}
+
+// Reads a ZBC image. Returns nil and a message if it is malformed or fails verification.
+deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: string) {
+	if len(data) < 4 || string(data[:4]) != ZBC_MAGIC do return nil, nil, "not a ZBC file (bad magic)"
+	heap.perm_mode = true
+	defer heap.perm_mode = false
+	r := Reader{data = data, pos = 4}
+	p = new(Program)
+	srcs := make([dynamic]Source_File)
+	n10 := r_count(&r)
+	for _ in 0 ..< n10 {
+		path := r_str(&r)
+		append(&srcs, Source_File{path = path, text = r_str(&r)})
+	}
+	n11 := r_count(&r)
+	for _ in 0 ..< n11 {
+		info := new(Ctor_Info)
+		info.name = r_str(&r)
+		info.type_name = r_str(&r)
+		info.arity = int(r_u32(&r))
+		info.tag = int(r_u32(&r))
+		p.ctor_ids[info.name] = len(p.ctors)
+		append(&p.ctors, info)
+	}
+	n12 := r_count(&r)
+	for _ in 0 ..< n12 {
+		o := Op_Desc{effect = r_str(&r), op = r_str(&r)}
+		o.nargs = int(r_u32(&r))
+		p.op_ids[fmt.aprintf("%s.%s", o.effect, o.op)] = len(p.ops)
+		append(&p.ops, o)
+	}
+	n13 := r_count(&r)
+	for _ in 0 ..< n13 {
+		b := r_str(&r)
+		p.builtin_ids[b] = len(p.builtins)
+		append(&p.builtins, b)
+	}
+	n14 := r_count(&r)
+	for _ in 0 ..< n14 {
+		d: Rec_Desc
+		if r_bool(&r) {
+			names := make([dynamic]string, context.temp_allocator)
+			n15 := r_count(&r)
+			for _ in 0 ..< n15 do append(&names, r_str(&r))
+			d.shape = intern_shape(&p.shapes, names[:])
+		}
+		perm := make([dynamic]int)
+		n16 := r_count(&r)
+		for _ in 0 ..< n16 do append(&perm, int(r_u32(&r)))
+		d.perm = perm[:]
+		nm := make([dynamic]string)
+		n17 := r_count(&r)
+		for _ in 0 ..< n17 do append(&nm, r_str(&r))
+		d.names = nm[:]
+		append(&p.recs, d)
+	}
+	n18 := r_count(&r)
+	for _ in 0 ..< n18 do append(&p.protos, r_proto(&r, p))
+	n19 := r_count(&r)
+	for _ in 0 ..< n19 {
+		pr := r_proto(&r, p)
+		p.fn_ids[pr.name] = len(p.fns)
+		append(&p.fns, pr)
+	}
+	n20 := r_count(&r)
+	for _ in 0 ..< n20 {
+		pr := r_proto(&r, p)
+		p.val_ids[pr.name] = len(p.vals)
+		append(&p.vals, pr)
+	}
+	n21 := r_count(&r)
+	for _ in 0 ..< n21 {
+		nh := new(Named_Handler)
+		nh.name = r_str(&r)
+		nh.effect = r_str(&r)
+		nh.nparams = int(r_u32(&r))
+		n22 := r_count(&r)
+		for _ in 0 ..< n22 do append(&nh.protos, r_proto(&r, p))
+		if r_bool(&r) do nh.value = r_proto(&r, p)
+		n23 := r_count(&r)
+		for _ in 0 ..< n23 {
+			cd := Clause_Desc{op = r_str(&r), kind = Clause_Kind(r_u8(&r))}
+			cd.slot = int(r_u32(&r))
+			cd.src = r_clause(&r)
+			append(&nh.clauses, cd)
+		}
+		p.named[nh.name] = nh
+	}
+	n24 := r_count(&r)
+	for _ in 0 ..< n24 {
+		d := new(Handle_Desc)
+		d.value_slot = int(r_i64(&r))
+		n25 := r_count(&r)
+		for _ in 0 ..< n25 {
+			id := Inst_Desc{effect = r_str(&r)}
+			named := r_str(&r)
+			if named != "" {
+				nh, ok := p.named[named]
+				if !ok do r.bad = true
+				id.named = nh
+			}
+			id.arg_slot = int(r_u32(&r))
+			n26 := r_count(&r)
+			for _ in 0 ..< n26 {
+				cd := Clause_Desc{op = r_str(&r), kind = Clause_Kind(r_u8(&r))}
+				cd.slot = int(r_u32(&r))
+				cd.src = r_clause(&r)
+				append(&id.clauses, cd)
+			}
+			append(&d.insts, id)
+		}
+		append(&p.handles, d)
+	}
+	if r.bad do return nil, nil, fmt.aprintf("malformed ZBC (truncated or corrupt at byte %d)", r.pos)
+	if r.pos != len(data) do return nil, nil, "malformed ZBC (trailing bytes)"
+	p.val_cache = make([]Val, len(p.vals))
+	p.val_state = make([]u8, len(p.vals))
+	if err := verify(p); err != "" do return nil, nil, err
+	return p, srcs[:], ""
+}
+
+// ---------------------------------------------------------------- verifier
+
+// One linear pass over every instruction of every function.
+verify :: proc(p: ^Program) -> string {
+	all := make([dynamic]^Proto, context.temp_allocator)
+	for pr in p.protos do append(&all, pr)
+	for pr in p.fns do append(&all, pr)
+	for pr in p.vals do append(&all, pr)
+	for _, nh in p.named {
+		if nh.nparams < 0 do return fmt.tprintf("named handler `%s`: bad parameter count", nh.name)
+		for pr in nh.protos do append(&all, pr)
+		if nh.value != nil do append(&all, nh.value)
+		for cd in nh.clauses {
+			if cd.slot < 0 || cd.slot >= len(nh.protos) do return fmt.tprintf("named handler `%s`: clause slot out of range", nh.name)
+			if cd.src == nil do return fmt.tprintf("named handler `%s`: missing clause", nh.name)
+		}
+		for pr in nh.protos do for c in pr.caps do if !c.from_reg || c.idx < 0 || c.idx >= nh.nparams do return fmt.tprintf("named handler `%s`: capture out of range", nh.name)
+	}
+	for pr in all {
+		if err := verify_proto(p, pr); err != "" do return fmt.tprintf("verification failed in `%s`: %s", pr.name, err)
+	}
+	return ""
+}
+
+@(private)
+verify_proto :: proc(p: ^Program, pr: ^Proto) -> string {
+	n := len(pr.code)
+	if n == 0 do return "empty code"
+	if pr.nparams > pr.nregs || pr.nregs > 65535 do return "bad register count"
+	if len(pr.spans) != n do return "span table length"
+	R :: proc(pr: ^Proto, r: u32) -> bool {return int(r) < pr.nregs}
+	W :: proc(pr: ^Proto, base: u32, count: int) -> bool {return count >= 0 && int(base) + count <= pr.nregs}
+	for c in pr.caps {
+		if c.from_reg && c.idx < 0 do return "bad capture index"
+		if !c.from_reg && c.idx < -1 do return "bad capture index"
+	}
+	switch pr.code[n - 1].op {
+	case .Ret, .Jmp, .TailCall, .Hole, .MatchFail:
+	case .Nop, .Move, .LoadK, .LoadInt, .LoadUnit, .LoadBool, .LoadGFn, .LoadGVal, .LoadBuiltin, .LoadCtorFn, .LoadSelf, .LoadCap, .LoadCapBox, .StoreCapBox, .Box, .LoadBox, .StoreBox, .Closure, .AddI, .SubI, .MulI, .DivI, .ModI, .AddW, .SubW, .MulW, .NegI, .AddF, .SubF, .MulF, .DivF, .ModF, .NegF, .Eq, .Ne, .LtI, .LeI, .LtF, .LeF, .LtS, .LeS, .LtV, .LeV, .ConcatS, .ConcatL, .Not, .JmpF, .JmpT, .NewList, .Index, .NewRec, .UpdRec, .GetField, .NewCtor, .TestCtor, .GetArg, .TestLen, .TestLenGe, .ListGet, .ListRest, .Interp, .Call, .CallV, .CallB, .TailCallV, .Perform, .Handle:
+		return "code can run past its end"
+	}
+	for ins, pc in pr.code {
+		a := u32(ins.a)
+		switch ins.op {
+		case .Nop:
+		case .Move, .Not, .NegI, .NegF, .LoadBox, .StoreBox:
+			if !R(pr, a) || !R(pr, ins.b) do return fmt.tprintf("pc %d: register out of range", pc)
+		case .LoadK:
+			if !R(pr, a) || int(ins.b) >= len(pr.consts) do return fmt.tprintf("pc %d: constant out of range", pc)
+		case .LoadInt, .LoadUnit, .LoadBool, .LoadSelf, .Box:
+			if !R(pr, a) do return fmt.tprintf("pc %d: register out of range", pc)
+		case .LoadGFn:
+			if !R(pr, a) || int(ins.b) >= len(p.fns) do return fmt.tprintf("pc %d: function id out of range", pc)
+		case .LoadGVal:
+			if !R(pr, a) || int(ins.b) >= len(p.vals) do return fmt.tprintf("pc %d: value id out of range", pc)
+		case .LoadBuiltin:
+			if !R(pr, a) || int(ins.b) >= len(p.builtins) do return fmt.tprintf("pc %d: builtin id out of range", pc)
+		case .LoadCtorFn:
+			if !R(pr, a) || int(ins.b) >= len(p.ctors) do return fmt.tprintf("pc %d: constructor id out of range", pc)
+		case .LoadCap, .LoadCapBox:
+			if !R(pr, a) || int(ins.b) >= len(pr.caps) do return fmt.tprintf("pc %d: capture out of range", pc)
+		case .StoreCapBox:
+			if int(a) >= len(pr.caps) || !R(pr, ins.b) do return fmt.tprintf("pc %d: capture out of range", pc)
+		case .Closure:
+			if !R(pr, a) || int(ins.b) >= len(p.protos) do return fmt.tprintf("pc %d: prototype out of range", pc)
+		case .AddI, .SubI, .MulI, .DivI, .ModI, .AddW, .SubW, .MulW, .AddF, .SubF, .MulF, .DivF, .ModF, .Eq, .Ne, .LtI, .LeI, .LtF, .LeF, .LtS, .LeS, .LtV, .LeV, .ConcatS, .ConcatL, .Index:
+			if !R(pr, a) || !R(pr, ins.b) || !R(pr, ins.c) do return fmt.tprintf("pc %d: register out of range", pc)
+		case .Jmp:
+			if int(ins.b) >= n do return fmt.tprintf("pc %d: jump out of range", pc)
+		case .JmpF, .JmpT:
+			if !R(pr, a) || int(ins.b) >= n do return fmt.tprintf("pc %d: jump out of range", pc)
+		case .NewList, .Interp:
+			if !R(pr, a) || !W(pr, ins.b, int(ins.c)) do return fmt.tprintf("pc %d: window out of range", pc)
+		case .NewRec:
+			if int(ins.c) >= len(p.recs) || p.recs[ins.c].shape == nil do return fmt.tprintf("pc %d: record descriptor", pc)
+			d := p.recs[ins.c]
+			if !R(pr, a) || !W(pr, ins.b, len(d.perm)) || len(d.perm) != len(d.shape.names) do return fmt.tprintf("pc %d: record window", pc)
+			for x in d.perm do if x < 0 || x >= len(d.perm) do return fmt.tprintf("pc %d: record permutation", pc)
+		case .UpdRec:
+			if int(ins.c) >= len(p.recs) do return fmt.tprintf("pc %d: record descriptor", pc)
+			if !R(pr, a) || !W(pr, ins.b, len(p.recs[ins.c].names) + 1) do return fmt.tprintf("pc %d: record window", pc)
+		case .GetField:
+			if !R(pr, a) || !R(pr, ins.b) || int(ins.c) >= len(pr.consts) || pr.consts[ins.c].tag != .Str do return fmt.tprintf("pc %d: field name", pc)
+		case .NewCtor:
+			if int(ins.b) >= len(p.ctors) || !R(pr, a) || !W(pr, ins.c, p.ctors[ins.b].arity) do return fmt.tprintf("pc %d: constructor", pc)
+		case .TestCtor:
+			if !R(pr, a) || int(ins.b) >= len(p.ctors) || int(ins.c) >= n do return fmt.tprintf("pc %d: constructor test", pc)
+		case .GetArg, .ListGet, .ListRest:
+			if !R(pr, a) || !R(pr, ins.b) do return fmt.tprintf("pc %d: register out of range", pc)
+		case .TestLen, .TestLenGe:
+			if !R(pr, a) || int(ins.c) >= n do return fmt.tprintf("pc %d: length test", pc)
+		case .Call, .TailCall:
+			if int(ins.b) >= len(p.fns) do return fmt.tprintf("pc %d: function id out of range", pc)
+			if (ins.op == .Call && !R(pr, a)) || !W(pr, ins.c, p.fns[ins.b].nparams) do return fmt.tprintf("pc %d: argument window", pc)
+		case .CallV, .TailCallV:
+			if !R(pr, a) || !W(pr, ins.b, int(ins.c) + 1) do return fmt.tprintf("pc %d: argument window", pc)
+		case .CallB:
+			if int(ins.b) >= len(p.builtins) || !R(pr, a) || !W(pr, ins.c, builtin_arity(p.builtins[ins.b])) do return fmt.tprintf("pc %d: builtin call", pc)
+		case .Ret, .MatchFail:
+			if !R(pr, a) do return fmt.tprintf("pc %d: register out of range", pc)
+		case .Perform:
+			if int(ins.b) >= len(p.ops) || !R(pr, a) || !W(pr, ins.c, p.ops[ins.b].nargs) do return fmt.tprintf("pc %d: operation", pc)
+		case .Handle:
+			if int(ins.b) >= len(p.handles) || !R(pr, a) do return fmt.tprintf("pc %d: handle descriptor", pc)
+			d := p.handles[ins.b]
+			top := 1
+			for id in d.insts {
+				for cd in id.clauses do top = max(top, cd.slot + 1)
+				if id.named != nil do top = max(top, id.arg_slot + id.named.nparams)
+			}
+			if d.value_slot >= 0 do top = max(top, d.value_slot + 1)
+			if !W(pr, ins.c, top) do return fmt.tprintf("pc %d: handle window", pc)
+		case .Hole:
+			if int(ins.b) >= len(pr.consts) || pr.consts[ins.b].tag != .Str do return fmt.tprintf("pc %d: hole name", pc)
+		}
+	}
+	return ""
+}
+
+@(private)
+_mem_marker :: proc() {_ = mem.Allocator{}}

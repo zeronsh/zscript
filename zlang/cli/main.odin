@@ -35,6 +35,7 @@ usage:
                                            signature and authority (effects) changes, for review
   zl fmt   <file.zl>… [--check|--stdout]   rewrite in the canonical layout (no options, idempotent)
   zl fix   <file.zl> [--json]              apply every machine-safe fix (foreign idioms, lints), then format
+  zl build <file.zl> [-o out.zbc]          compile to a verified bytecode image; "zl run out.zbc" runs it
   zl mcp                                   Model Context Protocol server on stdio (tools for agents)
   zl explain <CODE>                        explanation and idiomatic fix for a diagnostic code
   zl codes [--json]                        list every diagnostic code
@@ -52,6 +53,7 @@ stream_output := false // human `zl run`/`zl dev`: print as the program runs
 allow_list: [dynamic]string // `--allow Console,Async`: the only root effects the program may use
 allow_set := false
 git_rev := ""
+out_path := ""
 trace_path := ""             // `--trace file.jsonl` (or `-` for stderr): every host-boundary effect
 reload_with := ""
 reload_at: i64 = -1
@@ -175,6 +177,11 @@ main :: proc() {
 			break
 		}
 		if a == "--json" || a == "--check" || a == "--stdout" do continue
+		if (a == "-o" || a == "--out") && i + 1 < len(args) {
+			out_path = args[i + 1]
+			i += 1
+			continue
+		}
 		if a == "--allow" && i + 1 < len(args) {
 			allow_set = true
 			for x in strings.split(args[i + 1], ",") do if x != "" do append(&allow_list, strings.trim_space(x))
@@ -244,6 +251,8 @@ main :: proc() {
 		os.exit(cmd_mcp())
 	case "fix":
 		os.exit(cmd_fix(positional[:], json))
+	case "build":
+		os.exit(cmd_build(positional[:], out_path))
 	case "fmt":
 		os.exit(cmd_fmt(positional[:], slice.contains(args, "--check"), slice.contains(args, "--stdout")))
 	case "idioms":
@@ -310,6 +319,7 @@ make_machine :: proc(s: ^Session) -> ^t0.Machine {
 
 cmd_run :: proc(args: []string, json: bool, fuel: i64) -> int {
 	if len(args) < 1 {fmt.eprint(USAGE); return 2}
+	if strings.has_suffix(args[0], ".zbc") do return run_zbc(args[0], json, fuel)
 	s, ok := load(args[0], json)
 	if !ok do return 2
 	if s.sink.error_count > 0 {
@@ -628,6 +638,63 @@ cmd_sig :: proc(args: []string, json: bool) -> int {
 		}
 	}
 	return s.sink.error_count > 0 ? 1 : 0
+}
+
+// ---------------------------------------------------------------- build / run .zbc
+
+// `zl build app.zl [-o app.zbc]`: check, compile, serialize (spec §8.7).
+cmd_build :: proc(args: []string, out: string) -> int {
+	if len(args) < 1 {fmt.eprintln("usage: zl build <file.zl> [-o out.zbc]"); return 2}
+	s, ok := load(args[0], false)
+	if !ok do return 2
+	if s.sink.error_count > 0 {
+		print_diags(s)
+		return 1
+	}
+	p := zvm.compile_program(&s.checker, s.modules[:], s.checker.file_prefix)
+	srcs := make([dynamic]zvm.Source_File)
+	for src in s.sink.sources do append(&srcs, zvm.Source_File{path = src.path, text = src.text})
+	data := zvm.serialize(p, srcs[:])
+	path := out != "" ? out : fmt.tprintf("%s.zbc", strings.trim_suffix(args[0], ".zl"))
+	if os.write_entire_file(path, data) != nil {
+		fmt.eprintf("error: cannot write `%s`\n", path)
+		return 2
+	}
+	fmt.printf("wrote %s (%d bytes, %d functions)\n", path, len(data), len(p.fns))
+	return 0
+}
+
+// Runs a verified ZBC image (no parsing or type checking).
+run_zbc :: proc(path: string, json: bool, fuel: i64) -> int {
+	data, err := os.read_entire_file(path, context.allocator)
+	if err != nil {
+		fmt.eprintf("error: cannot read `%s`\n", path)
+		return 2
+	}
+	p, srcs, msg := zvm.deserialize(data)
+	if p == nil {
+		fmt.eprintf("error[Z0950]: %s\n", msg)
+		return 2
+	}
+	vm := new(zvm.VM)
+	zvm.vm_init(vm, p)
+	vm.fuel = fuel
+	vm.stream_out = !json
+	_, ok := zvm.run_fn(vm, "main")
+	if d, has := vm.defect.?; has {
+		sink: diag.Sink
+		for sf in srcs do diag.add_source(&sink, sf.path, sf.text)
+		if d.file < len(sink.sources) {
+			src := &sink.sources[d.file]
+			lc := diag.line_col(src, d.span.lo)
+			fmt.eprintf("defect[%s]: %s\n  --> %s:%d:%d\n", d.code, d.message, src.path, lc.line, lc.col)
+		} else {
+			fmt.eprintf("defect[%s]: %s\n", d.code, d.message)
+		}
+		return 3
+	}
+	if json do fmt.printf(`{{"output":%q}}`+"\n", strings.to_string(vm.out))
+	return ok ? 0 : 3
 }
 
 // ---------------------------------------------------------------- fix

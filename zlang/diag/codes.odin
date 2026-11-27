@@ -190,6 +190,8 @@ or check the signature with zl sig.`},
 xs.len(), s.split(","), n.toFloat().`},
 	{"Z0605", "fold that is a sum", `xs.fold(0, (a, b) => a + b) is xs.sum().`},
 	{"Z0606", "match that is unwrapOr", `match o with Some(x) then x None then d end is o.unwrapOr(d).`},
+	{"Z0950", "invalid ZBC image", `The bytecode image is malformed or failed verification (every operand of every
+instruction is range-checked before anything runs). Rebuild it with zl build.`},
 	{"Z0501", "typed hole", `? (or ?name) is a hole: a placeholder the compiler type-checks around. It
 reports the type needed, the effects available, and values in scope that fit.
 Programs with holes still compile; reaching a hole at run time is a defect.`},

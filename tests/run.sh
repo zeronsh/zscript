@@ -60,6 +60,15 @@ $ZL fix "$fixtmp" >/dev/null 2>&1
 if diff -q "$fixtmp" tests/fix/draft.expected >/dev/null; then pass=$((pass+1)); echo "PASS zl fix"; else fail=$((fail+1)); echo "FAIL zl fix"; diff "$fixtmp" tests/fix/draft.expected | head; fi
 rm -f "$fixtmp"
 
+# ZBC: every plain run test behaves the same from a verified bytecode image
+zbctmp=$(mktemp --suffix=.zbc)
+for f in tests/run/*.zl; do
+  grep -q "run-args\|expect-exit" "$f" && continue
+  if $ZL build "$f" -o "$zbctmp" >/dev/null 2>&1 && [[ "$($ZL run "$zbctmp" 2>&1)" == "$(cat "${f%.zl}.out")" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $f (zbc)"; fi
+done
+rm -f "$zbctmp"
+if python3 tests/zbc_fuzz.py 40 >/dev/null; then pass=$((pass+1)); echo "PASS zbc corruption fuzz"; else fail=$((fail+1)); echo "FAIL zbc corruption fuzz"; fi
+
 # MCP server: a scripted JSON-RPC session must list the tools and run code
 mcp_out=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"zl_run","arguments":{"source":"fn main()\n    print(6 * 7)\nend\n"}}}' | $ZL mcp)
 if grep -q '"zl_check"' <<<"$mcp_out" && grep -q '42' <<<"$mcp_out"; then pass=$((pass+1)); echo "PASS zl mcp session"; else fail=$((fail+1)); echo "FAIL zl mcp session"; echo "$mcp_out" | head -5; fi
