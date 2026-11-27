@@ -66,6 +66,7 @@ VM :: struct {
 	slot_latest: [dynamic]^Proto, // slot → newest code
 	reload_hook: proc(vm: ^VM),  // called between fibers and periodically (hot reload)
 	stream_out:  bool,           // write Console output straight to stdout (else buffer it)
+	trace:       ^os.File,       // JSON-lines log of every effect at the host boundary
 	regs:      []Val,
 	frames:    [dynamic]Frame,
 	out:       strings.Builder,
@@ -1065,7 +1066,22 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 	return UNIT, false
 }
 
+// One JSON line per host-boundary effect: replayable, diffable, readable by agents (§13.6).
+trace_effect :: proc(vm: ^VM, effect, op: string, args: []Val) {
+	if vm.trace == nil do return
+	b := strings.builder_make(context.temp_allocator)
+	fiber := vm.sched.current != nil ? vm.sched.current.id : 0
+	fmt.sbprintf(&b, `{{"t":%d,"fiber":%d,"effect":%q,"op":%q,"args":[`, vm.sched.clock, fiber, effect, op)
+	for a, i in args {
+		if i > 0 do strings.write_byte(&b, ',')
+		fmt.sbprintf(&b, "%q", show(a))
+	}
+	strings.write_string(&b, "]}\n")
+	os.write_string(vm.trace, strings.to_string(b))
+}
+
 native_op :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
+	trace_effect(vm, effect, op, args)
 	if effect == "Console" && op == "print" {
 		if vm.stream_out {
 			os.write_string(os.stdout, as_str(args[0]))

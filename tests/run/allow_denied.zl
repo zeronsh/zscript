@@ -1,0 +1,8 @@
+-- run-args: --allow Console
+-- expect-exit: 4
+-- expect-stderr: error[Z0430]
+-- Capability-scoped run: the program needs Async, which is not granted, so nothing runs.
+fn main()
+    print("this never prints")
+    Async.sleep(1)
+end

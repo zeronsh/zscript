@@ -125,7 +125,13 @@ write_type :: proc(b: ^strings.Builder, s: ^Store, t: Type_Id, n: ^Namer) {
 			write_type(b, s, a, n)
 		}
 		strings.write_string(b, ") -> ")
-		write_type(b, s, nd.a, n)
+		// a generic result that occurs nowhere else can only be "returned" by diverging
+		rn := s.nodes[resolve(s, nd.a)]
+		if rn.kind == .Var && rn.level == GENERIC && !rn.is_row && !occurs_in_params(s, resolve(s, nd.a), nd.args, nd.b) {
+			strings.write_string(b, "Never")
+		} else {
+			write_type(b, s, nd.a, n)
+		}
 		if !row_is_empty(s, nd.b) {
 			strings.write_string(b, " ! ")
 			write_row(b, s, nd.b, n, true, false)
@@ -179,4 +185,27 @@ is_tuple_labels :: proc(labels: []string) -> bool {
 		seen[i] = true
 	}
 	return true
+}
+
+@(private)
+occurs_in_params :: proc(s: ^Store, v: Type_Id, params: []Type_Id, eff: Type_Id) -> bool {
+	for p in params do if occurs_type(s, v, p) do return true
+	return occurs_type(s, v, eff)
+}
+
+@(private)
+occurs_type :: proc(s: ^Store, v, t: Type_Id) -> bool {
+	t := resolve(s, t)
+	if t == v do return true
+	n := s.nodes[t]
+	#partial switch n.kind {
+	case .Con, .Fun:
+		for a in n.args do if occurs_type(s, v, a) do return true
+		if n.kind == .Fun do return occurs_type(s, v, n.a) || occurs_type(s, v, n.b)
+	case .Record:
+		return occurs_type(s, v, n.a)
+	case .Row_Ext:
+		return occurs_type(s, v, n.a) || occurs_type(s, v, n.b)
+	}
+	return false
 }

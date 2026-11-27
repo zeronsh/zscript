@@ -23,13 +23,15 @@ VERSION :: "0.2.0-bootstrap"
 USAGE :: `zl — the Zlang toolchain (bootstrap: front end + T0 reference evaluator)
 
 usage:
-  zl run   <file.zl> [--json] [--fuel N] [--engine vm|t0]
+  zl run   <file.zl> [--json] [--fuel N] [--engine vm|t0] [--allow Console,Async] [--trace out.jsonl]
                                            type-check, then run fn main() (bytecode VM by default)
   zl dev   <file.zl>                       run with live reload: save the file to swap code in, state kept
   zl check <file.zl> [--json]              diagnostics only (holes are reported, not errors)
   zl sig   <file.zl> [--json]              inferred signatures of every declaration
   zl test  <file.zl> [--json]              run test("...") do ... end blocks
   zl type  <file.zl>:<line>:<col> [--json] type of the innermost expression at a position
+  zl diff  <old.zl> <new.zl> | <file.zl> --git REV
+                                           signature and authority (effects) changes, for review
   zl explain <CODE>                        explanation and idiomatic fix for a diagnostic code
   zl codes [--json]                        list every diagnostic code
   zl idioms                                the canonical style guide (one way to do each thing)
@@ -43,6 +45,10 @@ real_time := false // `--real-time`: Async.sleep really sleeps (default: a virtu
 // Hot reload (spec §11). `--reload-with v2.zl --reload-at T` swaps in v2 when the virtual
 // clock reaches T (deterministic; for tests). `zl dev` watches the file instead.
 stream_output := false // human `zl run`/`zl dev`: print as the program runs
+allow_list: [dynamic]string // `--allow Console,Async`: the only root effects the program may use
+allow_set := false
+git_rev := ""
+trace_path := ""             // `--trace file.jsonl` (or `-` for stderr): every host-boundary effect
 reload_with := ""
 reload_at: i64 = -1
 reload_done := false
@@ -110,6 +116,14 @@ execute :: proc(s: ^Session, body: ^syntax.Expr, fuel: i64) -> Run_Result {
 	vm.fuel = fuel
 	vm.sched.real_time = real_time
 	vm.stream_out = stream_output
+	if trace_path != "" {
+		if trace_path == "-" {
+			vm.trace = os.stderr
+		} else {
+			fh, terr := os.open(trace_path, {.Write, .Create, .Trunc}, os.Permissions_Read_All + {.Write_User})
+			if terr == nil do vm.trace = fh
+		}
+	}
 	if reload_with != "" do vm.reload_hook = reload_hook_timed
 	if dev_path != "" {
 		vm.reload_hook = reload_hook_watch
@@ -158,6 +172,22 @@ main :: proc() {
 	for i := 1; i < len(args); i += 1 {
 		a := args[i]
 		if a == "--json" do continue
+		if a == "--allow" && i + 1 < len(args) {
+			allow_set = true
+			for x in strings.split(args[i + 1], ",") do if x != "" do append(&allow_list, strings.trim_space(x))
+			i += 1
+			continue
+		}
+		if a == "--trace" && i + 1 < len(args) {
+			trace_path = args[i + 1]
+			i += 1
+			continue
+		}
+		if a == "--git" && i + 1 < len(args) {
+			git_rev = args[i + 1]
+			i += 1
+			continue
+		}
 		if a == "--reload-with" && i + 1 < len(args) {
 			reload_with = args[i + 1]
 			i += 1
@@ -205,6 +235,8 @@ main :: proc() {
 		os.exit(cmd_explain(positional[:]))
 	case "codes":
 		os.exit(cmd_codes(json))
+	case "diff":
+		os.exit(cmd_diff(positional[:], json))
 	case "idioms":
 		fmt.print(IDIOMS)
 	case "version", "--version":
@@ -363,6 +395,31 @@ cmd_run :: proc(args: []string, json: bool, fuel: i64) -> int {
 			fmt.eprintln("error[Z0910]: no `fn main()` to run")
 		}
 		return 1
+	}
+	if allow_set {
+		// capability-scoped run (spec §13.6): refuse before executing anything
+		g := s.checker.globals["main"]
+		fnode := check.node(&s.checker.s, g.ty)
+		denied := make([dynamic]string, context.temp_allocator)
+		for l in check.row_labels(&s.checker.s, fnode.b) do if !slice.contains(allow_list[:], l) do append(&denied, l)
+		if len(denied) > 0 {
+			msg := fmt.tprintf("`main` needs %s, which `--allow %s` does not grant", strings.join(denied[:], ", ", context.temp_allocator), strings.join(allow_list[:], ",", context.temp_allocator))
+			if json {
+				b := strings.builder_make()
+				strings.write_string(&b, `{"error":`)
+				diag.json_string(&b, msg)
+				strings.write_string(&b, `,"code":"Z0430","denied":[`)
+				for d, i in denied {
+					if i > 0 do strings.write_byte(&b, ',')
+					diag.json_string(&b, d)
+				}
+				strings.write_string(&b, "]}")
+				fmt.println(strings.to_string(b))
+			} else {
+				fmt.eprintf("error[Z0430]: %s\n  help: grant them (`--allow %s,%s`) or remove the code that needs them; `zl sig` shows where each effect comes from\n", msg, strings.join(allow_list[:], ",", context.temp_allocator), strings.join(denied[:], ",", context.temp_allocator))
+			}
+			return 4
+		}
 	}
 	if !json && len(s.sink.diags) > 0 do print_diags(s) // holes / warnings
 	stream_output = !json && engine == "vm"
@@ -643,6 +700,111 @@ cmd_sig :: proc(args: []string, json: bool) -> int {
 		}
 	}
 	return s.sink.error_count > 0 ? 1 : 0
+}
+
+// ---------------------------------------------------------------- capability diff
+
+// `zl diff old.zl new.zl` or `zl diff file.zl --git REV`: what a change does to every
+// declaration's signature and, above all, to its *authority*: effects added or removed.
+cmd_diff :: proc(args: []string, json: bool) -> int {
+	old_path, new_path: string
+	cleanup := ""
+	defer if cleanup != "" do os.remove(cleanup)
+	if git_rev != "" {
+		if len(args) < 1 {fmt.eprintln("usage: zl diff <file.zl> --git <rev>"); return 2}
+		new_path = args[0]
+		desc := os.Process_Desc{command = {"git", "show", fmt.tprintf("%s:./%s", git_rev, new_path)}}
+		state, out, errb, perr := os.process_exec(desc, context.allocator)
+		if perr != nil || state.exit_code != 0 {
+			fmt.eprintf("error: `git show %s:%s` failed: %s\n", git_rev, new_path, string(errb))
+			return 2
+		}
+		tmp := fmt.tprintf("%s.at-%s.zl", new_path, git_rev)
+		_ = os.write_entire_file(tmp, out)
+		old_path = tmp
+		cleanup = tmp
+	} else {
+		if len(args) < 2 {fmt.eprintln("usage: zl diff <old.zl> <new.zl>   or   zl diff <file.zl> --git <rev>"); return 2}
+		old_path, new_path = args[0], args[1]
+	}
+	so, ok1 := load(old_path, json)
+	sn, ok2 := load(new_path, json)
+	if !ok1 || !ok2 do return 2
+	olds := collect_sigs(so)
+	news := collect_sigs(sn)
+	find :: proc(list: []Sig, kind, name: string) -> (Sig, bool) {
+		for x in list do if x.kind == kind && x.name == name do return x, true
+		return {}, false
+	}
+	Change :: struct {
+		kind, name, what, before, after: string,
+		gained, lost: [dynamic]string,
+	}
+	changes: [dynamic]Change
+	for n in news {
+		o, existed := find(olds[:], n.kind, n.name)
+		if !existed {
+			ch := Change{kind = n.kind, name = n.name, what = "added", after = n.type_s}
+			for e in n.effects do append(&ch.gained, e)
+			append(&changes, ch)
+			continue
+		}
+		if o.type_s == n.type_s do continue
+		ch := Change{kind = n.kind, name = n.name, what = "changed", before = o.type_s, after = n.type_s}
+		for e in n.effects do if !slice.contains(o.effects[:], e) do append(&ch.gained, e)
+		for e in o.effects do if !slice.contains(n.effects[:], e) do append(&ch.lost, e)
+		append(&changes, ch)
+	}
+	for o in olds {
+		if _, still := find(news[:], o.kind, o.name); !still {
+			append(&changes, Change{kind = o.kind, name = o.name, what = "removed", before = o.type_s})
+		}
+	}
+	gained_total := 0
+	for ch in changes do gained_total += len(ch.gained)
+	if sn.sink.error_count > 0 && !json {
+		fmt.printf("! the new version has %d error(s); run `zl check %s`\n", sn.sink.error_count, new_path)
+	}
+	if json {
+		b := strings.builder_make()
+		strings.write_string(&b, `{"changes":[`)
+		for ch, i in changes {
+			if i > 0 do strings.write_byte(&b, ',')
+			fmt.sbprintf(&b, `{{"kind":%q,"name":%q,"change":%q,"before":`, ch.kind, ch.name, ch.what)
+			diag.json_string(&b, ch.before)
+			strings.write_string(&b, `,"after":`)
+			diag.json_string(&b, ch.after)
+			strings.write_string(&b, `,"effects_gained":[`)
+			for e, j in ch.gained {
+				if j > 0 do strings.write_byte(&b, ',')
+				diag.json_string(&b, e)
+			}
+			strings.write_string(&b, `],"effects_lost":[`)
+			for e, j in ch.lost {
+				if j > 0 do strings.write_byte(&b, ',')
+				diag.json_string(&b, e)
+			}
+			strings.write_string(&b, "]}")
+		}
+		fmt.sbprintf(&b, `],"authority_gained":%d,"new_errors":%d}}`, gained_total, sn.sink.error_count)
+		fmt.println(strings.to_string(b))
+		return 0
+	}
+	if len(changes) == 0 {
+		fmt.println("no interface changes")
+		return 0
+	}
+	for ch in changes {
+		switch ch.what {
+		case "added":   fmt.printf("+ %s %s : %s\n", ch.kind, ch.name, ch.after)
+		case "removed": fmt.printf("- %s %s : %s\n", ch.kind, ch.name, ch.before)
+		case:           fmt.printf("~ %s %s\n    before: %s\n    after:  %s\n", ch.kind, ch.name, ch.before, ch.after)
+		}
+		if len(ch.gained) > 0 do fmt.printf("    AUTHORITY GAINED: %s\n", strings.join(ch.gained[:], ", ", context.temp_allocator))
+		if len(ch.lost) > 0 do fmt.printf("    authority dropped: %s\n", strings.join(ch.lost[:], ", ", context.temp_allocator))
+	}
+	if gained_total > 0 do fmt.printf("\n%d effect(s) gained: review what new authority this change grants\n", gained_total)
+	return 0
 }
 
 // ---------------------------------------------------------------- type at position

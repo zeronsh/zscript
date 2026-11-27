@@ -243,6 +243,7 @@ fiber_status :: proc(fb: ^Fiber) -> string {
 // Native implementation of `Async.op(args)`; the result goes to register `dest`.
 native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int) -> bool {
 	s := &vm.sched
+	trace_effect(vm, "Async", op, args)
 	set :: proc(vm: ^VM, dest: int, v: Val) -> bool {
 		f := &vm.frames[len(vm.frames) - 1]
 		vm.regs[f.base + dest] = v
