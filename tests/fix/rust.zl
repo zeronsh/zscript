@@ -1,0 +1,52 @@
+use std::collections::HashMap;
+
+#[derive(Debug, Clone)]
+struct Reading {
+    sensor: String,
+    value: f64,
+}
+
+enum Level {
+    Low,
+    Normal,
+    High,
+}
+
+impl Reading {
+    fn level(&self) -> Level {
+        if self.value < 10.0 {
+            Level::Low
+        } else if self.value > 50.0 {
+            Level::High
+        } else {
+            Level::Normal
+        }
+    }
+}
+
+fn parse_line(line: &str) -> Option<Reading> {
+    let parts: Vec<&str> = line.split(',').collect();
+    if parts.len() != 2 {
+        return None;
+    }
+    let value = parts[1].trim().parse::<f64>().ok()?;
+    Some(Reading { sensor: parts[0].to_string(), value })
+}
+
+fn main() {
+    let data = "a, 5.0\nb, 20.5\na, 60.0\nbad line\nc, 33.3";
+    let readings: Vec<Reading> = data.lines().filter_map(parse_line).collect();
+    let mut by_sensor: HashMap<String, Vec<f64>> = HashMap::new();
+    for r in &readings {
+        by_sensor.entry(r.sensor.clone()).or_insert_with(Vec::new).push(r.value);
+    }
+    let mut names: Vec<&String> = by_sensor.keys().collect();
+    names.sort();
+    for name in names {
+        let vals = &by_sensor[name];
+        let avg: f64 = vals.iter().sum::<f64>() / vals.len() as f64;
+        println!("{}: n={} avg={:.1}", name, vals.len(), avg);
+    }
+    let high = readings.iter().filter(|r| matches!(r.level(), Level::High)).count();
+    println!("high readings: {}", high);
+}

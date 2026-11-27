@@ -1,0 +1,51 @@
+type Reading
+    sensor: String
+    value: Float
+end
+
+type Level
+    Low
+    Normal
+    High
+end
+
+fn Reading.level(self) -> Level
+    if self.value < 10.0 then
+        Level.Low
+    else if self.value > 50.0 then
+        Level.High
+    else
+        Level.Normal
+    end
+end
+
+fn parse_line(line: String) -> Option<Reading>
+    parts: List<String> = line.split(",")
+    if parts.len() != 2 then
+        None
+    else
+        match parts[1].trim().toFloat() with
+            Some(value) then
+                Some(Reading({ sensor: parts[0], value }))
+            None then None
+        end
+    end
+end
+
+fn main()
+    data = "a, 5.0\nb, 20.5\na, 60.0\nbad line\nc, 33.3"
+    readings: List<Reading> = data.lines().filterMap(parse_line)
+    by_sensor: Map<String, List<Float>> = Map.new()
+    readings.each do |r|
+        by_sensor = by_sensor.update(r.sensor, vs => vs.push(r.value), [r.value])
+    end
+    names: List<String> = by_sensor.keys()
+    names = names.sort()
+    names.each do |name|
+        vals = by_sensor[name]
+        avg: Float = vals.sum() / vals.len().toFloat()
+        print("{name}: n={vals.len()} avg={avg:.1}")
+    end
+    high = readings.filter(r => r.level() == Level.High).len()
+    print("high readings: {high}")
+end

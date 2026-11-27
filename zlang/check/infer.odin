@@ -895,6 +895,50 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 				}
 			}
 		}
+		if name == "$try" && len(v.args) == 1 {
+			// `r?` (Rust) where a `Result`'s error should go on to the caller: Zlang raises it,
+			// `r.orFail()`
+			x := v.args[0]
+			xn := node(s, infer(c, x))
+			xs := expr_text(c, x)
+			if xn.kind == .Con && xn.name == "Result" {
+				d := rerr(c, "Z0111", Span{x.span.hi, e.span.hi}, "Zlang has no `?` operator: `%s.orFail()` raises the error to the caller", xs)
+				diag.with_fix(d, "write `.orFail()`", Span{x.span.hi, e.span.hi}, ".orFail()", .Machine)
+				e.v = syntax.Call_E{callee = syntax.new_expr(e.span, syntax.Field_E{object = x, name = "orFail", name_span = e.span})}
+				return infer(c, e, expected)
+			}
+			d := err(c, "Z0111", Span{x.span.hi, e.span.hi}, "Zlang has no `?` operator")
+			diag.with_help(d, "an `Option` gives its value to a `match`: `match %s with Some(v) then … None then … end`; a `Result` raises its error with `.orFail()`", xs)
+			return xn.kind == .Con && xn.name == "Option" && len(xn.args) == 1 ? xn.args[0] : s.t_error
+		}
+		if name == "$cast" && len(v.args) == 2 {
+			// `n as f64` (Rust, parse_binary): `n.toFloat()`, `x.toInt()`, or the value itself
+			x := v.args[0]
+			want := v.args[1].v.(syntax.Str_E).value
+			xn := node(s, infer(c, x))
+			method := ""
+			if xn.kind == .Con || xn.lit {
+				have := xn.lit ? "Int" : xn.name
+				switch {
+				case have == "Int" && want == "Float": method = "toFloat"
+				case have == "Float" && want == "Int": method = "toInt"
+				}
+			}
+			xs := expr_text(c, x)
+			#partial switch _ in x.v {
+			case syntax.Ident_E, syntax.Call_E, syntax.Field_E, syntax.Int_E, syntax.Float_E, syntax.Index_E:
+			case: xs = fmt.tprintf("(%s)", xs)
+			}
+			repl := method == "" ? expr_text(c, x) : fmt.tprintf("%s.%s()", xs, method)
+			d := rerr(c, "Z0103", Span{x.span.hi, e.span.hi}, "Zlang converts numbers with methods, not `as`: `%s`", repl)
+			diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Machine)
+			if method == "" {
+				e.v = x.v
+				return infer(c, e, expected)
+			}
+			e.v = syntax.Call_E{callee = syntax.new_expr(e.span, syntax.Field_E{object = x, name = method, name_span = v.callee.span})}
+			return infer(c, e, expected)
+		}
 		if name == "$index_compound" && len(v.args) == 4 {
 			// `t[k] op= x` (desugar_assign): on a map, `t.update(k, n => n op x, 0 op x)` (a missing
 			// key starts from zero: Python's `defaultdict(int)`, `Counter`); otherwise
@@ -1506,6 +1550,36 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 					e.v = outer
 				}
 			}
+			return infer(c, e), true
+		}
+	}
+	// `xs.iter()`, `.collect()`, `.clone()`, `s.to_string()` (Rust): a Zlang list is eager and
+	// every value immutable, so each is the value itself
+	if len(v.args) == 0 && (on.kind == .Var || (on.kind == .Con && (on.name == "List" || on.name == "String" || on.name == "Map" || on.name == "Set" || on.name == "Option"))) {
+		identity := false
+		switch f.name {
+		case "iter", "into_iter", "iter_mut", "collect", "cloned", "copied", "clone", "to_vec", "to_owned", "as_slice", "by_ref", "into", "as_ref", "deref":
+			identity = on.kind == .Con || !(f.name in c.methods)
+		case "to_string", "as_str", "toString":
+			identity = on.kind == .Con && on.name == "String"
+		}
+		// `.ok()` (Rust's Result to Option) on what is already an `Option`
+		if f.name == "ok" && on.kind == .Con && on.name == "Option" do identity = true
+		if f.name == "count" && on.kind == .Con && on.name == "List" && !identity {
+			// `.iter().count()` (Rust): the number of elements, `len()`
+			d := rerr(c, "Z0303", f.name_span, "`count` takes a condition; the number of elements is `.len()`")
+			diag.with_fix(d, "write `len`", f.name_span, "len", .Machine)
+			f.name = "len"
+			return try_method(c, e, v, f, ot)
+		}
+		if identity {
+			src := c.sink.sources[c.cur_file].text
+			dot := int(f.name_span.lo) - 1
+			for dot > 0 && src[dot] != '.' do dot -= 1
+			d := rerr(c, "Z0208", f.name_span, "`.%s()` is the value itself in Zlang: lists are eager and values don't change", f.name)
+			diag.with_fix(d, fmt.tprintf("remove `.%s()`", f.name), Span{u32(dot), e.span.hi}, "", .Machine)
+			e.v = f.object.v
+			e.span = f.object.span
 			return infer(c, e), true
 		}
 	}

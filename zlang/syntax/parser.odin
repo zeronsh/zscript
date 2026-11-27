@@ -35,6 +35,7 @@ Arrow_Block :: struct {
 }
 
 Parser :: struct {
+	fn_ret:       string,        // the enclosing function's result annotation, as written
 	extra_stmts:  [dynamic]Stmt, // more statements from one foreign statement (`[a, b] = xs`)
 	arrow_blocks: map[^Expr]Arrow_Block,
 	waitgroups:  map[string]bool, // Go `sync.WaitGroup` names: their calls go, a scope waits instead
@@ -153,6 +154,26 @@ parse_item :: proc(p: ^Parser) -> (Item, bool) {
 	t := peek(p)
 	#partial switch t.kind {
 	case .Hash:
+		if peek(p, 1).kind == .LBracket || (peek(p, 1).kind == .Bang && peek(p, 2).kind == .LBracket) {
+			// `#[derive(Debug, Clone)]`, `#![allow(…)]` (Rust): what they ask for is built in
+			// (printing, `==`, ordering and copying are derived for every type)
+			k := p.pos + 1
+			depth := 0
+			for k < len(p.toks) && p.toks[k].kind != .EOF {
+				if p.toks[k].kind == .LBracket do depth += 1
+				if p.toks[k].kind == .RBracket {
+					depth -= 1
+					if depth == 0 do break
+				}
+				k += 1
+			}
+			hi := p.toks[k].span.hi
+			if k + 1 < len(p.toks) && p.toks[k + 1].kind == .Newline do hi = p.toks[k + 1].span.hi
+			d := diag.error(p.sink, "Z0111", t.span, "Zlang has no attributes like this: printing, `==`, ordering and copying are derived for every type")
+			diag.with_fix(d, "remove the attribute", Span{t.span.lo, hi}, "", .Machine)
+			for p.pos <= k do advance(p)
+			return nil, false
+		}
 		advance(p)
 		name := expect(p, .Ident, "after `#`")
 		append(&p.attrs, text(p, name))
@@ -171,6 +192,22 @@ parse_item :: proc(p: ^Parser) -> (Item, bool) {
 		// function body flattens a callback, spec §2.4.)
 		d := diag.error(p.sink, "Z0111", t.span, "modules are imported as values: `name = import(\"path\")`")
 		diag.with_help(d, "inside a function body, `use` flattens a callback (`use Async.scope()`); at the top level, import a module with `name = import(\"path\")`")
+		if n1 := peek(p, 1); n1.kind == .Ident && (text(p, n1) == "std" || text(p, n1) == "core" || text(p, n1) == "alloc" || text(p, n1) == "System") {
+			// `use std::collections::HashMap;` (Rust), `using System.Linq;` (C#): the standard
+			// library is Zlang's prelude, always in scope
+			k := p.pos
+			for k < len(p.toks) && p.toks[k].kind != .Newline && p.toks[k].kind != .EOF do k += 1
+			hi := k < len(p.toks) && p.toks[k].kind == .Newline ? p.toks[k].span.hi : p.toks[k - 1].span.hi
+			diag.with_fix(d, "remove the import", Span{t.span.lo, hi}, "", .Machine)
+			// the line's `::` paths go with it (removed last: `d` points into the list)
+			for i := len(p.sink.diags) - 1; i >= 0; i -= 1 {
+				x := p.sink.diags[i]
+				if x.code == "Z0103" && x.span.lo > t.span.lo && x.span.hi <= hi {
+					ordered_remove(&p.sink.diags, i)
+					p.sink.error_count -= 1
+				}
+			}
+		}
 		skip_line(p)
 		return nil, false
 	case .Ident:
@@ -193,6 +230,18 @@ parse_item :: proc(p: ^Parser) -> (Item, bool) {
 			// importer
 			d := diag.error(p.sink, "Z0111", t.span, "Zlang has no `export`: a module's top-level names are what it exports")
 			diag.with_fix(d, "remove `export`", Span{t.span.lo, peek(p, 1).span.lo}, "")
+			advance(p)
+			return parse_item(p)
+		}
+		if text(p, t) == "impl" && (peek(p, 1).kind == .Upper || peek(p, 1).kind == .Lt) {
+			// `impl Reading { fn level(&self) … }` (Rust): functions of the type
+			if it, ok := rust_impl(p); ok do return it, true
+			return nil, false
+		}
+		if text(p, t) == "pub" && (peek(p, 1).kind == .Fn || (peek(p, 1).kind == .Ident && (text(p, peek(p, 1)) == "struct" || text(p, peek(p, 1)) == "enum" || text(p, peek(p, 1)) == "const"))) {
+			// `pub fn` (Rust): a module's top-level names are what it exports
+			d := diag.error(p.sink, "Z0111", t.span, "Zlang has no `pub`: a module's top-level names are what it exports")
+			diag.with_fix(d, "remove `pub`", Span{t.span.lo, peek(p, 1).span.lo}, "", .Machine)
 			advance(p)
 			return parse_item(p)
 		}
@@ -452,6 +501,9 @@ parse_fn :: proc(p: ^Parser, local: bool) -> ^Fn_Decl {
 		if python_def(p, f, start) do return f
 	}
 	stray_do(p, "a function")
+	saved_ret := p.fn_ret
+	p.fn_ret = f.ret_ann != nil ? p.src[f.ret_ann.span.lo - p.base:f.ret_ann.span.hi - p.base] : ""
+	defer p.fn_ret = saved_ret
 	brace_body := at(p, .LBrace) && (peek(p, 1).kind == .Newline || peek(p, 1).kind == .EOF)
 	open_brace: Token
 	brace_diag := -1
@@ -489,6 +541,25 @@ parse_params :: proc(p: ^Parser, close: Tok) -> [dynamic]Param {
 	skip_nl(p)
 	for !at(p, close) && !at(p, .EOF) {
 		t := peek(p)
+		if t.kind == .Amp && (peek(p, 1).kind == .Ident) {
+			// `&self`, `&mut self` (Rust): a method takes the value; one that changes it in
+			// place returns the new value instead (Z0133)
+			amp := advance(p)
+			mutable := at(p, .Ident) && text(p, peek(p)) == "mut" && peek(p, 1).kind == .Ident
+			hi := peek(p).span.lo
+			if mutable {
+				advance(p)
+				hi = peek(p).span.lo
+			}
+			if mutable {
+				e := diag.error(p.sink, "Z0133", Span{amp.span.lo, peek(p).span.hi}, "`&mut %s` changes the value in place, but Zlang values don't change", text(p, peek(p)))
+				diag.with_help(e, "return the new value, `{{ ...self, f: … }}`, and have the caller keep it: `x = x.m(…)`")
+			} else {
+				d := diag.error(p.sink, "Z0110", amp.span, "a parameter is the value itself: `%s`", text(p, peek(p)))
+				diag.with_fix(d, "remove `&`", Span{amp.span.lo, hi}, "", .Machine)
+			}
+			continue
+		}
 		if t.kind != .Ident {
 			d := diag.error(p.sink, "Z0110", t.span, "expected a parameter name, found %s", tok_text(t.kind))
 			if t.kind == .Upper do diag.with_help(d, "parameter names are lowercase; capitalized names are types and constructors")
@@ -1475,6 +1546,73 @@ py_class :: proc(p: ^Parser) -> (Item, bool) {
 	return td, true
 }
 
+// `impl T { … }` or `impl Trait for T { … }` (Rust): each `fn` is a function of `T`,
+// `fn T.m(self, …)`; the header and its closing brace go. A method taking `&mut self` changes
+// the value in place, which Zlang values don't (Z0133).
+@(private)
+rust_impl :: proc(p: ^Parser) -> (Item, bool) {
+	kw := advance(p)
+	if at(p, .Lt) {
+		// generic parameters, `impl<T>`
+		for !at(p, .Gt) && !at(p, .EOF) do advance(p)
+		accept(p, .Gt)
+	}
+	first := expect(p, .Upper, "after `impl`")
+	owner := text(p, first)
+	for at(p, .Lt) || at(p, .Gt) || at(p, .Upper) || at(p, .Comma) do advance(p) // `Foo<T>`
+	if at(p, .Ident) && text(p, peek(p)) == "for" {
+		advance(p)
+		ty := expect(p, .Upper, "after `for`")
+		owner = text(p, ty)
+		for at(p, .Lt) || at(p, .Gt) || at(p, .Upper) || at(p, .Comma) do advance(p)
+	}
+	if !at(p, .LBrace) {
+		skip_line(p)
+		return nil, false
+	}
+	open := advance(p)
+	d := diag.error(p.sink, "Z0132", kw.span, "Zlang has no `impl` blocks: `%s`'s functions are written `fn %s.m(self, …)`", owner, owner)
+	di := len(p.sink.diags) - 1
+	fx := diag.Fix{title = fmt.tprintf("write `fn %s.…`", owner), applicability = .Machine}
+	// the header line goes
+	hdr_hi := open.span.hi
+	if at(p, .Newline) do hdr_hi = peek(p).span.hi
+	append(&fx.edits, diag.Edit{Span{kw.span.lo, hdr_hi}, ""})
+	count := 0
+	for {
+		skip_nl(p)
+		if at(p, .RBrace) || at(p, .EOF) do break
+		if at(p, .Ident) && text(p, peek(p)) == "pub" {
+			pt := advance(p)
+			append(&fx.edits, diag.Edit{Span{pt.span.lo, peek(p).span.lo}, ""})
+		}
+		if !at(p, .Fn) {
+			// an associated type or constant
+			skip_line(p)
+			continue
+		}
+		it, ok := parse_item(p)
+		fd, isfn := it.(^Fn_Decl)
+		if !ok || !isfn do continue
+		fd.owner = owner
+		append(&fx.edits, diag.Edit{Span{fd.name_span.lo, fd.name_span.lo}, fmt.tprintf("%s.", owner)})
+		append(&p.extra_items, fd)
+		count += 1
+	}
+	close := expect(p, .RBrace, "to close the `impl` block")
+	close_hi := close.span.hi
+	if at(p, .Newline) do close_hi = peek(p).span.hi
+	ls := close.span.lo
+	for ls > p.base && (p.src[ls - p.base - 1] == ' ' || p.src[ls - p.base - 1] == '\t') do ls -= 1
+	append(&fx.edits, diag.Edit{Span{ls, close_hi}, ""})
+	append(&p.sink.diags[di].fixes, fx)
+	if count == 0 do return nil, false
+	// the first function is this item; the rest went to extra_items
+	last := p.extra_items[len(p.extra_items) - 1]
+	pop(&p.extra_items)
+	return last, true
+}
+
 // A parameter's source text (`x: float`), without the `self` a method's first one is.
 @(private)
 params_src_append :: proc(p: ^Parser, out: ^[dynamic]string, pr: Param) {
@@ -1538,6 +1676,79 @@ list_spread :: proc(p: ^Parser, open: Token) -> ^Expr {
 	if out == nil do return new_expr(span, List_E{})
 	out.span = span
 	return out
+}
+
+// `m.entry(k).or_insert_with(Vec::new).push(v)` and `*m.entry(k).or_insert(0) += n` (Rust's
+// HashMap entries): a map is updated in one step, `m = m.update(k, vs => vs.push(v), [v])`,
+// `m = m.update(k, c => c + n, n)`. False when `e` isn't one.
+@(private)
+entry_update :: proc(p: ^Parser, e: ^Expr) -> (Stmt, bool) {
+	chain :: proc(x: ^Expr) -> (m, k: ^Expr, ok: bool) {
+		c, isc := x.v.(Call_E)
+		if !isc do return
+		f, isf := c.callee.v.(Field_E)
+		if !isf || (f.name != "or_insert" && f.name != "or_insert_with" && f.name != "or_default") do return
+		inner, isi := f.object.v.(Call_E)
+		if !isi || len(inner.args) != 1 do return
+		ef, isef := inner.callee.v.(Field_E)
+		if !isef || ef.name != "entry" do return
+		return ef.object, inner.args[0], true
+	}
+	src :: proc(p: ^Parser, x: ^Expr) -> string {return p.src[x.span.lo - p.base:x.span.hi - p.base]}
+	repl := ""
+	value: ^Expr
+	target: ^Expr
+	span := e.span
+	if c, isc := e.v.(Call_E); isc && len(c.args) == 1 {
+		if f, isf := c.callee.v.(Field_E); isf && f.name == "push" {
+			if m, k, ok := chain(f.object); ok {
+				target = m
+				v := c.args[0]
+				repl = fmt.tprintf("%s = %s.update(%s, vs => vs.push(%s), [%s])", src(p, m), src(p, m), src(p, k), src(p, v), src(p, v))
+				lam := Lambda_E{}
+				append(&lam.params, Param{name = "$vs", span = v.span})
+				pc := Call_E{callee = new_expr(v.span, Field_E{object = new_expr(v.span, Ident_E{name = "$vs"}), name = "push", name_span = f.name_span})}
+				append(&pc.args, v)
+				lam.body = new_expr(v.span, pc)
+				first := List_E{}
+				append(&first.elems, v)
+				up := Call_E{callee = new_expr(span, Field_E{object = m, name = "update", name_span = f.name_span})}
+				append(&up.args, k, new_expr(v.span, lam), new_expr(v.span, first))
+				value = new_expr(span, up)
+			}
+		}
+	}
+	if value == nil {
+		#partial switch peek(p).kind {
+		case .PlusAssign, .MinusAssign:
+			m, k, ok := chain(e)
+			if !ok do return nil, false
+			op := advance(p)
+			n := parse_expr(p)
+			span = diag.span_join(e.span, n.span)
+			target = m
+			opch := op.kind == .PlusAssign ? "+" : "-"
+			first_src := opch == "+" ? src(p, n) : fmt.tprintf("-%s", src(p, n))
+			repl = fmt.tprintf("%s = %s.update(%s, c => c %s %s, %s)", src(p, m), src(p, m), src(p, k), opch, src(p, n), first_src)
+			lam := Lambda_E{}
+			append(&lam.params, Param{name = "$c", span = n.span})
+			lam.body = new_expr(n.span, Binary_E{op = op.kind == .PlusAssign ? .Plus : .Minus, lhs = new_expr(n.span, Ident_E{name = "$c"}), rhs = n})
+			first := n
+			if opch == "-" do first = new_expr(n.span, Unary_E{op = .Minus, operand = n})
+			up := Call_E{callee = new_expr(span, Field_E{object = m, name = "update", name_span = op.span})}
+			append(&up.args, k, new_expr(n.span, lam), first)
+			value = new_expr(span, up)
+		case:
+			return nil, false
+		}
+	}
+	if value == nil do return nil, false
+	// the whole statement, a `*` before it included
+	lo := span.lo
+	if lo > p.base && p.src[lo - p.base - 1] == '*' do lo -= 1
+	d := diag.error(p.sink, "Z0208", span, "Zlang updates a map entry with `update`: `%s`", repl)
+	diag.with_fix(d, "write the update", Span{lo, span.hi}, repl, .Machine)
+	return desugar_assign(p, target, value, span), true
 }
 
 // `[a, b] = xs` and `{ name, price } = item` (JavaScript's destructuring, Python's unpacking):
@@ -1721,6 +1932,30 @@ parse_block_ex :: proc(p: ^Parser, terms: Terminators, arm_mode: bool) -> ^Expr 
 		p.pending_return = 0
 		if pending > 0 do returns_before = returns_own - 1 // the `return` was consumed before a re-dispatch
 		s := parse_stmt(p)
+		if l, isl := s.(^Let_S); isl && strings.has_prefix(p.fn_ret, "Option") {
+			if c, isc := l.value.v.(Call_E); isc && len(c.args) == 1 {
+				if id, isid := c.callee.v.(Ident_E); isid && id.name == "$try" {
+					// `value = parse(x)?` (Rust) in a function that returns an `Option`: the
+					// rest of the block runs with the value, and a `None` returns `None`:
+					// `match parse(x) with Some(value) then … None then None end`
+					rest := parse_block_ex(p, terms, arm_mode)
+					m := Match_E{scrutinee = c.args[0]}
+					some := Ctor_P{name = "Some"}
+					append(&some.args, new_pat(l.name_span, Bind_P{name = l.name}))
+					append(&m.arms, Arm{pat = new_pat(l.name_span, some), body = rest}, Arm{pat = new_pat(l.name_span, Ctor_P{name = "None"}), body = new_expr(l.span, Ident_E{name = "None"})})
+					append(&b.stmts, new_expr(diag.span_join(l.span, rest.span), m))
+					ind := indent_text(p, p.toks[before])
+					close := peek(p)
+					e_src := p.src[c.args[0].span.lo - p.base:c.args[0].span.hi - p.base]
+					d := diag.error(p.sink, "Z0111", Span{c.args[0].span.hi, l.span.hi}, "Zlang has no `?` operator: a `match` takes the value, or returns `None`")
+					f := diag.Fix{title = "write the `match`", applicability = .Machine}
+					append(&f.edits, diag.Edit{l.span, fmt.tprintf("match %s with\n%s    Some(%s) then", e_src, ind, l.name)})
+					append(&f.edits, diag.Edit{Span{close.span.lo, close.span.lo}, fmt.tprintf("    None then None\n%send\n%s", ind, indent_text(p, close))})
+					append(&d.fixes, f)
+					break
+				}
+			}
+		}
 		if s != nil do append(&b.stmts, s)
 		if pending > 0 {
 			if x, isx := s.(^Expr); isx {
@@ -1859,6 +2094,7 @@ parse_stmt :: proc(p: ^Parser) -> Stmt {
 	}
 	start := p.pos
 	e := parse_expr(p)
+	if m, ok := entry_update(p, e); ok do return m
 	if at(p, .Assign) {
 		eq := advance(p)
 		v := parse_expr(p)
@@ -2055,6 +2291,17 @@ parse_binary :: proc(p: ^Parser, min_prec: int) -> ^Expr {
 			append(&c.args, rhs)
 			return new_expr(span, c)
 		}
+		if k == .Ident && text(p, peek(p)) == "as" && (peek(p, 1).kind == .Ident || peek(p, 1).kind == .Upper) && 14 >= min_prec {
+			// `n as f64` (Rust): a conversion; which one depends on the value's type, so the
+			// checker writes it (`n.toFloat()`, `x.toInt()`, or nothing)
+			as_tok := advance(p)
+			ty := advance(p)
+			span := diag.span_join(lhs.span, ty.span)
+			c := Call_E{callee = new_expr(as_tok.span, Ident_E{name = "$cast"})}
+			append(&c.args, lhs, new_expr(ty.span, Str_E{value = foreign_prim(text(p, ty))}))
+			lhs = new_expr(span, c)
+			continue
+		}
 		if k == .Ident && text(p, peek(p)) == "is" && 4 >= min_prec {
 			// `x is None`, `x is not None` (Python): Zlang compares values with `==` and `!=`
 			is_tok := peek(p)
@@ -2127,6 +2374,14 @@ parse_binary :: proc(p: ^Parser, min_prec: int) -> ^Expr {
 parse_unary :: proc(p: ^Parser, min_prec: int) -> ^Expr {
 	t := peek(p)
 	#partial switch t.kind {
+	case .Star:
+		// `*m.entry(k).or_insert(0) += 1`, `*p` (Rust, C): a dereference is the value itself
+		if peek(p, 1).kind == .Ident && t.span.hi == peek(p, 1).span.lo {
+			advance(p)
+			d := diag.error(p.sink, "Z0103", t.span, "Zlang has no dereference: a value is used as it is")
+			diag.with_fix(d, "remove `*`", t.span, "", .Machine)
+			return parse_unary(p, min_prec)
+		}
 	case .Amp:
 		// `&x` (Go, C, Rust): Zlang passes values; a `WaitGroup` argument goes altogether
 		advance(p)
@@ -2210,7 +2465,37 @@ parse_postfix :: proc(p: ^Parser) -> ^Expr {
 				continue
 			}
 			name := expect_field_name(p, "after `.`")
-			e = new_expr(diag.span_join(e.span, name.span), Field_E{object = e, name = text(p, name), name_span = name.span})
+			fname := text(p, name)
+			if at(p, .Colon) && peek(p, 1).kind == .Colon && peek(p, 2).kind == .Lt {
+				// `s.parse::<f64>()`, `collect::<Vec<_>>()` (Rust's turbofish): the type is
+				// known from the value, or the method says it (`toFloat`)
+				c1 := advance(p)
+				advance(p)
+				advance(p)
+				ty_lo := peek(p).span.lo
+				depth := 1
+				for !at(p, .EOF) {
+					if at(p, .Lt) do depth += 1
+					if at(p, .Gt) {
+						depth -= 1
+						if depth == 0 do break
+					}
+					advance(p)
+				}
+				ty := strings.trim_space(p.src[ty_lo - p.base:peek(p).span.lo - p.base])
+				gt := advance(p)
+				repl_name := fname
+				if fname == "parse" {
+					switch foreign_prim(ty) {
+					case "Float": repl_name = "toFloat"
+					case "Int":   repl_name = "toInt"
+					}
+				}
+				d := diag.error(p.sink, "Z0110", Span{c1.span.lo, gt.span.hi}, "Zlang has no turbofish: %s", repl_name != fname ? fmt.tprintf("`%s` gives the `%s`", repl_name, foreign_prim(ty)) : "the type is inferred")
+				diag.with_fix(d, fmt.tprintf("write `.%s`", repl_name), Span{name.span.lo, gt.span.hi}, repl_name, .Machine)
+				fname = repl_name
+			}
+			e = new_expr(diag.span_join(e.span, name.span), Field_E{object = e, name = fname, name_span = name.span})
 		case .LParen:
 			open := advance(p)
 			c := Call_E{callee = e}
@@ -2279,6 +2564,14 @@ parse_postfix :: proc(p: ^Parser) -> ^Expr {
 			}
 			close := expect(p, .RParen, "to close the argument list")
 			e = new_expr(diag.span_join(e.span, close.span), c)
+		case .Question:
+			// `f()?` (Rust): propagate a failure; a `?` with a space before it is a hole
+			q := peek(p)
+			if q.span.lo != e.span.hi do return e
+			advance(p)
+			c := Call_E{callee = new_expr(q.span, Ident_E{name = "$try"})}
+			append(&c.args, e)
+			e = new_expr(diag.span_join(e.span, q.span), c)
 		case .LBracket:
 			open := advance(p)
 			if at(p, .Colon) || slice_ahead(p) {
@@ -2694,6 +2987,10 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 		if w == "make" && peek(p, 1).kind == .LParen {
 			if m := go_make(p); m != nil do return m
 		}
+		if peek(p, 1).kind == .Bang && t.span.hi == peek(p, 1).span.lo && (peek(p, 2).kind == .LParen || peek(p, 2).kind == .LBracket) {
+			// `println!(…)`, `vec![…]`, `format!(…)` (Rust's macros)
+			if m := rust_macro(p); m != nil do return m
+		}
 		switch w {
 		case "null", "nil", "undefined", "None_":
 			d := diag.error(p.sink, "Z0111", t.span, "Zlang has no `%s`: absence is `None` (of type `Option<T>`)", w)
@@ -2710,7 +3007,7 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 	case .Upper:
 		advance(p)
 		name, span := qualified_ctor(p, t)
-		if at(p, .LBrace) && peek(p).span.lo == span.hi && (peek(p, 1).kind == .RBrace || ((peek(p, 1).kind == .Upper || peek(p, 1).kind == .Ident) && peek(p, 2).kind == .Colon)) {
+		if at(p, .LBrace) && ((peek(p).span.lo == span.hi && peek(p, 1).kind == .RBrace) || ((peek(p, 1).kind == .Upper || peek(p, 1).kind == .Ident) && peek(p, 2).kind == .Colon && peek(p, 3).kind != .Newline)) {
 			// `Person{Name: x, Age: 3}` (Go, Rust): a typed record is built `Person({ name: x, age: 3 })`
 			return foreign_struct_literal(p, t, name, span)
 		}
@@ -2762,6 +3059,29 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 		skip_nl(p)
 		lam.body = parse_expr(p)
 		return new_expr(diag.span_join(t.span, lam.body.span), lam)
+	case .Pipe:
+		// `|r| r.value`, `|a, b| a + b`, `|x| { … }` (Rust's closures): `x => …`
+		open := advance(p)
+		lam := Lambda_E{}
+		names := make([dynamic]string, context.temp_allocator)
+		for at(p, .Ident) || at(p, .Amp) {
+			if accept(p, .Amp) do continue
+			n := advance(p)
+			append(&lam.params, Param{name = text(p, n), span = n.span})
+			append(&names, text(p, n))
+			if at(p, .Colon) {
+				advance(p)
+				lam.params[len(lam.params) - 1].ann = parse_type(p)
+			}
+			if !accept(p, .Comma) do break
+		}
+		close := expect(p, .Pipe, "to close the closure's parameters")
+		params := strings.join(names[:], ", ", context.temp_allocator)
+		if blk := arrow_body(p, &lam, open.span.lo, params); blk != nil do return blk
+		head := len(names) == 1 ? fmt.tprintf("%s =>", names[0]) : fmt.tprintf("(%s) =>", params)
+		d := diag.error(p.sink, "Z0110", Span{open.span.lo, close.span.hi}, "a lambda is written `%s …`", head)
+		diag.with_fix(d, fmt.tprintf("write `%s`", head), Span{open.span.lo, close.span.hi}, head, .Machine)
+		return new_expr(diag.span_join(open.span, lam.body.span), lam)
 	case .Dot:
 		// `.name` accessor function
 		advance(p)
@@ -3644,6 +3964,201 @@ foreign_type_name :: proc(w: string) -> string {
 	return m == w ? "" : m
 }
 
+// Rust's macros at the cursor (`name!(…)`): `println!`/`print!`/`eprintln!` as `print` of the
+// interpolated text, `format!` as that text, `vec![…]` as the list, `assert!`, `assert_eq!`,
+// `assert_ne!`, `panic!`, and `matches!(x, P)` as `match x with P then true _ then false end`.
+// Nil for any other.
+@(private)
+rust_macro :: proc(p: ^Parser) -> ^Expr {
+	name_tok := peek(p)
+	name := text(p, name_tok)
+	switch name {
+	case "println", "print", "eprintln", "eprint", "format", "panic", "vec", "assert", "assert_eq", "assert_ne", "matches", "write", "writeln":
+	case: return nil
+	}
+	if name == "write" || name == "writeln" do return nil
+	advance(p)
+	bang := advance(p)
+	open := advance(p)
+	close_kind: Tok = open.kind == .LBracket ? .RBracket : .RParen
+	src :: proc(p: ^Parser, x: ^Expr) -> string {return p.src[x.span.lo - p.base:x.span.hi - p.base]}
+	if name == "vec" {
+		l := List_E{}
+		texts := make([dynamic]string, context.temp_allocator)
+		skip_nl(p)
+		for !at(p, close_kind) && !at(p, .EOF) {
+			x := parse_expr(p)
+			append(&l.elems, x)
+			append(&texts, src(p, x))
+			skip_nl(p)
+			if !accept(p, .Comma) do break
+			skip_nl(p)
+		}
+		close := expect(p, close_kind, "to close `vec!`")
+		span := diag.span_join(name_tok.span, close.span)
+		repl := fmt.tprintf("[%s]", strings.join(texts[:], ", ", context.temp_allocator))
+		d := diag.error(p.sink, "Z0111", Span{name_tok.span.lo, bang.span.hi}, "a list is written `[…]`")
+		diag.with_fix(d, fmt.tprintf("write `%s`", repl), span, repl, .Machine)
+		return new_expr(span, l)
+	}
+	if name == "matches" {
+		x := parse_expr(p)
+		expect(p, .Comma, "after the value `matches!` tests")
+		pat_lo := peek(p).span.lo
+		pat := parse_pattern(p)
+		pat_src := p.src[pat_lo - p.base:prev_span(p).hi - p.base]
+		close := expect(p, close_kind, "to close `matches!`")
+		span := diag.span_join(name_tok.span, close.span)
+		// a constructor without fields is tested with `==` (equality is derived); anything else
+		// needs the `match`, one arm per line
+		repl := ""
+		cp, is_ctor := pat.v.(Ctor_P)
+		if is_ctor && len(cp.args) == 0 {
+			repl = fmt.tprintf("%s == %s", src(p, x), pat_src)
+		} else {
+			ind := indent_text(p, name_tok)
+			repl = fmt.tprintf("match %s with\n%s    %s then true\n%s    _ then false\n%send", src(p, x), ind, pat_src, ind, ind)
+		}
+		d := diag.error(p.sink, "Z0111", Span{name_tok.span.lo, bang.span.hi}, "Zlang has no `matches!`: write `%s`", repl)
+		diag.with_fix(d, "write the `match`", span, repl, .Machine)
+		m := Match_E{scrutinee = x}
+		append(&m.arms, Arm{pat = pat, body = new_expr(span, Bool_E{value = true})}, Arm{pat = new_pat(span, Wild_P{}), body = new_expr(span, Bool_E{value = false})})
+		return new_expr(span, m)
+	}
+	args := make([dynamic]^Expr, context.temp_allocator)
+	skip_nl(p)
+	for !at(p, close_kind) && !at(p, .EOF) {
+		append(&args, parse_expr(p))
+		skip_nl(p)
+		if !accept(p, .Comma) do break
+		skip_nl(p)
+	}
+	close := expect(p, close_kind, "to close the macro call")
+	span := diag.span_join(name_tok.span, close.span)
+	zl := ""
+	switch name {
+	case "println", "print":    zl = "print"
+	case "eprintln", "eprint":  zl = "eprint"
+	case "panic":               zl = "panic"
+	case "assert":              zl = "assert"
+	case "assert_eq":           zl = "assertEq"
+	case "assert_ne":           zl = "assertNe"
+	}
+	// the format string, its `{}` holes filled with the arguments (`{:.1}` keeps its spec)
+	text_arg := ""
+	text_expr: ^Expr
+	rest := 0
+	if (name != "assert" && name != "assert_eq" && name != "assert_ne") && len(args) > 0 {
+		lit, isl := args[0].v.(Str_E)
+		raw := p.src[args[0].span.lo - p.base:args[0].span.hi - p.base]
+		if isl || strings.has_prefix(raw, "\"") {
+			_ = lit
+			b := strings.builder_make(context.temp_allocator)
+			parts := make([dynamic]^Expr)
+			lit_b := strings.builder_make(context.temp_allocator)
+			inner := len(raw) >= 2 ? raw[1:len(raw) - 1] : ""
+			next := 1
+			strings.write_byte(&b, '"')
+			for i := 0; i < len(inner); i += 1 {
+				ch := inner[i]
+				if ch == '{' && i + 1 < len(inner) && inner[i + 1] == '{' {
+					strings.write_string(&b, "\\{")
+					strings.write_byte(&lit_b, '{')
+					i += 1
+					continue
+				}
+				if ch == '}' && i + 1 < len(inner) && inner[i + 1] == '}' {
+					strings.write_byte(&b, '}')
+					strings.write_byte(&lit_b, '}')
+					i += 1
+					continue
+				}
+				if ch == '{' {
+					j := i + 1
+					for j < len(inner) && inner[j] != '}' do j += 1
+					hole := inner[i + 1:j]
+					hname, spec := hole, ""
+					if c := strings.index_byte(hole, ':'); c >= 0 {
+						hname, spec = hole[:c], hole[c + 1:]
+					}
+					arg: ^Expr
+					arg_src := hname
+					if hname == "" {
+						if next < len(args) {
+							arg = args[next]
+							arg_src = src(p, arg)
+							next += 1
+						}
+					} else {
+						arg = new_expr(args[0].span, Ident_E{name = strings.clone(hname)})
+					}
+					if arg == nil do return nil
+					if strings.builder_len(lit_b) > 0 {
+						append(&parts, new_expr(args[0].span, Str_E{value = strings.clone(strings.to_string(lit_b))}))
+						strings.builder_reset(&lit_b)
+					}
+					if spec != "" {
+						c := Call_E{callee = new_expr(args[0].span, Ident_E{name = "format_value"})}
+						append(&c.args, arg, new_expr(args[0].span, Str_E{value = strings.clone(spec)}))
+						append(&parts, new_expr(arg.span, c))
+						fmt.sbprintf(&b, "{{%s:%s}}", arg_src, spec)
+					} else {
+						append(&parts, arg)
+						fmt.sbprintf(&b, "{{%s}}", arg_src)
+					}
+					i = j
+					continue
+				}
+				if ch == '\\' && i + 1 < len(inner) {
+					strings.write_string(&b, inner[i:i + 2])
+					switch inner[i + 1] {
+					case 'n': strings.write_byte(&lit_b, '\n')
+					case 't': strings.write_byte(&lit_b, '\t')
+					case: strings.write_byte(&lit_b, inner[i + 1])
+					}
+					i += 1
+					continue
+				}
+				strings.write_byte(&b, ch)
+				strings.write_byte(&lit_b, ch)
+			}
+			strings.write_byte(&b, '"')
+			if strings.builder_len(lit_b) > 0 do append(&parts, new_expr(args[0].span, Str_E{value = strings.clone(strings.to_string(lit_b))}))
+			text_arg = strings.to_string(b)
+			if len(parts) == 1 {
+				if _, iss := parts[0].v.(Str_E); iss do text_expr = parts[0]
+			}
+			if text_expr == nil do text_expr = new_expr(args[0].span, Interp_E{parts = parts})
+			rest = next
+		}
+	}
+	repl := ""
+	out: ^Expr
+	if name == "format" {
+		if text_expr == nil do return nil
+		repl = text_arg
+		out = text_expr
+	} else {
+		call_args := make([dynamic]string, context.temp_allocator)
+		c := Call_E{callee = new_expr(name_tok.span, Ident_E{name = zl})}
+		if text_expr != nil {
+			append(&call_args, text_arg)
+			append(&c.args, text_expr)
+		} else {
+			for a in args {
+				append(&call_args, src(p, a))
+				append(&c.args, a)
+			}
+		}
+		_ = rest
+		repl = fmt.tprintf("%s(%s)", zl, strings.join(call_args[:], ", ", context.temp_allocator))
+		out = new_expr(span, c)
+	}
+	d := diag.error(p.sink, "Z0111", Span{name_tok.span.lo, bang.span.hi}, "Zlang has no macros: write `%s`", repl)
+	diag.with_fix(d, "write it as a call", span, repl, .Machine)
+	return out
+}
+
 // `make(chan T, n)`, `make(chan T)`, `make(map[K]V)`, `make([]T, 0)` (Go): `Channel.bounded(n)`,
 // `Channel.new()`, `[:]`, `[]`. Nil (nothing consumed) for any other `make`.
 @(private)
@@ -3829,6 +4344,15 @@ go_type :: proc(p: ^Parser) -> ^Type_Expr {
 	}
 	src :: proc(p: ^Parser, te: ^Type_Expr) -> string {return p.src[te.span.lo - p.base:te.span.hi - p.base]}
 	#partial switch t.kind {
+	case .Amp:
+		// `&str`, `&mut Vec<T>` (Rust): a borrow is the value itself here
+		advance(p)
+		if at(p, .Ident) && text(p, peek(p)) == "mut" do advance(p)
+		inner := parse_type(p)
+		d := diag.error(p.sink, "Z0130", t.span, "a parameter is the value itself: no `&`")
+		diag.with_fix(d, "remove `&`", Span{t.span.lo, inner.span.lo}, "", .Machine)
+		inner.span = diag.span_join(t.span, inner.span)
+		return inner
 	case .Star:
 		// a pointer: Zlang passes values (and shares through `Ref`)
 		advance(p)
@@ -3838,7 +4362,17 @@ go_type :: proc(p: ^Parser) -> ^Type_Expr {
 		inner.span = span
 		return inner
 	case .LBracket:
-		if peek(p, 1).kind != .RBracket do return nil
+		if peek(p, 1).kind != .RBracket {
+			// `[T]` (Rust's slice): a list
+			if !(peek(p, 1).kind == .Upper || peek(p, 1).kind == .Ident) do return nil
+			advance(p)
+			inner := parse_type(p)
+			close := expect(p, .RBracket, "to close the slice type")
+			span := diag.span_join(t.span, close.span)
+			repl := fmt.tprintf("List<%s>", src(p, inner))
+			report(p, span, fmt.tprintf("a list type is written `%s`", repl), repl)
+			return named("List", span, inner)
+		}
 		advance(p)
 		advance(p)
 		inner := parse_type(p)
@@ -5071,10 +5605,16 @@ foreign_struct_literal :: proc(p: ^Parser, t: Token, name: string, span: Span) -
 			if k > 1 && k < len(fname) do k -= 1
 			fname = fmt.aprintf("%s%s", strings.to_lower(fname[:k], context.temp_allocator), fname[k:])
 		}
-		expect(p, .Colon, "after the field name")
-		v := parse_expr(p)
-		append(&r.fields, Field_Init{name = fname, span = f.span, value = v})
-		append(&parts, fmt.tprintf("%s: %s", fname, src(p, v)))
+		if !at(p, .Colon) && (at(p, .Comma) || at(p, .RBrace) || at(p, .Newline)) {
+			// `Reading { sensor, value }` (Rust's shorthand): the variable of that name
+			append(&r.fields, Field_Init{name = fname, span = f.span, value = new_expr(f.span, Ident_E{name = text(p, f)})})
+			append(&parts, fname)
+		} else {
+			expect(p, .Colon, "after the field name")
+			v := parse_expr(p)
+			append(&r.fields, Field_Init{name = fname, span = f.span, value = v})
+			append(&parts, fmt.tprintf("%s: %s", fname, src(p, v)))
+		}
 		skip_nl(p)
 		if !accept(p, .Comma) do break
 		skip_nl(p)

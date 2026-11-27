@@ -417,7 +417,13 @@ lex_punct :: proc(l: ^Lexer) {
 	case '{': one(l, .LBrace, 1)
 	case '}': one(l, .RBrace, 1)
 	case ',': one(l, .Comma, 1)
-	case ':': one(l, .Colon, 1)
+	case ':':
+		if c1 == ':' && (c2 == '_' || (c2 >= 'a' && c2 <= 'z') || (c2 >= 'A' && c2 <= 'Z')) {
+			// `Level::High`, `HashMap::new()` (Rust, C++): a path is written with `.`
+			foreign_op(l, s, 2, "Zlang's paths use `.`, not `::`", ".", .Dot)
+		} else {
+			one(l, .Colon, 1)
+		}
 	case '?': one(l, .Question, 1)
 	case '#': one(l, .Hash, 1)
 	case '.':
