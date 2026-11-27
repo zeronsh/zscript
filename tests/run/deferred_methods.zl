@@ -5,6 +5,7 @@ fn total(items)
     n = list_len(items)
     doubled.sum() + n
 end
+
 fn main()
     print(total([1, 2, 3]))
 end

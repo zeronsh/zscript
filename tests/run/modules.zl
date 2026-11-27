@@ -1,6 +1,7 @@
 geo = import("lib/geometry")
 
 type Celsius = distinct Float
+
 type Pair = (Int, String)
 
 fn label(p: Pair)

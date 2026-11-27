@@ -42,5 +42,9 @@ done
 for f in examples/*.zl; do
   if [[ "$($ZL run "$f" 2>&1)" == "$($ZL run "$f" --engine t0 2>&1)" ]]; then pass=$((pass+1)); echo "PASS $f (vm == t0)"; else fail=$((fail+1)); echo "FAIL $f (vm != t0)"; fi
 done
+# the repo's own Zlang is canonical, and formatting is idempotent
+for f in std/prelude.zl examples/*.zl tests/run/*.zl tests/run/*/*.zl; do
+  if $ZL fmt "$f" --check >/dev/null; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $f (not canonical: zl fmt $f)"; fi
+done
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]

@@ -4,6 +4,7 @@ package main
 
 import "../check"
 import "../diag"
+import "../format"
 import "../syntax"
 import "../t0"
 import "../zvm"
@@ -32,6 +33,7 @@ usage:
   zl type  <file.zl>:<line>:<col> [--json] type of the innermost expression at a position
   zl diff  <old.zl> <new.zl> | <file.zl> --git REV
                                            signature and authority (effects) changes, for review
+  zl fmt   <file.zl>… [--check|--stdout]   rewrite in the canonical layout (no options, idempotent)
   zl explain <CODE>                        explanation and idiomatic fix for a diagnostic code
   zl codes [--json]                        list every diagnostic code
   zl idioms                                the canonical style guide (one way to do each thing)
@@ -171,7 +173,7 @@ main :: proc() {
 	positional: [dynamic]string
 	for i := 1; i < len(args); i += 1 {
 		a := args[i]
-		if a == "--json" do continue
+		if a == "--json" || a == "--check" || a == "--stdout" do continue
 		if a == "--allow" && i + 1 < len(args) {
 			allow_set = true
 			for x in strings.split(args[i + 1], ",") do if x != "" do append(&allow_list, strings.trim_space(x))
@@ -237,6 +239,8 @@ main :: proc() {
 		os.exit(cmd_codes(json))
 	case "diff":
 		os.exit(cmd_diff(positional[:], json))
+	case "fmt":
+		os.exit(cmd_fmt(positional[:], slice.contains(args, "--check"), slice.contains(args, "--stdout")))
 	case "idioms":
 		fmt.print(IDIOMS)
 	case "version", "--version":
@@ -700,6 +704,43 @@ cmd_sig :: proc(args: []string, json: bool) -> int {
 		}
 	}
 	return s.sink.error_count > 0 ? 1 : 0
+}
+
+// ---------------------------------------------------------------- fmt
+
+// `zl fmt file.zl…` rewrites files in the canonical layout; `--check` only reports.
+cmd_fmt :: proc(args: []string, check_only, to_stdout: bool) -> int {
+	if len(args) == 0 {
+		fmt.eprintln("usage: zl fmt <file.zl>… [--check] [--stdout]")
+		return 2
+	}
+	unformatted := 0
+	for path in args {
+		data, err := os.read_entire_file(path, context.allocator)
+		if err != nil {
+			fmt.eprintf("error: cannot read `%s`\n", path)
+			return 2
+		}
+		out, ok := format.format_source(string(data))
+		if !ok {
+			fmt.eprintf("%s: has lexical errors; run `zl check` first\n", path)
+			unformatted += 1
+			continue
+		}
+		if to_stdout {
+			fmt.print(out)
+			continue
+		}
+		if out == string(data) do continue
+		unformatted += 1
+		if check_only {
+			fmt.printf("%s: not in canonical form (run `zl fmt %s`)\n", path, path)
+		} else {
+			_ = os.write_entire_file(path, transmute([]u8)out)
+			fmt.printf("formatted %s\n", path)
+		}
+	}
+	return check_only && unformatted > 0 ? 1 : 0
 }
 
 // ---------------------------------------------------------------- capability diff
