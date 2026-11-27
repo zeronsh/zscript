@@ -1,0 +1,26 @@
+-- expect-exit: 70
+-- expect-defect: Z0904
+-- expect-stderr: handled by MemStore at tests/run/trace_handlers.zl:21:5
+-- A defect inside a handler clause shows which handler ran it and where it was installed
+-- (spec §20.5), in both engines.
+effect Store
+    get(key: String) -> Int
+end
+
+handler MemStore: Store
+    fn get(key)
+        if key == "boom" then panic("no such key: {key}") else 1 end
+    end
+end
+
+fn lookup(k: String) -> Int ! {Store}
+    Store.get(k)
+end
+
+fn main()
+    handle
+        print(lookup("a"))
+        print(lookup("boom"))
+    with MemStore
+    end
+end

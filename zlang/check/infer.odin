@@ -1664,7 +1664,8 @@ infer_handle :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Handle_E) -> Type_
 			continue
 		}
 		hd := h.decl
-		hn := hd.effect.v.(syntax.Named_T)
+		hn, is_named := hd.effect.v.(syntax.Named_T)
+		if !is_named do continue // the parser reported it
 		sch := instantiate(s, h.scheme, c.level)
 		sn := node(s, sch)
 		if len(sn.args) < 5 do continue

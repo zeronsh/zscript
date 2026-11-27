@@ -1,0 +1,13 @@
+-- expect-codes: Z0110
+-- `handler X for Effect` (Rust's `impl ... for`) is reported with a machine fix to `:`;
+-- it used to crash the checker.
+effect Store
+    get(key: String) -> Int
+end
+
+handler MemStore for Store
+    fn get(_key) 1 end
+end
+
+fn main()
+end

@@ -90,6 +90,7 @@ Env :: struct {
 	call_span: diag.Span,
 	fn_name:   string, // a function's own environment: its name, for stack traces
 	fiber_root: bool,  // the environment a fiber's body started in: its stack ends here
+	handled_by: ^Instance, // a clause's environment: the handler that runs it (traces)
 }
 
 Caps :: struct {
@@ -106,6 +107,9 @@ Instance :: struct {
 	clause_caps:  ^Caps, // capabilities the clauses see (deep handler: outer + siblings)
 	native:       bool,
 	fns:          map[string]Value, // a handler value's operations (closures), spec §4.4
+	name:         string,    // a named handler's name ("" for inline clauses)
+	site:         diag.Span, // where it was installed, for traces (§20.5)
+	site_file:    int,
 }
 
 lookup_cap :: proc(caps: ^Caps, effect: string) -> ^Instance {

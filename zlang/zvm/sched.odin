@@ -102,7 +102,15 @@ new_fiber :: proc(vm: ^VM, body: ^Clo_O) -> ^Fiber {
 	// frame of the program's own code (not the prelude's `Async.spawn`)
 	for i := len(vm.frames) - 1; i >= 0; i -= 1 {
 		f := &vm.frames[i]
-		if f.proto == nil || f.proto.file == 0 do continue
+		if f.proto == nil do continue
+		if f.proto.file == 0 {
+			if f.tail_file != 0 {
+				// the program called the prelude in tail position: that call is the spawn site
+				fb.spawn_span, fb.spawn_file = f.tail_span, f.tail_file
+				break
+			}
+			continue
+		}
 		if pc := f.pc - 1; pc >= 0 && pc < len(f.proto.spans) do fb.spawn_span = f.proto.spans[pc]
 		fb.spawn_file = f.proto.file
 		break

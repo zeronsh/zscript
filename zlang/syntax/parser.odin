@@ -435,10 +435,24 @@ parse_handler_decl :: proc(p: ^Parser) -> ^Handler_Decl {
 		hd.params = parse_params(p, .RParen)
 		expect(p, .RParen, "to close the handler parameters")
 	}
-	expect(p, .Colon, "followed by the effect this handler implements (`handler Name: Effect`)")
+	if at(p, .Ident) && text(p, peek(p)) == "for" {
+		// `handler MemStore for Store` (Rust's `impl … for`): Zlang writes `handler MemStore: Store`
+		f := advance(p)
+		d := diag.error(p.sink, "Z0110", f.span, "a handler names its effect after a colon: `handler %s: Effect`", hd.name)
+		diag.with_fix(d, "write `:`", diag.Span{name.span.hi, f.span.hi}, ":", .Machine)
+	} else {
+		expect(p, .Colon, "followed by the effect this handler implements (`handler Name: Effect`)")
+	}
 	hd.effect = parse_type(p)
 	eff_name := ""
-	if n, ok := hd.effect.v.(Named_T); ok do eff_name = n.name
+	if n, ok := hd.effect.v.(Named_T); ok {
+		eff_name = n.name
+	} else {
+		diag.error(p.sink, "Z0110", hd.effect.span, "a handler implements an effect, named with a capital: `handler %s: Store`", hd.name)
+		te := new(Type_Expr)
+		te^ = Type_Expr{span = hd.effect.span, v = Named_T{name = "?"}}
+		hd.effect = te
+	}
 	// initialization: statements before the first clause
 	init := Block_E{}
 	init_start := peek(p).span

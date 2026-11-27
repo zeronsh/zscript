@@ -1,6 +1,6 @@
 -- expect-exit: 70
 -- expect-defect: Z0902
--- expect-stderr: in a fiber spawned at tests/run/stack_trace.zl:23:5
+-- expect-stderr: in a fiber spawned at tests/run/stack_trace.zl:24:9
 -- A defect in a spawned fiber shows its stack and where the fiber was spawned (spec §20.5).
 type ConfigError
     Missing(String)

@@ -33,6 +33,9 @@ Inst :: struct {
 	native:      bool,
 	host:        Host_Fn, // embedding: a host-implemented effect
 	host_ctx:    rawptr,
+	name:        string,    // a named handler's name ("" for inline clauses)
+	site:        diag.Span, // where it was installed (its `handle`), for traces
+	site_file:   int,
 }
 
 // The embedding ABI's value (C layout): scalars and strings cross the boundary by value.
@@ -146,6 +149,11 @@ Frame :: struct {
 	stop:       bool, // returning from this frame ends the current `run`
 	fiber_root: bool, // the bottom frame of a fiber
 	cleanup:    ^Clo_O, // `ensure`: runs when this frame is left (return, unwind, cancel)
+	handled_by: ^Inst,  // a clause's frame: the handler instance that runs it (traces, §20.5)
+	// the program's call that this prelude frame replaced by a tail call (`Async.spawn(…)` at
+	// the end of a block): where a spawn or a defect in it is reported
+	tail_span:  diag.Span,
+	tail_file:  int,
 }
 
 Cont_O :: struct {
@@ -374,17 +382,28 @@ fail :: proc(vm: ^VM, code: string, format: string, args: ..any) {
 		// report at the innermost frame of user code: a defect inside a prelude function
 		// (file 0) is the caller's mistake, so point at the call
 		fi := n - 1
+		tail_site := false
 		for i := n - 1; i >= 0; i -= 1 {
 			if vm.frames[i].proto.file != 0 {
 				fi = i
 				break
 			}
+			if vm.frames[i].tail_file != 0 {
+				// the program called this prelude function in tail position: point at that call
+				fi = i
+				tail_site = true
+				break
+			}
 		}
 		f := &vm.frames[fi]
 		pc := max(f.pc - 1, 0)
-		if fi == n - 1 && pc < len(f.proto.spans) do span = f.proto.spans[pc]
-		else if fi < n - 1 && f.pc - 1 >= 0 && f.pc - 1 < len(f.proto.spans) do span = f.proto.spans[f.pc - 1]
-		file = f.proto.file
+		if tail_site {
+			span, file = f.tail_span, f.tail_file
+		} else {
+			if fi == n - 1 && pc < len(f.proto.spans) do span = f.proto.spans[pc]
+			else if fi < n - 1 && f.pc - 1 >= 0 && f.pc - 1 < len(f.proto.spans) do span = f.proto.spans[f.pc - 1]
+			file = f.proto.file
+		}
 	}
 	vm.defect = Defect{code = code, message = fmt.aprintf(format, ..args), span = span, file = file}
 	d := &vm.defect.?
@@ -395,13 +414,28 @@ fail :: proc(vm: ^VM, code: string, format: string, args: ..any) {
 vm_trace :: proc(vm: ^VM) -> [dynamic]Trace_Frame {
 	out := make([dynamic]Trace_Frame)
 	n := len(vm.frames)
+	lambda_at: diag.Span
+	lambda_file := -1
 	for i := n - 1; i >= 0 && len(out) < TRACE_LIMIT; i -= 1 {
 		f := &vm.frames[i]
-		if f.proto == nil || f.proto.name == "<lambda>" || f.proto.file == 0 do continue // prelude internals are noise here
+		if f.proto == nil do continue
 		pc := max(f.pc - 1, 0)
 		span: diag.Span
 		if pc < len(f.proto.spans) do span = f.proto.spans[pc]
-		append(&out, Trace_Frame{name = f.proto.name, span = span, file = f.proto.file})
+		if f.proto.name == "<lambda>" {
+			// lambdas are not shown, but where one stands is where its function stands (a
+			// `handle` body or a block runs inside the function that wrote it)
+			if f.proto.file != 0 do lambda_at, lambda_file = span, f.proto.file
+		} else if f.proto.file != 0 { // prelude internals are noise here
+			if lambda_file == f.proto.file do span = lambda_at
+			append(&out, Trace_Frame{name = f.proto.name, span = span, file = f.proto.file})
+			lambda_file = -1
+		}
+		// a clause: which handler ran it, and where that handler was installed
+		if h := f.handled_by; h != nil && h.site_file != 0 {
+			who := h.name != "" ? fmt.aprintf("handled by %s", h.name) : "handled by the `handle`"
+			append(&out, Trace_Frame{name = who, span = h.site, file = h.site_file})
+		}
 	}
 	for fb := vm.sched.current; fb != nil && fb.parent != nil && len(out) < TRACE_LIMIT; fb = fb.parent {
 		append(&out, Trace_Frame{name = "a fiber spawned", span = fb.spawn_span, file = fb.spawn_file, spawn = true})
@@ -907,6 +941,11 @@ run :: proc(vm: ^VM) -> Val {
 				n := callee.nparams
 				copy(regs[base:][:n], regs[base + int(ins.c):][:n])
 				if base + callee.nregs + 1 >= len(regs) {f.pc = pc; fail(vm, "Z0912", "stack overflow"); return UNIT}
+				if f.proto.file != 0 && callee.file == 0 {
+					if pc - 1 < len(f.proto.spans) do f.tail_span, f.tail_file = f.proto.spans[pc - 1], f.proto.file
+				} else if callee.file != 0 {
+					f.tail_file = 0
+				}
 				f.proto = callee
 				f.clo = nil
 				note_top(vm, base + callee.nregs)
@@ -1155,6 +1194,9 @@ handle :: proc(vm: ^VM, fi: int, desc_id: int, slot_base: int, dest: int) -> boo
 				append(&inst.clauses, Inst_Clause{op = cd.op, clo = as_clo(regs[base + cd.slot]), kind = cd.kind, src = cd.src})
 			}
 		}
+		if id.named != nil do inst.name = id.named.name
+		if f.pc - 1 >= 0 && f.pc - 1 < len(f.proto.spans) do inst.site = f.proto.spans[f.pc - 1]
+		inst.site_file = f.proto.file
 		insts[i] = inst
 	}
 	if d.value_slot >= 0 do value_clo = as_clo(regs[base + d.value_slot])
@@ -1301,9 +1343,13 @@ perform :: proc(vm: ^VM, caps: ^Caps, effect, op: string, args: []Val, dest: int
 	if cl == nil do return perform(vm, inst.clause_caps, effect, op, args, dest) // forward (§4.3)
 	switch cl.kind {
 	case .Tail:
-		return push_frame(vm, cl.clo.proto, cl.clo, args, dest, inst.clause_caps)
+		if !push_frame(vm, cl.clo.proto, cl.clo, args, dest, inst.clause_caps) do return false
+		vm.frames[len(vm.frames) - 1].handled_by = inst
+		return true
 	case .Value:
-		return push_frame(vm, cl.clo.proto, cl.clo, args, dest, closure_caps(cl.clo, inst.clause_caps))
+		if !push_frame(vm, cl.clo.proto, cl.clo, args, dest, closure_caps(cl.clo, inst.clause_caps)) do return false
+		vm.frames[len(vm.frames) - 1].handled_by = inst
+		return true
 	case .Abort, .Control:
 		pi := -1
 		search: for i := len(vm.frames) - 1; i >= 0; i -= 1 {
@@ -1336,6 +1382,7 @@ perform :: proc(vm: ^VM, caps: ^Caps, effect, op: string, args: []Val, dest: int
 		resize(&vm.frames, pi)
 		if !push_frame(vm, cl.clo.proto, cl.clo, full, prompt_dest, inst.clause_caps) do return false
 		vm.frames[len(vm.frames) - 1].stop = prompt_stop
+		vm.frames[len(vm.frames) - 1].handled_by = inst
 		return true
 	}
 	return true

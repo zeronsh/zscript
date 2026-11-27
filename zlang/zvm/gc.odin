@@ -185,6 +185,7 @@ mark_frame :: proc(f: ^Frame) {
 	mark_ptr(f.value_clo)
 	mark_ptr(f.value_caps)
 	mark_ptr(f.cleanup)
+	mark_ptr(f.handled_by)
 }
 
 @(private)

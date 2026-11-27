@@ -295,6 +295,10 @@ t0_trace :: proc(m: ^Machine, span: diag.Span, file: int) -> [dynamic]Trace_Fram
 		if fe == nil do break
 		// lambdas are not shown, and prelude internals are noise here
 		if fe.fn_name != "" && fe.file != 0 do append(&out, Trace_Frame{name = fe.fn_name, span = loc, file = loc_file})
+		if h := fe.handled_by; h != nil && h.site_file != 0 {
+			who := h.name != "" ? fmt.aprintf("handled by %s", h.name) : "handled by the `handle`"
+			append(&out, Trace_Frame{name = who, span = h.site, file = h.site_file})
+		}
 		if fe.fiber_root || fe.caller == nil do break // a fiber's stack ends at its body
 		loc, loc_file = fe.call_span, fe.caller.file
 		e = fe.caller
@@ -1006,6 +1010,7 @@ prepare_install :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, he: ^syntax.Ha
 		hd := m.handlers[ref.name]
 		inst := new(Instance)
 		inst.effect = hd.effect.v.(syntax.Named_T).name
+		inst.name, inst.site, inst.site_file = ref.name, e.span, env.file
 		henv := new_env(m, m.globals, nil)
 		henv.file = m.file_of[hd]
 		for p in hd.params {
@@ -1072,6 +1077,7 @@ install_handlers :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, he: ^syntax.H
 				inst = new(Instance)
 				inst.effect = it.effect
 				inst.env = env
+				inst.site, inst.site_file = e.span, env.file
 				inline[it.effect] = inst
 				append(&insts, inst)
 			}
@@ -1216,6 +1222,11 @@ perform_caps :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, effect, op: strin
 		perform_caps(m, st, e, effect, op, args, inst.clause_caps, k)
 		return
 	}
+	// for traces: the clause runs as `Effect.op`, called from the perform site, by this handler
+	cenv.caller, cenv.call_span = m.cur_env, e.span
+	cenv.fn_name = fmt.tprintf("%s.%s", effect, op)
+	cenv.handled_by = inst
+	if inst.env != nil do cenv.file = inst.env.file
 	if cl.resume == "" && !cl.abortive {
 		// tail-resumptive: runs like a call and returns to the perform site
 		go(st, cl.body, cenv, k)
