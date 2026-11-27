@@ -564,6 +564,13 @@ fn sleepThenNone(ms)
     None
 end
 
+--- `f` over every element, in parallel on all cores; results in order (spec §6.4):
+--- `Parallel.map(images) do |img| render(img) end`. The block must be Send: it may capture
+--- only immutable values (no `Ref`, `Channel`, `Fiber` or function) and perform no effects.
+fn Parallel.map(xs: List<a>, f: (a) -> b) -> List<b>
+    parallel_map(xs, f)
+end
+
 --- A counting semaphore: at most `permits` holders at a time (fibers wait in arrival order).
 type Semaphore
     Semaphore(Channel<Unit>)

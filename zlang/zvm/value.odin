@@ -11,6 +11,7 @@ import "../syntax"
 import "core:fmt"
 import "core:math"
 import "core:strconv"
+import "core:sync"
 import "core:strings"
 
 Tag :: enum u8 {
@@ -369,7 +370,13 @@ Shapes :: struct {
 	by_key: map[string]^Shape,
 }
 
+// Shapes are shared by all threads of a program: interning is locked (it is rare after
+// compilation: records built with new field sets at run time).
+shapes_lock: sync.Mutex
+
 intern_shape :: proc(sh: ^Shapes, sorted_names: []string) -> ^Shape {
+	sync.mutex_lock(&shapes_lock)
+	defer sync.mutex_unlock(&shapes_lock)
 	key := strings.join(sorted_names, ",", context.temp_allocator)
 	if s, ok := sh.by_key[key]; ok do return s
 	s := new(Shape)

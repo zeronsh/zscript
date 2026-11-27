@@ -40,12 +40,14 @@ Header :: struct {
 	perm:   bool, // compile-time constants: never collected
 	_:      [1]u8,
 	used:   u32,    // Vals blocks backing lists: the shared append frontier
-	_:      [8]u8,  // pad to 32 bytes so objects stay 16-byte aligned
+	heap_id: u32,   // the heap (thread) that owns it: a collector marks only its own
+	_:      [4]u8,  // pad to 32 bytes so objects stay 16-byte aligned
 }
 
 #assert(size_of(Header) % 16 == 0)
 
 Heap :: struct {
+	id:        u32, // 0 for the main thread; each parallel worker gets its own (spec §6.4)
 	objects:   ^Header,
 	allocated: int, // bytes since the last collection
 	live:      int, // bytes surviving the last collection
@@ -55,7 +57,8 @@ Heap :: struct {
 	collections: int,
 }
 
-heap: Heap
+// Each thread has its own heap: parallel workers (spec §6.4) allocate and collect alone.
+@(thread_local) heap: Heap
 gc_debug: bool
 
 @(private)
@@ -71,6 +74,7 @@ gc_block :: proc(kind: Obj_Kind, size: int, count: int) -> rawptr {
 	h.kind = kind
 	h.count = count
 	h.perm = heap.perm_mode
+	h.heap_id = heap.id
 	h.next = nil
 	h.marked = false
 	if !heap.perm_mode {
@@ -124,7 +128,8 @@ gc_string :: proc(s: string) -> string {
 mark_ptr :: #force_inline proc(p: rawptr) {
 	if p == nil do return
 	h := header_of(p)
-	if h.perm || h.marked do return
+	// another thread's object (a parallel worker reading the main heap) is never touched
+	if h.perm || h.marked || h.heap_id != heap.id do return
 	h.marked = true
 	append(&heap.marks, h)
 }

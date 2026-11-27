@@ -14,7 +14,7 @@ builtin_arity :: proc(name: string) -> int {
 		return 2
 	case "show", "panic", "assert", "list_len", "str_len", "str_chars", "str_trim", "to_float", "to_int", "sqrt", "floor", "str_to_upper", "str_to_lower":
 		return 1
-	case "list_get", "list_push", "str_split", "str_join", "str_contains", "str_index_of", "str_starts_with", "str_ends_with":
+	case "list_get", "list_push", "str_split", "str_join", "str_contains", "str_index_of", "str_starts_with", "str_ends_with", "parallel_map":
 		return 2
 	case "list_set", "list_slice", "str_slice", "str_replace":
 		return 3
@@ -57,6 +57,19 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 		return Unit_V{}, true
 	case "cleanup_push":
 		return Unit_V{}, true // T0 implements `ensure` itself (a Cleanup frame)
+	case "parallel_map":
+		// the oracle maps sequentially: the result is the same by construction (Send, pure)
+		src := args[0].(^List_V).items
+		out := make([]Value, len(src))
+		for x, i in src {
+			arg := [1]Value{x}
+			r, ok := call_value_sync(m, args[1], arg[:])
+			if !ok do return nil, false
+			out[i] = r
+		}
+		l := new(List_V)
+		l.items = out
+		return l, true
 	case "list_len":
 		return i64(len(args[0].(^List_V).items)), true
 	case "list_get":

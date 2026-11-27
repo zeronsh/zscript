@@ -117,7 +117,7 @@ run_fn_args :: proc(vm: ^VM, key: string, args: []Val) -> (Val, bool) {
 }
 
 // All live VMs: they share the process heap, so a collection marks every VM's roots.
-live_vms: [dynamic]^VM
+@(thread_local) live_vms: [dynamic]^VM
 
 vm_destroy :: proc(vm: ^VM) {
 	for x, i in live_vms {
@@ -168,7 +168,9 @@ VM :: struct {
 	reload_hook: proc(vm: ^VM),  // called between fibers and periodically (hot reload)
 	rec_plans:   [dynamic]Rec_Plan, // record migrations so far, for values built by draining code
 	run_depth:   int,               // nested runs (instances, migrations) inside an outer run
+	pinned:      [dynamic]Val,      // extra roots (a parallel worker's results)
 	max_memory:  int,               // bytes live after a collection; 0 = no budget (spec §12.4)
+	stack_regs:  int,               // register stack size (workers use a smaller one)
 	replay:      [dynamic]Replay_Event, // `--replay`: recorded results of host-boundary inputs
 	replay_pos:  int,
 	replaying:   bool,
@@ -277,6 +279,7 @@ gc_initial_threshold :: proc() -> int {
 // Extra GC roots: every fiber the scheduler knows about.
 mark_extra_roots :: proc(vm: ^VM) {
 	for _, list in vm.ui_cells do for v in list do mark_val(v)
+	for v in vm.pinned do mark_val(v)
 	for &saved in vm.saved_scheds do mark_sched(&saved)
 	mark_sched(&vm.sched)
 }
@@ -294,14 +297,26 @@ mark_sched :: proc(s: ^Sched) {
 
 STACK_REGS :: 1 << 20 // 16 MiB of registers; exceeding it is a defect, never corruption
 
-vm_init :: proc(vm: ^VM, p: ^Program) {
+vm_init :: proc(vm: ^VM, p: ^Program, slots_of: ^VM = nil) {
 	vm.p = p
-	user_show_hook = instance_show
-	user_compare_hook = instance_compare
-	user_eq_hook = instance_eq
-	load_slots(vm, p)
+	// set once (the main thread, before any worker exists): workers only read them
+	if user_show_hook == nil {
+		user_show_hook = instance_show
+		user_compare_hook = instance_compare
+		user_eq_hook = instance_eq
+	}
+	if slots_of != nil {
+		// a parallel worker shares the main VM's slot tables, read-only: protos are not
+		// renumbered, and calls resolve to the same generation
+		vm.slots = slots_of.slots
+		vm.slot_latest = slots_of.slot_latest
+		vm.snapshot_gen = slots_of.snapshot_gen
+		append(&vm.programs, p)
+	} else {
+		load_slots(vm, p)
+	}
 	append(&live_vms, vm)
-	vm.regs = make([]Val, STACK_REGS)
+	vm.regs = make([]Val, vm.stack_regs > 0 ? vm.stack_regs : STACK_REGS)
 	vm.out = strings.builder_make()
 	vm.fuel = -1
 	heap.perm_mode = true
@@ -458,7 +473,7 @@ run_proto :: proc(vm: ^VM, proto: ^Proto, caps: ^Caps) -> (Val, bool) {
 
 @(private)
 // The VM running now (instances are called from inside value printing and comparison).
-cur_vm: ^VM
+@(thread_local) cur_vm: ^VM
 
 // Runs a hand-written instance function of the value's type, if it has one.
 @(private)
@@ -1308,7 +1323,7 @@ builtin_arity :: proc(name: string) -> int {
 		return 2
 	case "show", "panic", "assert", "list_len", "str_len", "str_chars", "str_trim", "to_float", "to_int", "sqrt", "floor", "str_to_upper", "str_to_lower", "ref_new", "ref_get", "cleanup_push", "str_codes", "str_from_codes":
 		return 1
-	case "list_get", "list_push", "str_split", "str_join", "str_contains", "ref_set", "str_index_of", "str_starts_with", "str_ends_with":
+	case "list_get", "list_push", "str_split", "str_join", "str_contains", "ref_set", "str_index_of", "str_starts_with", "str_ends_with", "parallel_map":
 		return 2
 	case "list_set", "list_slice", "str_slice", "str_replace":
 		return 3
@@ -1464,9 +1479,7 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 			items[i] = vint(i64(r))
 			i += 1
 		}
-		l := gc_new(List_O, .List)
-		l.items = items
-		return vptr(.List, l), true
+		return new_list(items), true
 	case "str_from_codes":
 		b := strings.builder_make(context.temp_allocator)
 		for x in as_list(args[0]).items {
@@ -1505,6 +1518,8 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 	case "ref_set":
 		(^Ref_O)(args[0].p).v = args[1]
 		return UNIT, true
+	case "parallel_map":
+		return parallel_map(vm, args[0], args[1])
 	case "cleanup_push":
 		// the calling frame (`ensure`'s) runs this when it is left, however that happens
 		vm.frames[len(vm.frames) - 1].cleanup = as_clo(args[0])

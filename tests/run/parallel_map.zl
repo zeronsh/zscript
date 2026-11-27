@@ -1,0 +1,30 @@
+-- Parallel.map (spec §6.4): a Send block over all cores, results in order. T0 maps
+-- sequentially; the outputs must agree.
+
+type Shape
+    Circle(Float)
+    Rect(w: Float, h: Float)
+end
+
+fn collatz(n, steps)
+    if n == 1 then steps else if n % 2 == 0 then collatz(n / 2, steps + 1) else collatz(3 * n + 1, steps + 1) end
+end
+
+fn main()
+    ns = (1..20001).toList()
+    steps = Parallel.map(ns) do |n|
+        collatz(n, 0)
+    end
+    print(steps.len())
+    print(steps.max())
+    print(steps.take(10))
+    shapes = (0..500).toList().map(i => if i % 2 == 0 then Circle(i.toFloat()) else Rect(1.0, i.toFloat()) end)
+    labels = Parallel.map(shapes) do |s|
+        match s with
+            Circle(r) then { kind: "circle", size: r }
+            Rect(w, h) then { kind: "rect", size: w * h }
+        end
+    end
+    print(labels.take(3))
+    print(labels.map(l => l.size).fold(0.0, (a, b) => a + b))
+end

@@ -308,6 +308,8 @@ Async.sleep(100)   Async.now()   Async.yield()   f.cancel()   f.status()
 - Release resources with `ensure(=> conn.close()) do ... end`: the cleanup runs on every exit (return, error, early exit, cancellation).
 - Channels: `ch = Channel.new()`, `ch.send(x)` (never blocks), `ch.receive()` (waits).
 
+For CPU-bound work over a list, use all cores: `sizes = Parallel.map(files) do |text| analyze(text) end`. The block may not perform effects or capture a `Ref` or `Channel` (it runs on another worker); results come back in order.
+
 Scheduling is deterministic. `sleep` uses a virtual clock (pass `zl run --real-time` to really sleep), so concurrent tests are reproducible. When every fiber is blocked, the program stops with a deadlock defect (Z0915) that points at a waiting fiber.
 
 ## Tests

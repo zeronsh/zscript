@@ -1,0 +1,12 @@
+fn work(n)
+    acc = 0
+    for(0..2000) do |i|
+        acc = (acc + i * n) % 1000003
+    end
+    acc
+end
+
+fn main()
+    ns = (0..4000).toList()
+    print(Parallel.map(ns, work).sum())
+end

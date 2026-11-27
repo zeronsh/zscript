@@ -545,6 +545,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> Type_Id {
 				v.target = strings.clone(key)
 				check_args(c, fn.args, v.args[:], e.span, fmt.tprintf("`%s`", key))
 				require_row(c, fn.b, e.span, fmt.tprintf("the effects of `%s`", key))
+				if key == "Parallel.map" && len(v.args) == 2 do check_send(c, v.args[1])
 				return fn.a
 			}
 			if lookup_local(c, id.name) == nil {
@@ -866,6 +867,75 @@ infer_all_record :: proc(c: ^Checker, e: ^syntax.Expr, rec: syntax.Record_E) -> 
 	append(&call.args, syntax.new_expr(sp, lam))
 	e.v = call
 	return infer_call(c, e, &e.v.(syntax.Call_E))
+}
+
+// A function that runs on another worker must be Send (spec §6.4): it performs no effects
+// (their handlers live on this worker) and captures only immutable values: no `Ref`,
+// `Channel` or `Fiber` (local to their fiber) and no function value (which could hold one).
+@(private)
+check_send :: proc(c: ^Checker, f: ^syntax.Expr) {
+	s := &c.s
+	#partial switch v in f.v {
+	case syntax.Lambda_E:
+		if len(v.captured) > 0 {
+			d := err(c, "Z0446", f.span, "a parallel block runs on another worker, so it can't perform effects; this one uses %s", strings.join(v.captured[:], ", ", context.temp_allocator))
+			diag.with_help(d, "compute in the block and do the effects afterwards, on the results")
+		}
+		refs := make(map[string]bool, 8, context.temp_allocator)
+		bound := make(map[string]int, 8, context.temp_allocator)
+		for p in v.params do bound[p.name] = 1
+		collect_expr(v.body, &refs, &bound)
+		for name in refs {
+			l := lookup_local(c, name)
+			if l == nil do continue
+			if why := not_send(s, l.ty, 0); why != "" {
+				n: Namer
+				d := err(c, "Z0446", f.span, "a parallel block runs on another worker, so it can't capture `%s` (it holds a %s)", name, why)
+				diag.with_help(d, "pass the data it needs as plain values: `%s` has type `%s`", name, type_string(s, l.ty, &n))
+			}
+		}
+	case syntax.Ident_E:
+		if v.res == .Global_Fn {
+			if g, ok := c.globals[v.key != "" ? v.key : v.name]; ok {
+				if fnode := node(s, g.ty); fnode.kind == .Fun && len(row_labels(s, fnode.b)) > 0 {
+					d := err(c, "Z0446", f.span, "a parallel function can't perform effects; `%s` uses %s", v.name, strings.join(row_labels(s, fnode.b)[:], ", ", context.temp_allocator))
+					_ = d
+				}
+			}
+			return
+		}
+		d := err(c, "Z0446", f.span, "pass a block or a named function to `Parallel.map`: a function value may capture state local to this worker")
+		_ = d
+	case:
+		d := err(c, "Z0446", f.span, "pass a block or a named function to `Parallel.map`: a function value may capture state local to this worker")
+		_ = d
+	}
+}
+
+// Why a value of type `t` can't cross to another worker ("" if it can).
+@(private)
+not_send :: proc(s: ^Store, t: Type_Id, depth: int) -> string {
+	if depth > 16 do return ""
+	n := node(s, t)
+	#partial switch n.kind {
+	case .Con:
+		switch n.name {
+		case "Ref":     return "`Ref`"
+		case "Channel": return "`Channel`"
+		case "Fiber":   return "`Fiber`"
+		case "Handler": return "handler value"
+		}
+		for a in n.args do if w := not_send(s, a, depth + 1); w != "" do return w
+	case .Fun:
+		return "function"
+	case .Record:
+		r := resolve(s, n.a)
+		for s.nodes[r].kind == .Row_Ext {
+			if w := not_send(s, s.nodes[r].a, depth + 1); w != "" do return w
+			r = resolve(s, s.nodes[r].b)
+		}
+	}
+	return ""
 }
 
 // ---------------------------------------------------------------- handler values (§4.4)

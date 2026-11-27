@@ -844,6 +844,23 @@ cleanup_after_defect :: proc(m: ^Machine, k: ^Frame) {
 	m.defect = d
 }
 
+// Calls a function value to completion (a nested run).
+call_value_sync :: proc(m: ^Machine, f: Value, args: []Value) -> (Value, bool) {
+	fv, ok := f.(^Closure_V)
+	if !ok do return nil, false
+	#partial switch fv.kind {
+	case .Lambda:
+		lenv := new_env(m, fv.env, fv.caps, len(fv.lambda.params))
+		for p, i in fv.lambda.params do env_define(lenv, p.name, i < len(args) ? args[i] : Unit_V{})
+		return run(m, fv.lambda.body, lenv, nil)
+	case .Global:
+		fenv := new_env(m, m.globals, fv.caps, len(fv.decl.params))
+		for p, i in fv.decl.params do env_define(fenv, p.name, i < len(args) ? args[i] : Unit_V{})
+		return run(m, fv.decl.body, fenv, nil)
+	}
+	return nil, false
+}
+
 // Runs an `ensure` cleanup to completion (a nested run; it may not wait).
 run_cleanup_value :: proc(m: ^Machine, cl: Value) {
 	fv, ok := cl.(^Closure_V)

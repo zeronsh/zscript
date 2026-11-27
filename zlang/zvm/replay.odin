@@ -175,9 +175,7 @@ decode_val :: proc(vm: ^VM, j: json.Value) -> (Val, bool) {
 			if !okv do return UNIT, false
 			items[i] = v
 		}
-		l := gc_new(List_O, .List)
-		l.items = items
-		return vptr(.List, l), true
+		return new_list(items), true
 	}
 	if x, has := o["c"]; has {
 		name, iss := x.(json.String)

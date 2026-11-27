@@ -113,11 +113,16 @@ con :: proc(s: ^Store, name: string, args: ..Type_Id) -> Type_Id {
 }
 
 con_slice :: proc(s: ^Store, name: string, args: []Type_Id) -> Type_Id {
-	return add(s, Node{kind = .Con, name = name, args = args})
+	a := make([]Type_Id, len(args)) // the node keeps its own copy (as `con` and `fun` do)
+	copy(a, args)
+	return add(s, Node{kind = .Con, name = name, args = a})
 }
 
 fun :: proc(s: ^Store, params: []Type_Id, ret, eff: Type_Id) -> Type_Id {
-	return add(s, Node{kind = .Fun, args = params, a = ret, b = eff})
+	// the node keeps its own copy: callers may pass a temporary (even a stack literal)
+	args := make([]Type_Id, len(params))
+	copy(args, params)
+	return add(s, Node{kind = .Fun, args = args, a = ret, b = eff})
 }
 
 record :: proc(s: ^Store, row: Type_Id) -> Type_Id {

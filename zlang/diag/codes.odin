@@ -296,6 +296,13 @@ the parameter's type declares them latent: body: () -> a ! {Fail<e>}.`},
 	{"Z0445", "handlers that need each other", `Two handlers in one 'with' list each perform the other's effect, so their
 operations would call each other forever. One of them must get what it needs from
 outside: nest the handles so the dependency points outward.`},
+	{"Z0446", "parallel block is not Send", `Parallel.map runs its block on other workers, each with its own heap and no
+handlers. So the block may not perform effects, and may capture only immutable
+values: no Ref, Channel, Fiber or function value. Compute in the block; do effects on
+the results afterwards.
+
+    sizes = Parallel.map(files) do |text| text.lines().len() end
+    print(sizes.sum())`},
 	{"Z0940", "host call refused (embedding)", `zl_call checks arguments against the function's inferred parameter types before
 running anything: the host boundary is typed (spec §12.2). Pass the right zl_value tag,
 or check the signature with zl sig.`},

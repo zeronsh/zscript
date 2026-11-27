@@ -679,6 +679,10 @@ register_builtins :: proc(c: ^Checker) {
 	builtin(c, "sqrt", {F}, F)
 	builtin(c, "floor", {F}, F)
 	builtin(c, "str_codes", {S}, list_of(s, I))
+	pa, pb := gv(c), gv(c)
+	pf := make([]Type_Id, 1) // a type node keeps its argument slice: never a stack literal
+	pf[0] = pa
+	builtin(c, "parallel_map", {list_of(s, pa), fun(s, pf, pb, s.t_empty_row)}, list_of(s, pb))
 	builtin(c, "str_from_codes", {list_of(s, I)}, S)
 }
 
