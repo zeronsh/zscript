@@ -66,11 +66,11 @@ What a standalone or embedded script can use today, against §20. Every row not 
 
 | §20 entry | Status |
 |---|---|
-| Bitwise and shift operators (§2.1) | Not yet. |
-| Shebang lines (§2.1) | Not yet: `#!` on line 1 is a syntax error today. |
-| Hex, binary and octal literals, `_` separators, exponents (§2.1) | Not yet (decimal integers and `1.5` floats only). |
-| String escapes `\u{…}`, `\{`, errors for unknown escapes (§2.1) | Partial: common escapes work; `\u{…}` and Z0126 are not implemented. |
-| Format specifications in interpolation (§2.8) | Not yet. |
+| Bitwise and shift operators (§2.1) | Implemented: `& \| ^ ~ << >> >>>` on `Int` with Rust precedence; `>>`/`>>>` are joined from adjacent `>` tokens so nested generics still close; shifts outside 0–63 are defect Z0922. |
+| Shebang lines (§2.1) | Implemented. |
+| Hex, binary and octal literals, `_` separators, exponents (§2.1) | Implemented; out-of-range literals are Z0106. |
+| String escapes `\u{…}`, `\{`, errors for unknown escapes (§2.1) | Implemented: the fixed escape set, `\u{…}` validated as a Unicode scalar, Z0126 with fixes for `\x41`, `\u41`, `{{` and stray backslashes. |
+| Format specifications in interpolation (§2.8) | Implemented: `{x:spec}` with fill, align, sign, zero, width, precision and `x X b o e ?`, validated against the value's type at compile time (Z0127); `n.format(spec)` for run-time specs (defect Z0924 when invalid). Shared parser and formatter in `zlang/native/format.odin`. |
 | Operators as abilities (§3.8) | Not yet: arithmetic is defined for `Int` and `Float` only. |
 | `main` exit status, raising `main`, exit codes, `Process.exit`, signals (§20.1) | Not yet: `main` must handle every `Fail` (Z0401), a defect exits with status 3, and an `Int` result is ignored. |
 | `Console`, `Stderr`, `Stdin` (§20.2) | Partial: `Console.print` only. |

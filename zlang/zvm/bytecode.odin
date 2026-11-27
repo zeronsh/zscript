@@ -25,6 +25,7 @@ Op :: enum u8 {
 	StoreBox,    // R[a].box.v = R[b]
 	Closure,     // R[a] = closure of proto b
 	AddI, SubI, MulI, DivI, ModI, AddW, SubW, MulW, NegI,
+	BAnd, BOr, BXor, BNot, Shl, Shr, Ushr, // bitwise (§2.1); shifts check their amount
 	AddF, SubF, MulF, DivF, ModF, NegF,
 	Eq, Ne, LtI, LeI, LtF, LeF, LtS, LeS, LtV, LeV,
 	ConcatS, ConcatL,

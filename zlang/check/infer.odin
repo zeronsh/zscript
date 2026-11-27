@@ -76,6 +76,10 @@ infer_inner :: proc(c: ^Checker, e: ^syntax.Expr, expected: Type_Id) -> Type_Id 
 			expect_type(c, t, s.t_bool, v.operand.span, "`not`")
 			return s.t_bool
 		}
+		if v.op == .Tilde {
+			expect_type(c, t, s.t_int, v.operand.span, "`~` (bitwise not works on integers)")
+			return s.t_int
+		}
 		append(&c.num_cs, Num_C{t, e.span, .Num, c.cur_file})
 		return t
 	case syntax.If_E:
@@ -484,6 +488,11 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 			cv.res = g.kind == .Fn ? .Global_Fn : .Builtin
 			v.callee.ty = t
 			check_args(c, fn.args, v.args[:], e.span, fmt.tprintf("`%s`", name))
+			if key == "format_value" && len(v.args) == 2 {
+				if lit, ok := v.args[1].v.(syntax.Str_E); ok {
+					append(&c.format_checks, Format_Check{ty = v.args[0].ty, spec = lit.value, span = v.args[1].span, file = c.cur_file})
+				}
+			}
 			if g.kind == .Fn {
 				require_row(c, fn.b, e.span, fmt.tprintf("the effects of `%s`", name))
 			}
@@ -1161,6 +1170,11 @@ infer_binary :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Binary_E) -> Type_
 	case .PlusWrap, .MinusWrap, .StarWrap:
 		expect_type(c, lt, s.t_int, v.lhs.span, "wrapping arithmetic")
 		expect_type(c, rt, s.t_int, v.rhs.span, "wrapping arithmetic")
+		return s.t_int
+	case .Amp, .Pipe, .Caret, .Shl, .Shr, .Ushr:
+		what := v.op == .Amp || v.op == .Pipe || v.op == .Caret ? "a bitwise operator (it works on integers)" : "a shift (it works on integers)"
+		expect_type(c, lt, s.t_int, v.lhs.span, what)
+		expect_type(c, rt, s.t_int, v.rhs.span, what)
 		return s.t_int
 	}
 	if !unify(s, lt, rt) {

@@ -158,6 +158,15 @@ lose track of what to close. Use a new name:
 	{"Z0452", "forged resource", `Resource values (File) wrap handles that only the runtime creates. Their
 constructors can't be used or matched in user code. Use the API instead:
     f = File.open(path)`},
+	{"Z0126", "invalid escape", `String escapes: \n \t \r \0 \\ \" \{ \} and \u{1F600} (one to six hex
+digits). \{ writes a literal brace, since { starts an interpolation. Raw strings
+'''...''' take no escapes at all.
+    "path: C:\\temp"     "set: \{1, 2\}"     "smile: \u{1F600}"`},
+	{"Z0127", "invalid format specification", `A hole may end with :spec, as in Python and Rust (spec §2.8):
+[[fill]align][+][0][width][.precision][kind]. align is < > ^; kind is x X b o
+(integers), e (floats) or ? (debug: strings quoted). Precision means decimal
+places for a Float and maximum length for a String.
+    "{price:.2}"   "{name:<12}"   "{id:08x}"   "{ratio:+.3e}"   "{s:?}"`},
 	{"Z0230", "no such module member", `The module has no top-level function or value with this name. ` + "`zl sig module.zl`" + ` lists them.`},
 	{"Z0231", "not exported", `When a module has export({ ... }), only the listed names are visible as alias.name.
 Add the name to the export list, or use what the module exports.`},
@@ -401,6 +410,15 @@ divergent event; that is where the behaviour changed.`},
 	{"Z0920", "memory budget exceeded (defect)", `zl run --max-memory N (or a host's budget) caps the memory that survives a
 collection. The program kept more live data than that. Together with --fuel and
 --allow, a budget lets untrusted code run safely (spec §12.4).`},
+	{"Z0922", "shift amount out of range (defect)", `A shift moves bits by 0 to 63 places. A negative amount, or one of 64 or more,
+is a defect rather than an implementation-defined result (C's undefined
+behaviour). Mask the amount if it may be large, or rotate:
+    x << (k & 63)
+    x.rotateLeft(k)`},
+	{"Z0924", "invalid format specification (defect)", `value.format(spec) received a spec computed at run time that is not valid for
+the value (spec §2.8). Specs written in an interpolation are checked at compile
+time (Z0127); prefer them:
+    "{price:.2}"   "{n:>8}"   "{id:08x}"`},
 	{"Z0921", "file used after close (defect)", `The checker proves that a File is used only while its owner holds it and is
 closed exactly once (spec §6.5). This defect is the run-time backstop for what
 that proof does not cover yet: a file captured by a first-class closure or a

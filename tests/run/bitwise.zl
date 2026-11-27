@@ -1,0 +1,28 @@
+#!/usr/bin/env zl
+-- expect-defect: Z0922
+-- expect-exit: 3
+-- Shebang, number literals, escapes and bitwise operators (spec §2.1).
+fn popCount(n)
+    if n == 0 then 0 else (n & 1) + popCount(n >>> 1) end
+end
+
+fn main()
+    flags = 0b0101
+    mask = 0x0f_f0
+    print(flags | 0b1000)
+    print(mask & 0xff)
+    print(flags ^ 0b0011)
+    print(~flags)
+    print(1 << 40)
+    print(-64 >> 3)
+    print(-1 >>> 60)
+    print(0o17 + 1_000)
+    print(mask & 0xf0 == 0xf0) -- binds as (mask & 0xf0) == 0xf0
+    print(popCount(0xffff))
+    print(6.02e23 > 1e23)
+    print("tab:\t| brace: \{x\} | smile: \u{1F600} | quote: \"q\" | slash: \\")
+    nested: Map<String, List<Int>> = Map.new().set("a", [1 << 2])
+    print(nested)
+    k = 70
+    print(1 << k)
+end

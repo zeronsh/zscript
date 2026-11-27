@@ -1,0 +1,13 @@
+-- expect-codes: Z0126 Z0127 Z0106 Z0301
+fn main()
+    name = "Ada"
+    n = 7
+    print("bad \q escape")
+    print("{{not a hole}}")
+    print("no \x41 escapes")
+    print("{name:x}")
+    print("{n:.2}")
+    print("{n:z}")
+    print(99999999999999999999)
+    print(1.5 & 2)
+end

@@ -1661,7 +1661,7 @@ Three rules apply throughout:
 
 `zl run file.zl` (or a file starting with `#!/usr/bin/env zl`, §2.1) calls `main`.
 
-- `main()` returns `Unit` or `Int`. An `Int` is the exit status and must be in 0–255 (otherwise defect Z0922). `Unit` means 0.
+- `main()` returns `Unit` or `Int`. An `Int` is the exit status and must be in 0–255 (otherwise defect Z0923). `Unit` means 0.
 - **`main` may raise.** Its row may contain `Fail<E>` for any `E`. An error that reaches the top is printed to stderr as `error: <show of E>` with the raise-site trace (§20.5), and the exit status is 1. This is Rust's `fn main() -> Result<(), E>`, without the wrapper type: Zlang errors are effects, so the runtime's root handler plays the role of `Termination`.
 - A **defect** prints its code, message and trace and exits with status 70 (`EX_SOFTWARE`).
 - `Process.exit(code) -> Never` is an abortive root operation: it unwinds every fiber, running `ensure` cleanups and closing resources (§6.5), and then exits. Nothing is skipped, unlike C's `exit`.

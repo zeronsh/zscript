@@ -589,6 +589,10 @@ apply_frame :: proc(m: ^Machine, st: ^State, f: ^Frame) {
 			ret(st, !v.(bool))
 			return
 		}
+		if ue.op == .Tilde {
+			ret(st, ~v.(i64))
+			return
+		}
 		switch x in v {
 		case i64:
 			if x == min(i64) {
@@ -1272,6 +1276,20 @@ binary_op :: proc(m: ^Machine, op: syntax.Tok, a, b: Value, span: diag.Span) -> 
 	case .PlusWrap:  return a.(i64) + b.(i64), true
 	case .MinusWrap: return a.(i64) - b.(i64), true
 	case .StarWrap:  return a.(i64) * b.(i64), true
+	case .Amp:       return a.(i64) & b.(i64), true
+	case .Pipe:      return a.(i64) | b.(i64), true
+	case .Caret:     return a.(i64) ~ b.(i64), true
+	case .Shl, .Shr, .Ushr:
+		x, k := a.(i64), b.(i64)
+		if k < 0 || k >= 64 {
+			fail(m, "Z0922", span, "shift by %d (the amount must be 0 to 63)", k)
+			return nil, false
+		}
+		#partial switch op {
+		case .Shl: return x << u64(k), true
+		case .Shr: return x >> u64(k), true
+		}
+		return i64(u64(x) >> u64(k)), true
 	}
 	if x, ok := a.(i64); ok {
 		y := b.(i64)

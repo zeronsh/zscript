@@ -56,7 +56,7 @@ BUILTINS := []string {
 	"str_len", "str_slice", "str_split", "str_join", "str_contains", "str_chars", "str_trim",
 	"str_to_upper", "str_to_lower", "to_float", "to_int", "sqrt", "floor", "ref_new", "ref_get", "ref_set",
 	"str_index_of", "str_replace", "str_starts_with", "str_ends_with", "str_to_int", "str_to_float",
-	"cleanup_push", "str_codes", "str_from_codes", "parallel_map", "resource_close",
+	"cleanup_push", "str_codes", "str_from_codes", "parallel_map", "resource_close", "format_value",
 }
 
 compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_prefix: map[int]string, prev: ^Program = nil) -> ^Program {
@@ -781,6 +781,8 @@ compile_expr :: proc(f: ^FnC, e: ^syntax.Expr, dest: int, tail: bool) {
 		t := operand(f, v.operand, nil)
 		if v.op == .Not {
 			emit(f, .Not, dest, t, 0, e.span)
+		} else if v.op == .Tilde {
+			emit(f, .BNot, dest, t, 0, e.span)
 		} else {
 			emit(f, type_name_of(f, v.operand.ty) == "Float" ? .NegF : .NegI, dest, t, 0, e.span)
 		}
@@ -947,6 +949,12 @@ compile_binary :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Binary_E, dest: int)
 	case .PlusWrap:  op = .AddW
 	case .MinusWrap: op = .SubW
 	case .StarWrap:  op = .MulW
+	case .Amp:       op = .BAnd
+	case .Pipe:      op = .BOr
+	case .Caret:     op = .BXor
+	case .Shl:       op = .Shl
+	case .Shr:       op = .Shr
+	case .Ushr:      op = .Ushr
 	}
 	emit(f, op, dest, x, y, e.span)
 	f.next = mark

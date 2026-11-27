@@ -1,0 +1,11 @@
+-- Format specifications in interpolation (spec §2.8), identical in both engines.
+fn main()
+    price = 3.14159
+    n = 42
+    name = "Ada"
+    print("[{price:.2}] [{n:>6}] [{n:<6}] [{n:^6}] [{n:06}] [{n:x}] [{n:#>8b}]")
+    print("[{-n:+}] [{n:+}] [{255:X}] [{8:o}] [{price:10.3}] [{1234.5:e}] [{0.000123:.2e}]")
+    print("[{name:>5}] [{name:.2}] [{name:?}] [{[1, 2]:?}] [{Some(name):>12}] [{-1:x}]")
+    print("[{-3.5:08.2}] [{true:>6}] [{"x":*^5}]")
+    print(n.format(">4"))
+end

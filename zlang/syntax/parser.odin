@@ -893,10 +893,23 @@ binary_prec :: proc(k: Tok) -> int {
 	case .Eq, .Neq, .Lt, .Le, .Gt, .Ge: return 4
 	case .PlusPlus: return 5
 	case .DotDot, .DotDotEq: return 6
-	case .Plus, .Minus, .PlusWrap, .MinusWrap: return 7
-	case .Star, .Slash, .Percent, .StarWrap: return 8
+	case .Pipe: return 7
+	case .Caret: return 8
+	case .Amp: return 9
+	case .Shl, .Shr, .Ushr: return 10
+	case .Plus, .Minus, .PlusWrap, .MinusWrap: return 11
+	case .Star, .Slash, .Percent, .StarWrap: return 12
 	}
 	return 0
+}
+
+// `>>` and `>>>` are lexed as adjacent `>` tokens, so that `List<List<Int>>` closes two
+// type argument lists; in an expression they are shifts.
+@(private)
+shift_at :: proc(p: ^Parser) -> (Tok, int) {
+	if peek(p).kind != .Gt || peek(p, 1).kind != .Gt || peek(p).span.hi != peek(p, 1).span.lo do return .EOF, 0
+	if peek(p, 2).kind == .Gt && peek(p, 1).span.hi == peek(p, 2).span.lo do return .Ushr, 3
+	return .Shr, 2
 }
 
 parse_expr :: proc(p: ^Parser) -> ^Expr {
@@ -913,9 +926,15 @@ parse_binary :: proc(p: ^Parser, min_prec: int) -> ^Expr {
 			skip_nl(p)
 			k = peek(p).kind
 		}
+		shift, ntok := shift_at(p)
+		if ntok > 0 do k = shift
 		prec := binary_prec(k)
 		if prec == 0 || prec < min_prec do break
 		op := advance(p)
+		if ntok > 0 {
+			for _ in 1 ..< ntok do op.span = diag.span_join(op.span, advance(p).span)
+			op.kind = shift
+		}
 		if op.kind == .PlusPlus && (at(p, .Newline) || at(p, .EOF) || at(p, .End)) {
 			d := diag.error(p.sink, "Z0103", op.span, "Zlang has no `++` increment; `++` concatenates strings and lists")
 			if id, ok := lhs.v.(Ident_E); ok {
@@ -939,7 +958,7 @@ parse_binary :: proc(p: ^Parser, min_prec: int) -> ^Expr {
 			continue
 		}
 		lhs = new_expr(diag.span_join(lhs.span, rhs.span), Binary_E{op = op.kind, lhs = lhs, rhs = rhs})
-		if prec == 4 && binary_prec(peek(p).kind) == 4 {
+		if _, nshift := shift_at(p); prec == 4 && binary_prec(peek(p).kind) == 4 && nshift == 0 {
 			d := diag.error(p.sink, "Z0119", peek(p).span, "comparisons do not chain")
 			diag.with_help(d, "write `a < b and b < c`")
 		}
@@ -961,9 +980,13 @@ parse_unary :: proc(p: ^Parser, min_prec: int) -> ^Expr {
 		diag.with_fix(d, "use `not `", t.span, "not ")
 		e := parse_binary(p, 3)
 		return new_expr(diag.span_join(t.span, e.span), Unary_E{op = .Not, operand = e})
+	case .Tilde:
+		advance(p)
+		e := parse_unary(p, 13)
+		return new_expr(diag.span_join(t.span, e.span), Unary_E{op = .Tilde, operand = e})
 	case .Minus:
 		advance(p)
-		e := parse_unary(p, 9)
+		e := parse_unary(p, 13)
 		if lit, ok := e.v.(Int_E); ok {
 			e.v = Int_E{value = -lit.value}
 			e.span = diag.span_join(t.span, e.span)
@@ -1426,24 +1449,76 @@ decode_plain_string :: proc(p: ^Parser, t: Token) -> string {
 	if len(raw) >= 2 do raw = raw[1:len(raw) - 1]
 	else do return ""
 	b := strings.builder_make()
-	for i := 0; i < len(raw); i += 1 {
-		c := raw[i]
-		if c == '\\' && i + 1 < len(raw) {
-			i += 1
-			switch raw[i] {
-			case 'n': strings.write_byte(&b, '\n')
-			case 't': strings.write_byte(&b, '\t')
-			case 'r': strings.write_byte(&b, '\r')
-			case '0': strings.write_byte(&b, 0)
-			case: strings.write_byte(&b, raw[i])
-			}
+	for i := 0; i < len(raw); {
+		if raw[i] == '\\' {
+			i += decode_escape(p, raw, i, &b, t.span.lo + 1)
 			continue
 		}
-		if c == '{' && i + 1 < len(raw) && raw[i + 1] == '{' {i += 1}
-		if c == '}' && i + 1 < len(raw) && raw[i + 1] == '}' {i += 1}
-		strings.write_byte(&b, c)
+		strings.write_byte(&b, raw[i])
+		i += 1
 	}
 	return strings.to_string(b)
+}
+
+// Decodes the escape starting at raw[i] (a backslash) into b and returns its length
+// (spec §2.1): \n \t \r \0 \\ \" \{ \} and \u{hex}. Anything else is Z0126, with a
+// fix when the intent is clear.
+@(private)
+decode_escape :: proc(p: ^Parser, raw: string, i: int, b: ^strings.Builder, base: u32) -> int {
+	at_span :: proc(base: u32, i, n: int) -> Span {return Span{base + u32(i), base + u32(i + n)}}
+	if i + 1 >= len(raw) {
+		diag.error(p.sink, "Z0126", at_span(base, i, 1), "a string can't end with a lone `\\`; write `\\\\` for a backslash")
+		return 1
+	}
+	c := raw[i + 1]
+	switch c {
+	case 'n': strings.write_byte(b, '\n')
+	case 't': strings.write_byte(b, '\t')
+	case 'r': strings.write_byte(b, '\r')
+	case '0': strings.write_byte(b, 0)
+	case '\\', '"', '{', '}': strings.write_byte(b, c)
+	case 'u':
+		if i + 2 < len(raw) && raw[i + 2] == '{' {
+			j := i + 3
+			for j < len(raw) && raw[j] != '}' && j - (i + 3) <= 6 do j += 1
+			hex := raw[i + 3:min(j, len(raw))]
+			if j < len(raw) && raw[j] == '}' && len(hex) >= 1 && len(hex) <= 6 {
+				if v, ok := strconv.parse_u64_of_base(hex, 16); ok && v <= 0x10FFFF && !(v >= 0xD800 && v <= 0xDFFF) {
+					strings.write_rune(b, rune(v))
+					return j + 1 - i
+				}
+			}
+			d := diag.error(p.sink, "Z0126", at_span(base, i, min(j + 1, len(raw)) - i), "`\\u{{%s}}` is not a Unicode scalar value", hex)
+			diag.with_help(d, "write one to six hex digits naming a code point outside the surrogate range: `\\u{1F600}`")
+			return min(j + 1, len(raw)) - i
+		}
+		n := 0
+		for i + 2 + n < len(raw) && n < 4 && is_hex(raw[i + 2 + n]) do n += 1
+		d := diag.error(p.sink, "Z0126", at_span(base, i, 2 + n), "`\\u` takes the code point in braces")
+		if n > 0 do diag.with_fix(d, "add braces", at_span(base, i, 2 + n), strings.concatenate({"\\u{", raw[i + 2:i + 2 + n], "}"}, context.temp_allocator))
+		return 2 + n
+	case 'x':
+		n := 0
+		for i + 2 + n < len(raw) && n < 2 && is_hex(raw[i + 2 + n]) do n += 1
+		d := diag.error(p.sink, "Z0126", at_span(base, i, 2 + n), "Zlang has no `\\x` escape; use `\\u{...}`")
+		if n == 2 do diag.with_fix(d, "use `\\u{...}`", at_span(base, i, 4), strings.concatenate({"\\u{", raw[i + 2:i + 4], "}"}, context.temp_allocator))
+		return 2 + n
+	case '\'':
+		d := diag.error(p.sink, "Z0126", at_span(base, i, 2), "`'` needs no escape in a double-quoted string")
+		diag.with_fix(d, "remove the backslash", at_span(base, i, 2), "'")
+		strings.write_byte(b, '\'')
+	case:
+		d := diag.error(p.sink, "Z0126", at_span(base, i, 2), "unknown escape `\\%c`", rune(c))
+		diag.with_help(d, "escapes: \\n \\t \\r \\0 \\\\ \\\" \\{ \\} \\u{1F600}; for a backslash write \\\\")
+		diag.with_fix(d, "escape the backslash", at_span(base, i, 1), "\\\\")
+		strings.write_byte(b, c)
+	}
+	return 2
+}
+
+@(private)
+is_hex :: proc(c: u8) -> bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
 
 @(private)
@@ -1461,19 +1536,18 @@ parse_string_lit :: proc(p: ^Parser, t: Token) -> ^Expr {
 	i := 0
 	for i < len(raw) {
 		c := raw[i]
-		if c == '\\' && i + 1 < len(raw) {
-			switch raw[i + 1] {
-			case 'n': strings.write_byte(&b, '\n')
-			case 't': strings.write_byte(&b, '\t')
-			case 'r': strings.write_byte(&b, '\r')
-			case '0': strings.write_byte(&b, 0)
-			case: strings.write_byte(&b, raw[i + 1])
-			}
+		if c == '\\' {
+			i += decode_escape(p, raw, i, &b, inner_off)
+			continue
+		}
+		if c == '{' && i + 1 < len(raw) && raw[i + 1] == '{' {
+			// Python's and C#'s doubled brace: Zlang has one way, `\{`
+			d := diag.error(p.sink, "Z0126", Span{inner_off + u32(i), inner_off + u32(i + 2)}, "a literal brace is written `\\{` in Zlang")
+			diag.with_fix(d, "write `\\{`", Span{inner_off + u32(i), inner_off + u32(i + 2)}, "\\{")
+			strings.write_byte(&b, '{')
 			i += 2
 			continue
 		}
-		if c == '{' && i + 1 < len(raw) && raw[i + 1] == '{' {strings.write_byte(&b, '{'); i += 2; continue}
-		if c == '}' && i + 1 < len(raw) && raw[i + 1] == '}' {strings.write_byte(&b, '}'); i += 2; continue}
 		if c == '{' {
 			// find the matching close brace, skipping nested strings
 			j := i + 1
@@ -1499,11 +1573,21 @@ parse_string_lit :: proc(p: ^Parser, t: Token) -> ^Expr {
 			}
 			frag := raw[i + 1:min(j, len(raw))]
 			frag_base := inner_off + u32(i + 1)
-			sub := Parser{src = frag, sink = p.sink, base = frag_base}
-			sub.toks = lex(frag, p.sink, frag_base)
+			// `{expr:spec}`: the first `:` outside brackets and strings starts a format spec
+			colon := spec_colon(frag)
+			expr_src := colon >= 0 ? frag[:colon] : frag
+			sub := Parser{src = expr_src, sink = p.sink, base = frag_base}
+			sub.toks = lex(expr_src, p.sink, frag_base)
 			e := parse_expr(&sub)
 			if !at(&sub, .EOF) {
 				diag.error(p.sink, "Z0107", peek(&sub).span, "unexpected tokens inside string interpolation")
+			}
+			if colon >= 0 {
+				spec_span := Span{frag_base + u32(colon + 1), frag_base + u32(len(frag))}
+				call := Call_E{callee = new_expr(spec_span, Ident_E{name = "format_value"})}
+				append(&call.args, e)
+				append(&call.args, new_expr(spec_span, Str_E{value = strings.clone(frag[colon + 1:])}))
+				e = new_expr(diag.span_join(e.span, spec_span), call)
 			}
 			append(&parts, e)
 			has_interp = true
@@ -1520,6 +1604,27 @@ parse_string_lit :: proc(p: ^Parser, t: Token) -> ^Expr {
 		append(&parts, new_expr(t.span, Str_E{value = strings.to_string(b)}))
 	}
 	return new_expr(t.span, Interp_E{parts = parts})
+}
+
+// The offset of the `:` that starts a format spec in an interpolation hole, or -1.
+@(private)
+spec_colon :: proc(frag: string) -> int {
+	depth := 0
+	for i := 0; i < len(frag); i += 1 {
+		switch frag[i] {
+		case '(', '[', '{': depth += 1
+		case ')', ']', '}': depth -= 1
+		case '"':
+			i += 1
+			for i < len(frag) && frag[i] != '"' {
+				if frag[i] == '\\' do i += 1
+				i += 1
+			}
+		case ':':
+			if depth == 0 do return i
+		}
+	}
+	return -1
 }
 
 // ---------------------------------------------------------------- patterns

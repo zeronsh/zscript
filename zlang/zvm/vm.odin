@@ -4,6 +4,7 @@ import "../diag"
 import "../syntax"
 import "base:intrinsics"
 import "base:runtime"
+import "../native"
 import "core:fmt"
 import "core:math"
 import "core:os"
@@ -674,6 +675,23 @@ run :: proc(vm: ^VM) -> Val {
 				regs[a] = vint(regs[base + int(ins.b)].i - regs[base + int(ins.c)].i)
 			case .MulW:
 				regs[a] = vint(regs[base + int(ins.b)].i * regs[base + int(ins.c)].i)
+			case .BAnd:
+				regs[a] = vint(regs[base + int(ins.b)].i & regs[base + int(ins.c)].i)
+			case .BOr:
+				regs[a] = vint(regs[base + int(ins.b)].i | regs[base + int(ins.c)].i)
+			case .BXor:
+				regs[a] = vint(regs[base + int(ins.b)].i ~ regs[base + int(ins.c)].i)
+			case .BNot:
+				regs[a] = vint(~regs[base + int(ins.b)].i)
+			case .Shl, .Shr, .Ushr:
+				x := regs[base + int(ins.b)].i
+				k := regs[base + int(ins.c)].i
+				if k < 0 || k >= 64 {f.pc = pc; fail(vm, "Z0922", "shift by %d (the amount must be 0 to 63)", k); return UNIT}
+				#partial switch ins.op {
+				case .Shl:  regs[a] = vint(x << u64(k))
+				case .Shr:  regs[a] = vint(x >> u64(k))
+				case .Ushr: regs[a] = vint(i64(u64(x) >> u64(k)))
+				}
 			case .NegI:
 				x := regs[base + int(ins.b)].i
 				if x == min(i64) {f.pc = pc; fail(vm, "Z0901", "integer overflow negating %d", x); return UNIT}
@@ -1323,7 +1341,7 @@ builtin_arity :: proc(name: string) -> int {
 		return 2
 	case "show", "panic", "assert", "list_len", "str_len", "str_chars", "str_trim", "to_float", "to_int", "sqrt", "floor", "str_to_upper", "str_to_lower", "ref_new", "ref_get", "cleanup_push", "str_codes", "str_from_codes", "resource_close":
 		return 1
-	case "list_get", "list_push", "str_split", "str_join", "str_contains", "ref_set", "str_index_of", "str_starts_with", "str_ends_with", "parallel_map":
+	case "list_get", "list_push", "str_split", "str_join", "str_contains", "ref_set", "str_index_of", "str_starts_with", "str_ends_with", "parallel_map", "format_value":
 		return 2
 	case "list_set", "list_slice", "str_slice", "str_replace":
 		return 3
@@ -1523,6 +1541,26 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 	case "resource_close":
 		close_resources(args[0])
 		return UNIT, true
+	case "format_value":
+		sp, perr := native.parse_spec(as_str(args[1]))
+		v := args[0]
+		class := v.tag == .Int ? native.Value_Class.Int : v.tag == .Float ? .Float : v.tag == .Str ? .String : .Other
+		if perr == "" do perr = native.check_spec(sp, class)
+		if perr != "" {
+			fail(vm, "Z0924", "invalid format specification `%s`: %s", as_str(args[1]), perr)
+			return UNIT, false
+		}
+		#partial switch v.tag {
+		case .Int:
+			if sp.kind != '?' do return vstr(native.format_int(v.i, sp, context.temp_allocator)), true
+		case .Float:
+			if sp.kind != '?' do return vstr(native.format_float(v.f, sp, show(v), context.temp_allocator)), true
+		case .Str:
+			if sp.kind != '?' do return vstr(native.format_string(as_str(v), sp, context.temp_allocator)), true
+		}
+		b := strings.builder_make(context.temp_allocator)
+		write_val(&b, v, false) // the debug form: strings quoted
+		return vstr(native.format_string(strings.to_string(b), sp, context.temp_allocator)), true
 	case "cleanup_push":
 		// the calling frame (`ensure`'s) runs this when it is left, however that happens
 		vm.frames[len(vm.frames) - 1].cleanup = as_clo(args[0])

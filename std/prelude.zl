@@ -1112,6 +1112,22 @@ end
 
 -- ------------------------------------------------------------------ numbers
 
+--- Formats with a spec computed at run time (spec §2.8): `n.format(">8")`. A spec written in
+--- an interpolation, `"{n:>8}"`, is checked at compile time; prefer it.
+fn Int.format(n, spec: String) -> String
+    format_value(n, spec)
+end
+
+--- Formats with a spec computed at run time: `x.format(".2")`.
+fn Float.format(x, spec: String) -> String
+    format_value(x, spec)
+end
+
+--- Formats with a spec computed at run time: `s.format(">12")`.
+fn String.format(s, spec: String) -> String
+    format_value(s, spec)
+end
+
 --- Converts to `Float`.
 fn Int.toFloat(n)
     to_float(n)

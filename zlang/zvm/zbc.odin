@@ -588,7 +588,7 @@ verify_proto :: proc(p: ^Program, pr: ^Proto) -> string {
 	case .Ret, .Jmp, .TailCall, .Hole, .MatchFail:
 	case .AddIK, .SubIK, .LtIK, .LeIK, .GtIK, .GeIK, .EqIK, .NeIK, .CallA:
 		return "code can run past its end"
-	case .Nop, .Move, .LoadK, .LoadInt, .LoadUnit, .LoadBool, .LoadGFn, .LoadGVal, .LoadBuiltin, .LoadCtorFn, .LoadSelf, .LoadCap, .LoadCapBox, .StoreCapBox, .Box, .LoadBox, .StoreBox, .Closure, .AddI, .SubI, .MulI, .DivI, .ModI, .AddW, .SubW, .MulW, .NegI, .AddF, .SubF, .MulF, .DivF, .ModF, .NegF, .Eq, .Ne, .LtI, .LeI, .LtF, .LeF, .LtS, .LeS, .LtV, .LeV, .ConcatS, .ConcatL, .Not, .JmpF, .JmpT, .NewList, .Index, .NewRec, .UpdRec, .GetField, .NewCtor, .TestCtor, .GetArg, .TestLen, .TestLenGe, .ListGet, .ListRest, .Interp, .Call, .CallV, .CallB, .TailCallV, .Perform, .Handle:
+	case .Nop, .Move, .LoadK, .LoadInt, .LoadUnit, .LoadBool, .LoadGFn, .LoadGVal, .LoadBuiltin, .LoadCtorFn, .LoadSelf, .LoadCap, .LoadCapBox, .StoreCapBox, .Box, .LoadBox, .StoreBox, .Closure, .AddI, .SubI, .MulI, .DivI, .ModI, .AddW, .SubW, .MulW, .NegI, .BAnd, .BOr, .BXor, .BNot, .Shl, .Shr, .Ushr, .AddF, .SubF, .MulF, .DivF, .ModF, .NegF, .Eq, .Ne, .LtI, .LeI, .LtF, .LeF, .LtS, .LeS, .LtV, .LeV, .ConcatS, .ConcatL, .Not, .JmpF, .JmpT, .NewList, .Index, .NewRec, .UpdRec, .GetField, .NewCtor, .TestCtor, .GetArg, .TestLen, .TestLenGe, .ListGet, .ListRest, .Interp, .Call, .CallV, .CallB, .TailCallV, .Perform, .Handle:
 		return "code can run past its end"
 	}
 	for ins, pc in pr.code {
@@ -597,7 +597,7 @@ verify_proto :: proc(p: ^Program, pr: ^Proto) -> string {
 		case .Nop:
 		case .CallA:
 			if int(ins.b) >= len(p.ability_methods) || !R(pr, a) || !W(pr, ins.c, p.ability_methods[ins.b].nargs) do return fmt.tprintf("pc %d: ability call", pc)
-		case .Move, .Not, .NegI, .NegF, .LoadBox, .StoreBox, .AddIK, .SubIK, .LtIK, .LeIK, .GtIK, .GeIK, .EqIK, .NeIK:
+		case .Move, .Not, .NegI, .NegF, .BNot, .LoadBox, .StoreBox, .AddIK, .SubIK, .LtIK, .LeIK, .GtIK, .GeIK, .EqIK, .NeIK:
 			if !R(pr, a) || !R(pr, ins.b) do return fmt.tprintf("pc %d: register out of range", pc)
 		case .LoadK:
 			if !R(pr, a) || int(ins.b) >= len(pr.consts) do return fmt.tprintf("pc %d: constant out of range", pc)
@@ -617,7 +617,7 @@ verify_proto :: proc(p: ^Program, pr: ^Proto) -> string {
 			if int(a) >= len(pr.caps) || !R(pr, ins.b) do return fmt.tprintf("pc %d: capture out of range", pc)
 		case .Closure:
 			if !R(pr, a) || int(ins.b) >= len(p.protos) do return fmt.tprintf("pc %d: prototype out of range", pc)
-		case .AddI, .SubI, .MulI, .DivI, .ModI, .AddW, .SubW, .MulW, .AddF, .SubF, .MulF, .DivF, .ModF, .Eq, .Ne, .LtI, .LeI, .LtF, .LeF, .LtS, .LeS, .LtV, .LeV, .ConcatS, .ConcatL, .Index:
+		case .AddI, .SubI, .MulI, .DivI, .ModI, .AddW, .SubW, .MulW, .BAnd, .BOr, .BXor, .Shl, .Shr, .Ushr, .AddF, .SubF, .MulF, .DivF, .ModF, .Eq, .Ne, .LtI, .LeI, .LtF, .LeF, .LtS, .LeS, .LtV, .LeV, .ConcatS, .ConcatL, .Index:
 			if !R(pr, a) || !R(pr, ins.b) || !R(pr, ins.c) do return fmt.tprintf("pc %d: register out of range", pc)
 		case .Jmp:
 			if int(ins.b) >= n do return fmt.tprintf("pc %d: jump out of range", pc)

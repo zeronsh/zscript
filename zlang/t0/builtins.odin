@@ -1,6 +1,7 @@
 package t0
 
 import "../diag"
+import "../native"
 import "core:math"
 import "core:strconv"
 import "core:strings"
@@ -14,7 +15,7 @@ builtin_arity :: proc(name: string) -> int {
 		return 2
 	case "show", "panic", "assert", "list_len", "str_len", "str_chars", "str_trim", "to_float", "to_int", "sqrt", "floor", "str_to_upper", "str_to_lower":
 		return 1
-	case "list_get", "list_push", "str_split", "str_join", "str_contains", "str_index_of", "str_starts_with", "str_ends_with", "parallel_map":
+	case "list_get", "list_push", "str_split", "str_join", "str_contains", "str_index_of", "str_starts_with", "str_ends_with", "parallel_map", "format_value":
 		return 2
 	case "list_set", "list_slice", "str_slice", "str_replace":
 		return 3
@@ -58,6 +59,30 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 	case "resource_close":
 		close_resources(args[0])
 		return Unit_V{}, true
+	case "format_value":
+		spec := args[1].(string)
+		sp, perr := native.parse_spec(spec)
+		class := native.Value_Class.Other
+		#partial switch _ in args[0] {
+		case i64:    class = .Int
+		case f64:    class = .Float
+		case string: class = .String
+		}
+		if perr == "" do perr = native.check_spec(sp, class)
+		if perr != "" {
+			fail(m, "Z0924", span, "invalid format specification `%s`: %s", spec, perr)
+			return nil, false
+		}
+		if sp.kind != '?' {
+			#partial switch x in args[0] {
+			case i64:    return native.format_int(x, sp), true
+			case f64:    return native.format_float(x, sp, show(x)), true
+			case string: return native.format_string(x, sp), true
+			}
+		}
+		b := strings.builder_make()
+		write_value(&b, args[0], false)
+		return native.format_string(strings.to_string(b), sp), true
 	case "cleanup_push":
 		return Unit_V{}, true // T0 implements `ensure` itself (a Cleanup frame)
 	case "parallel_map":

@@ -2,6 +2,7 @@ package check
 
 import "../diag"
 import "../syntax"
+import "../native"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
@@ -101,6 +102,42 @@ Ambiguous :: struct {
 	span_lo:  u32,
 }
 
+// A format spec written in an interpolation (`"{x:.2}"`), checked once the value's type is
+// known (spec §2.8).
+Format_Check :: struct {
+	ty:   Type_Id,
+	spec: string,
+	span: Span,
+	file: int,
+}
+
+check_formats :: proc(c: ^Checker, from: int) {
+	for i in from ..< len(c.format_checks) {
+		fc := c.format_checks[i]
+		c.sink.current = fc.file
+		sp, perr := native.parse_spec(fc.spec)
+		if perr != "" {
+			d := err(c, "Z0127", fc.span, "invalid format specification `%s`: %s", fc.spec, perr)
+			diag.with_help(d, "a spec is [[fill]align][+][0][width][.precision][kind]: `{x:.2}`, `{n:>8}`, `{id:08x}`")
+			continue
+		}
+		class := native.Value_Class.Other
+		n := node(&c.s, fc.ty)
+		if n.kind == .Con {
+			switch n.name {
+			case "Int":    class = .Int
+			case "Float":  class = .Float
+			case "String": class = .String
+			}
+		}
+		if why := native.check_spec(sp, class); why != "" {
+			d := err(c, "Z0127", fc.span, "`%s` can't format a `%s`: %s", fc.spec, type_string(&c.s, fc.ty), why)
+			_ = d
+		}
+	}
+	resize(&c.format_checks, from)
+}
+
 Hole_Info :: struct {
 	span:       Span,
 	name:       string,
@@ -133,6 +170,7 @@ Checker :: struct {
 	closed_intros:     map[rawptr]bool,   // owners whose closes were inserted
 	resource_captures: [dynamic]Resource_Capture,
 	linear_rewrote:    bool,
+	format_checks:     [dynamic]Format_Check,
 	effects:      map[string]Effect_Info,
 	handlers:     map[string]Handler_Info,
 	methods:      map[string][dynamic]string, // method name → owner type names
@@ -675,6 +713,9 @@ register_builtins :: proc(c: ^Checker) {
 	// closes every native resource in a value: inserted where an owner's scope ends (§6.5)
 	rc := gv(c)
 	builtin(c, "resource_close", {rc}, U)
+	// `"{x:spec}"` (spec §2.8)
+	fv := gv(c)
+	builtin(c, "format_value", {fv, S}, S)
 	builtin(c, "str_len", {S}, I)
 	builtin(c, "str_slice", {S, I, I}, S)
 	builtin(c, "str_split", {S, S}, list_of(s, S))
@@ -822,6 +863,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 			infer(c, t.body)
 			pop_scope(c, mark)
 			solve_num_constraints(c)
+			check_formats(c, 0)
 			check_root_row(c, c.eff, t.span, fmt.tprintf("test \"%s\"", t.name), t.body)
 			c.level = 0
 			cmark := len(c.constraints)
@@ -1233,6 +1275,7 @@ infer_scc_pass :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int) {
 		}
 	}
 	solve_num_constraints(c)
+	check_formats(c, 0)
 	c.level = 0
 	for i in scc {
 		n := nodes[i]

@@ -26,6 +26,7 @@ Tok :: enum u8 {
 	Plus, Minus, Star, Slash, Percent, PlusPlus,
 	PlusWrap, MinusWrap, StarWrap,
 	Pipe, Bang, Question, Hash,
+	Amp, Caret, Tilde, Shl, Shr, Ushr, // bitwise (§2.1); `>>` and `>>>` are adjacent `>` tokens, joined by the parser
 	// foreign tokens: lexed so the parser can explain them precisely
 	PlusAssign, MinusAssign, StarAssign, SlashAssign,
 }
@@ -137,6 +138,10 @@ is_digit :: proc(c: u8) -> bool {return c >= '0' && c <= '9'}
 
 lex :: proc(src: string, sink: ^diag.Sink, base: u32 = 0) -> [dynamic]Token {
 	l := Lexer{src = src, sink = sink, base = base}
+	// `#!/usr/bin/env zl` on the first line makes a script executable (spec §2.1)
+	if base == 0 && strings.has_prefix(src, "#!") {
+		for l.pos < len(src) && src[l.pos] != '\n' do l.pos += 1
+	}
 	for {
 		if !lex_one(&l) do break
 	}
@@ -224,7 +229,7 @@ lex_number :: proc(l: ^Lexer) {
 	src := l.src
 	start := l.pos
 	is_float := false
-	if src[l.pos] == '0' && (peek_at(l, 1) == 'x' || peek_at(l, 1) == 'b') {
+	if src[l.pos] == '0' && (peek_at(l, 1) == 'x' || peek_at(l, 1) == 'b' || peek_at(l, 1) == 'o') {
 		l.pos += 2
 		for l.pos < len(src) && (is_ident_char(src[l.pos])) do l.pos += 1
 		push(l, .Int, start, l.pos)
@@ -354,16 +359,16 @@ lex_punct :: proc(l: ^Lexer) {
 		else do one(l, .Bang, 1)
 	case '<':
 		if c1 == '=' do one(l, .Le, 2)
+		else if c1 == '<' do one(l, .Shl, 2)
 		else do one(l, .Lt, 1)
 	case '>':
 		if c1 == '=' do one(l, .Ge, 2)
 		else do one(l, .Gt, 1)
 	case '&':
 		if c1 == '&' do foreign_op(l, s, 2, "Zlang uses `and`, not `&&`", "and", .And)
-		else {
-			diag.error(l.sink, "Z0101", sp(l, s, s + 1), "unexpected character `&`")
-			l.pos += 1
-		}
+		else do one(l, .Amp, 1)
+	case '^': one(l, .Caret, 1)
+	case '~': one(l, .Tilde, 1)
 	case '|':
 		if c1 == '|' do foreign_op(l, s, 2, "Zlang uses `or`, not `||`", "or", .Or)
 		else do one(l, .Pipe, 1)
