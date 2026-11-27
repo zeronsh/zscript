@@ -985,7 +985,16 @@ end
 
 --- The elements without duplicates, first occurrences kept.
 fn List.distinct(xs)
-    xs.fold([], (acc, x) => if acc.contains(x) then acc else list_push(acc, x) end)
+    _distinctFrom(xs, 0, Map.new(), [])
+end
+
+fn _distinctFrom(xs: List<a>, i: Int, seen: Map<a, Unit>, acc: List<a>) -> List<a>
+    if i >= xs.len() then
+        acc
+    else
+        x = xs[i]
+        if seen.has(x) then _distinctFrom(xs, i + 1, seen, acc) else _distinctFrom(xs, i + 1, seen.set(x, ()), acc.push(x)) end
+    end
 end
 
 --- Joins the items with `sep` between them (strings as they are, other values shown):
@@ -1815,6 +1824,274 @@ end
 fn Int.pow(n: Int, e: Int) -> Int
     if e < 0 then panic("Int.pow: negative exponent {e}") end
     powGo(n, e, 1)
+end
+
+-- ------------------------------------------------------------------ collections (spec §20.3)
+
+--- A persistent sorted set (structural order, like `Map` keys): `Set.fromList([3, 1, 3])`.
+type Set<T>
+    SetOf(Map<T, Unit>)
+end
+
+fn Set.new() -> Set<a>
+    SetOf(Map.new())
+end
+
+fn Set.fromList(xs: List<a>) -> Set<a>
+    SetOf(xs.fold(Map.new(), (m, x) => m.set(x, ())))
+end
+
+fn _setMap(s: Set<a>) -> Map<a, Unit>
+    match s with
+        SetOf(m) then m
+    end
+end
+
+fn Set.add(s, x) -> Set<a>
+    SetOf(_setMap(s).set(x, ()))
+end
+
+fn Set.remove(s, x) -> Set<a>
+    SetOf(_setMap(s).remove(x))
+end
+
+fn Set.has(s, x) -> Bool
+    _setMap(s).has(x)
+end
+
+fn Set.len(s) -> Int
+    _setMap(s).len()
+end
+
+fn Set.isEmpty(s) -> Bool
+    _setMap(s).isEmpty()
+end
+
+--- The elements in order.
+fn Set.toList(s) -> List<a>
+    _setMap(s).keys()
+end
+
+fn Set.union(a, b: Set<a>) -> Set<a>
+    b.toList().fold(a, (acc, x) => acc.add(x))
+end
+
+fn Set.intersect(a, b: Set<a>) -> Set<a>
+    Set.fromList(a.toList().filter(x => b.has(x)))
+end
+
+--- The elements of `a` that are not in `b`.
+fn Set.difference(a, b: Set<a>) -> Set<a>
+    Set.fromList(a.toList().filter(x => not b.has(x)))
+end
+
+fn Set.isSubset(a, b: Set<a>) -> Bool
+    a.toList().all(x => b.has(x))
+end
+
+fn Set.map(s, f: (a) -> b) -> Set<b>
+    Set.fromList(s.toList().map(f))
+end
+
+fn Set.filter(s, keep: (a) -> Bool) -> Set<a>
+    Set.fromList(s.toList().filter(keep))
+end
+
+fn Set.show(s) -> String
+    "Set \{ " ++ s.toList().map(x => "{x:?}").join(", ") ++ " \}"
+end
+
+--- A persistent double-ended queue (Okasaki's banker's deque): push and pop at both ends in
+--- amortized O(1). `Deque.new().pushBack(1).pushFront(0)`.
+type Deque<T>
+    DequeOf(Int, DequeCell<T>, Int, DequeCell<T>)
+end
+
+type DequeCell<T>
+    DNil
+    DCons(T, DequeCell<T>)
+end
+
+fn Deque.new() -> Deque<a>
+    DequeOf(0, DNil, 0, DNil)
+end
+
+fn Deque.fromList(xs: List<a>) -> Deque<a>
+    xs.fold(Deque.new(), (d, x) => d.pushBack(x))
+end
+
+fn Deque.len(d) -> Int
+    match d with
+        DequeOf(lf, _, lr, _) then lf + lr
+    end
+end
+
+fn Deque.isEmpty(d) -> Bool
+    d.len() == 0
+end
+
+fn Deque.pushFront(d, x) -> Deque<a>
+    match d with
+        DequeOf(lf, f, lr, r) then _dequeCheck(lf + 1, DCons(x, f), lr, r)
+    end
+end
+
+fn Deque.pushBack(d, x) -> Deque<a>
+    match d with
+        DequeOf(lf, f, lr, r) then _dequeCheck(lf, f, lr + 1, DCons(x, r))
+    end
+end
+
+--- The first element and the rest, or `None` when empty.
+fn Deque.popFront(d) -> Option<(a, Deque<a>)>
+    match d with
+        DequeOf(lf, DCons(x, f), lr, r) then Some((x, _dequeCheck(lf - 1, f, lr, r)))
+        DequeOf(_, DNil, _, DCons(x, _)) then Some((x, Deque.new()))
+        _ then None
+    end
+end
+
+--- The last element and the rest, or `None` when empty.
+fn Deque.popBack(d) -> Option<(a, Deque<a>)>
+    match d with
+        DequeOf(lf, f, lr, DCons(x, r)) then Some((x, _dequeCheck(lf, f, lr - 1, r)))
+        DequeOf(_, DCons(x, _), _, DNil) then Some((x, Deque.new()))
+        _ then None
+    end
+end
+
+fn Deque.peekFront(d) -> Option<a>
+    d.popFront().map(p => p._0)
+end
+
+fn Deque.peekBack(d) -> Option<a>
+    d.popBack().map(p => p._0)
+end
+
+--- The elements from front to back.
+fn Deque.toList(d) -> List<a>
+    match d with
+        DequeOf(_, f, _, r) then _cellToList(f, []) ++ _cellToList(_cellReverse(r, DNil), [])
+    end
+end
+
+fn Deque.show(d) -> String
+    "Deque [" ++ d.toList().map(x => "{x:?}").join(", ") ++ "]"
+end
+
+-- Keeps each half at most three times the other plus one, by moving half of the larger.
+fn _dequeCheck(lf: Int, f: DequeCell<a>, lr: Int, r: DequeCell<a>) -> Deque<a>
+    if lf > 3 * lr + 1 then
+        i = (lf + lr) / 2
+        DequeOf(i, _cellTake(f, i), lf + lr - i, _cellAppend(r, _cellReverse(_cellDrop(f, i), DNil)))
+    else if lr > 3 * lf + 1 then
+        j = (lf + lr) / 2
+        DequeOf(lf + lr - j, _cellAppend(f, _cellReverse(_cellDrop(r, j), DNil)), j, _cellTake(r, j))
+    else
+        DequeOf(lf, f, lr, r)
+    end
+end
+
+fn _cellTake(c: DequeCell<a>, n: Int) -> DequeCell<a>
+    match c with
+        DCons(x, rest) if n > 0 then DCons(x, _cellTake(rest, n - 1))
+        _ then DNil
+    end
+end
+
+fn _cellDrop(c: DequeCell<a>, n: Int) -> DequeCell<a>
+    match c with
+        DCons(_, rest) if n > 0 then _cellDrop(rest, n - 1)
+        _ then c
+    end
+end
+
+fn _cellReverse(c: DequeCell<a>, acc: DequeCell<a>) -> DequeCell<a>
+    match c with
+        DCons(x, rest) then _cellReverse(rest, DCons(x, acc))
+        DNil then acc
+    end
+end
+
+fn _cellAppend(a: DequeCell<x>, b: DequeCell<x>) -> DequeCell<x>
+    match a with
+        DCons(h, rest) then DCons(h, _cellAppend(rest, b))
+        DNil then b
+    end
+end
+
+fn _cellToList(c: DequeCell<a>, acc: List<a>) -> List<a>
+    match c with
+        DCons(x, rest) then _cellToList(rest, acc.push(x))
+        DNil then acc
+    end
+end
+
+--- Sorts with a comparison function that returns a negative, zero or positive `Int`:
+--- `people.sortWith((a, b) => compare(b.age, a.age))` (oldest first). Stable.
+fn List.sortWith(xs, cmp: (a, a) -> Int) -> List<a>
+    n = xs.len()
+    if n <= 1 then
+        xs
+    else
+        mid = n / 2
+        _mergeWith(xs.take(mid).sortWith(cmp), xs.drop(mid).sortWith(cmp), cmp, [])
+    end
+end
+
+fn _mergeWith(a: List<x>, b: List<x>, cmp: (x, x) -> Int, acc: List<x>) -> List<x>
+    match a with
+        [] then acc ++ b
+        [ha, ...ra] then
+            match b with
+                [] then acc ++ a
+                [hb, ...rb] then
+                    if cmp(hb, ha) < 0 then _mergeWith(a, rb, cmp, acc.push(hb)) else _mergeWith(ra, b, cmp, acc.push(ha)) end
+            end
+    end
+end
+
+--- The elements grouped by a key, each group in its original order:
+--- `words.groupBy(w => w.len())`.
+fn List.groupBy(xs, key: (a) -> k) -> Map<k, List<a>>
+    xs.fold(Map.new(), (m, x) => _groupAdd(m, key(x), x))
+end
+
+fn _groupAdd(m: Map<k, List<a>>, k2: k, x: a) -> Map<k, List<a>>
+    m.set(k2, m.get(k2).unwrapOr([]).push(x))
+end
+
+--- Consecutive pieces of `n` elements; the last may be shorter. `n` must be positive.
+fn List.chunks(xs, n: Int) -> List<List<a>>
+    if n <= 0 then panic("List.chunks: the size must be positive, got {n}") end
+    if xs.isEmpty() then [] else [xs.take(n)] ++ xs.drop(n).chunks(n) end
+end
+
+--- Every run of `n` consecutive elements: `[1, 2, 3].windows(2)` is `[[1, 2], [2, 3]]`.
+fn List.windows(xs, n: Int) -> List<List<a>>
+    if n <= 0 then panic("List.windows: the size must be positive, got {n}") end
+    if xs.len() < n then [] else [xs.take(n)] ++ xs.drop(1).windows(n) end
+end
+
+--- The elements that satisfy `pred`, and those that don't.
+fn List.partition(xs, pred: (a) -> Bool) -> (List<a>, List<a>)
+    (xs.filter(pred), xs.filter(x => not pred(x)))
+end
+
+--- The element with the smallest key, or `None` (the first one on ties).
+fn List.minBy(xs, key: (a) -> k) -> Option<a>
+    xs.fold(None, (best, x) => match best with
+        Some(b) then if key(x) < key(b) then Some(x) else best end
+        None then Some(x)
+    end)
+end
+
+--- The element with the largest key, or `None` (the first one on ties).
+fn List.maxBy(xs, key: (a) -> k) -> Option<a>
+    xs.fold(None, (best, x) => match best with
+        Some(b) then if key(x) > key(b) then Some(x) else best end
+        None then Some(x)
+    end)
 end
 
 -- ------------------------------------------------------------------ paths (spec §20.2)
