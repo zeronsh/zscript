@@ -9,6 +9,7 @@ import "../diag"
 import "../zvm"
 import "base:runtime"
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 
 Host :: struct {
@@ -156,24 +157,13 @@ zl_call :: proc "c" (z: ^ZL, name: cstring, args: [^]zvm.Host_Value, nargs: i32,
 	}
 	vals := make([]zvm.Val, nargs, context.temp_allocator)
 	for i in 0 ..< int(nargs) {
-		want := ""
-		pn := check.node(&z.session.checker.s, fnode.args[i])
-		if pn.kind == .Con do want = pn.name
-		got := ""
-		#partial switch args[i].tag {
-		case .Int: got = "Int"
-		case .Float: got = "Float"
-		case .Bool: got = "Bool"
-		case .String: got = "String"
-		case .Unit: got = "Unit"
-		case: got = "?"
-		}
-		if pn.kind != .Var && want != got {
-			z.defect = strings.clone_to_cstring(fmt.tprintf(`{{"code":"Z0940","message":"argument %d of %s must be %s (the host passed %s)"}}`, i + 1, fname, want != "" ? want : check.type_string(&z.session.checker.s, fnode.args[i]), got))
+		vals[i] = zvm.from_host_vm(z.vm, args[i])
+		if msg := boundary_mismatch(z, fnode.args[i], args[i], vals[i]); msg != "" {
+			z.defect = strings.clone_to_cstring(fmt.tprintf(`{{"code":"Z0940","message":"argument %d of %s must be %s (the host passed %s)"}}`, i + 1, fname, check.type_string(&z.session.checker.s, fnode.args[i]), msg))
 			return 2
 		}
-		vals[i] = zvm.from_host(args[i])
 	}
+	zvm.host_release_temps(z.vm)
 	strings.builder_reset(&z.vm.out)
 	v, ok := zvm.run_fn_args(z.vm, strings.clone_from_cstring(name, context.temp_allocator), vals)
 	out := strings.to_string(z.vm.out)
@@ -190,8 +180,9 @@ zl_call :: proc "c" (z: ^ZL, name: cstring, args: [^]zvm.Host_Value, nargs: i32,
 	}
 	z.defect = nil
 	if result != nil {
-		h := zvm.to_host(v)
-		if h.s != nil do h.s = strings.clone_to_cstring(string(h.s)) // owned until the next call
+		h := zvm.to_host_vm(z.vm, v)
+		if h.s != nil && h.tag != .Bytes do h.s = strings.clone_to_cstring(string(h.s)) // owned until the next call
+		if h.tag == .Bytes do h.s = cstring(raw_data(strings.clone(string(([^]u8)(h.s)[:h.i]))))
 		result^ = h
 	}
 	return 0
@@ -212,7 +203,8 @@ zl_spawn :: proc "c" (z: ^ZL, name: cstring, args: [^]zvm.Host_Value, nargs: i32
 	context = runtime.default_context()
 	if z.vm == nil do return -1
 	vals := make([]zvm.Val, nargs, context.temp_allocator)
-	for i in 0 ..< int(nargs) do vals[i] = zvm.from_host(args[i])
+	for i in 0 ..< int(nargs) do vals[i] = zvm.from_host_vm(z.vm, args[i])
+	zvm.host_release_temps(z.vm)
 	id, ok := zvm.host_spawn(z.vm, strings.clone_from_cstring(name), vals)
 	return ok ? i32(id) : -1
 }
@@ -241,4 +233,190 @@ zl_next_deadline :: proc "c" (z: ^ZL) -> i64 {
 	context = runtime.default_context()
 	if z.vm == nil do return -1
 	return zvm.host_next_deadline(z.vm)
+}
+
+// ---------------------------------------------------------------- rich values (spec §20.4)
+
+// Why a host value can't be the parameter type `want`, or "" when it can. The boundary checks
+// the value's outer shape against the inferred type: scalars by kind, a list as a `List`, a
+// variant by its type, a record by its field names; what is inside is the program's to trust
+// no less than its own values.
+@(private)
+boundary_mismatch :: proc(z: ^ZL, want: check.Type_Id, h: zvm.Host_Value, v: zvm.Val) -> string {
+	s := &z.session.checker.s
+	pn := check.node(s, want)
+	if pn.kind == .Var do return ""
+	got := ""
+	#partial switch h.tag {
+	case .Int: got = "Int"
+	case .Float: got = "Float"
+	case .Bool: got = "Bool"
+	case .String: got = "String"
+	case .Unit: got = "Unit"
+	case .List: got = "List"
+	case .Map: got = "Map"
+	case .Bytes: got = "Bytes"
+	case .Variant: if v.tag == .Ctor do got = check.display_type_name(zvm.as_ctor(v).ctor.type_name)
+	case .Record:
+		if pn.kind != .Record do return "a record"
+		want_fields := check.row_labels(s, pn.a)
+		r := zvm.as_rec(v)
+		if len(want_fields) != len(r.shape.names) do return fmt.tprintf("a record with fields %v", r.shape.names)
+		for f in want_fields do if !slice.contains(r.shape.names, f) do return fmt.tprintf("a record with fields %v", r.shape.names)
+		return ""
+	case: return "a value that is no longer valid (a handle from an earlier call, not retained)"
+	}
+	if pn.kind == .Record do return got
+	if pn.kind == .Con && check.display_type_name(pn.name) != got do return got
+	return ""
+}
+
+@(private)
+hv :: proc(z: ^ZL, v: zvm.Val) -> zvm.Host_Value {
+	return zvm.to_host_vm(z.vm, v)
+}
+
+@(export, link_name = "zl_list")
+zl_list :: proc "c" (z: ^ZL, items: [^]zvm.Host_Value, n: i32) -> zvm.Host_Value {
+	context = runtime.default_context()
+	vals := make([]zvm.Val, n, context.temp_allocator)
+	for i in 0 ..< int(n) do vals[i] = zvm.from_host_vm(z.vm, items[i])
+	return hv(z, zvm.host_list(vals))
+}
+
+@(export, link_name = "zl_list_get")
+zl_list_get :: proc "c" (z: ^ZL, list: zvm.Host_Value, i: i64) -> zvm.Host_Value {
+	context = runtime.default_context()
+	v, ok := zvm.host_lookup(z.vm, list.ref)
+	if !ok || v.tag != .List do return {}
+	items := zvm.as_list(v).items
+	if i < 0 || int(i) >= len(items) do return {}
+	return hv(z, items[i])
+}
+
+@(export, link_name = "zl_record")
+zl_record :: proc "c" (z: ^ZL, names: [^]cstring, vals: [^]zvm.Host_Value, n: i32) -> zvm.Host_Value {
+	context = runtime.default_context()
+	ns := make([]string, n, context.temp_allocator)
+	vs := make([]zvm.Val, n, context.temp_allocator)
+	for i in 0 ..< int(n) {
+		ns[i] = strings.clone_from_cstring(names[i])
+		vs[i] = zvm.from_host_vm(z.vm, vals[i])
+	}
+	return hv(z, zvm.host_record(z.vm, ns, vs))
+}
+
+// 1 and the field in `out`, or 0 when the record has no such field.
+@(export, link_name = "zl_record_get")
+zl_record_get :: proc "c" (z: ^ZL, rec: zvm.Host_Value, name: cstring, out: ^zvm.Host_Value) -> i32 {
+	context = runtime.default_context()
+	v, ok := zvm.host_lookup(z.vm, rec.ref)
+	if !ok || v.tag != .Rec do return 0
+	f, has := zvm.rec_get(zvm.as_rec(v), string(name))
+	if !has do return 0
+	out^ = hv(z, f)
+	return 1
+}
+
+// The name of field `i` (fields in sorted order), for iterating over a record.
+@(export, link_name = "zl_record_name")
+zl_record_name :: proc "c" (z: ^ZL, rec: zvm.Host_Value, i: i64) -> cstring {
+	context = runtime.default_context()
+	v, ok := zvm.host_lookup(z.vm, rec.ref)
+	if !ok || v.tag != .Rec do return nil
+	names := zvm.as_rec(v).shape.names
+	if i < 0 || int(i) >= len(names) do return nil
+	return strings.clone_to_cstring(names[i], context.temp_allocator)
+}
+
+// A variant: `ctor` is `Type.Ctor` (or a constructor name no other type uses). 1 = made.
+@(export, link_name = "zl_variant")
+zl_variant :: proc "c" (z: ^ZL, ctor: cstring, args: [^]zvm.Host_Value, n: i32, out: ^zvm.Host_Value) -> i32 {
+	context = runtime.default_context()
+	vals := make([]zvm.Val, n, context.temp_allocator)
+	for i in 0 ..< int(n) do vals[i] = zvm.from_host_vm(z.vm, args[i])
+	v, ok := zvm.host_variant(z.vm, string(ctor), vals)
+	if !ok do return 0
+	out^ = hv(z, v)
+	return 1
+}
+
+@(export, link_name = "zl_variant_arg")
+zl_variant_arg :: proc "c" (z: ^ZL, variant: zvm.Host_Value, i: i64) -> zvm.Host_Value {
+	context = runtime.default_context()
+	v, ok := zvm.host_lookup(z.vm, variant.ref)
+	if !ok || v.tag != .Ctor do return {}
+	args := zvm.as_ctor(v).args
+	if i < 0 || int(i) >= len(args) do return {}
+	return hv(z, args[i])
+}
+
+@(export, link_name = "zl_some")
+zl_some :: proc "c" (z: ^ZL, v: zvm.Host_Value) -> zvm.Host_Value {
+	context = runtime.default_context()
+	x, _ := zvm.host_variant(z.vm, "Option.Some", {zvm.from_host_vm(z.vm, v)})
+	return hv(z, x)
+}
+
+@(export, link_name = "zl_none")
+zl_none :: proc "c" (z: ^ZL) -> zvm.Host_Value {
+	context = runtime.default_context()
+	x, _ := zvm.host_variant(z.vm, "Option.None", {})
+	return hv(z, x)
+}
+
+@(export, link_name = "zl_bytes")
+zl_bytes :: proc "c" (z: ^ZL, data: [^]u8, n: i64) -> zvm.Host_Value {
+	context = runtime.default_context()
+	return hv(z, zvm.from_host_vm(z.vm, zvm.Host_Value{tag = .Bytes, s = cstring(data), i = n}))
+}
+
+// A map from `n` keys and values (built with the program's own `Map`).
+@(export, link_name = "zl_map")
+zl_map :: proc "c" (z: ^ZL, keys: [^]zvm.Host_Value, vals: [^]zvm.Host_Value, n: i32) -> zvm.Host_Value {
+	context = runtime.default_context()
+	m, ok := zvm.run_fn_args(z.vm, "Map.new", {})
+	if !ok do return {}
+	for i in 0 ..< int(n) {
+		m, ok = zvm.run_fn_args(z.vm, "Map.set", {m, zvm.from_host_vm(z.vm, keys[i]), zvm.from_host_vm(z.vm, vals[i])})
+		if !ok do return {}
+	}
+	return hv(z, m)
+}
+
+// 1 and the value for `key` in `out`, or 0 when the map has none.
+@(export, link_name = "zl_map_get")
+zl_map_get :: proc "c" (z: ^ZL, m: zvm.Host_Value, key: zvm.Host_Value, out: ^zvm.Host_Value) -> i32 {
+	context = runtime.default_context()
+	mv, ok := zvm.host_lookup(z.vm, m.ref)
+	if !ok do return 0
+	r, rok := zvm.run_fn_args(z.vm, "Map.get", {mv, zvm.from_host_vm(z.vm, key)})
+	if !rok || r.tag != .Ctor || len(zvm.as_ctor(r).args) == 0 do return 0
+	out^ = hv(z, zvm.as_ctor(r).args[0])
+	return 1
+}
+
+// The map's entries as a list of `(key, value)` records `{ _0, _1 }`, in key order.
+@(export, link_name = "zl_map_entries")
+zl_map_entries :: proc "c" (z: ^ZL, m: zvm.Host_Value) -> zvm.Host_Value {
+	context = runtime.default_context()
+	mv, ok := zvm.host_lookup(z.vm, m.ref)
+	if !ok do return {}
+	r, rok := zvm.run_fn_args(z.vm, "Map.entries", {mv})
+	if !rok do return {}
+	return hv(z, r)
+}
+
+// Keeps a handle valid after the next call into the VM, until zl_release.
+@(export, link_name = "zl_retain")
+zl_retain :: proc "c" (z: ^ZL, v: zvm.Host_Value) -> zvm.Host_Value {
+	context = runtime.default_context()
+	if v.ref != 0 do zvm.host_retain(z.vm, v.ref)
+	return v
+}
+
+@(export, link_name = "zl_release")
+zl_release :: proc "c" (z: ^ZL, v: zvm.Host_Value) {
+	context = runtime.default_context()
+	if v.ref != 0 do zvm.host_release(z.vm, v.ref)
 }

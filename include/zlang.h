@@ -5,15 +5,27 @@
 
 typedef struct zl_vm zl_vm;
 
-typedef enum { ZL_UNIT, ZL_INT, ZL_FLOAT, ZL_BOOL, ZL_STRING, ZL_OTHER } zl_tag;
+typedef enum {
+    ZL_UNIT, ZL_INT, ZL_FLOAT, ZL_BOOL, ZL_STRING,
+    ZL_OTHER,   /* any other value (a function, a fiber…): `s` is its printed form, `ref` passes it back */
+    ZL_LIST,    /* `ref`; `i` = length */
+    ZL_RECORD,  /* `ref`; `i` = number of fields */
+    ZL_VARIANT, /* `ref`; `s` = constructor ("Option.Some"); `i` = number of arguments */
+    ZL_MAP,     /* `ref` */
+    ZL_BYTES    /* `s` points at `i` bytes */
+} zl_tag;
 
-/* Scalars and strings cross the boundary by value. Strings returned by Zlang stay valid
-   until the next call into the same VM. ZL_OTHER carries a value's printed form in `s`. */
+/* Scalars and strings cross the boundary by value; lists, records, variants, maps and other
+   values by a handle (`ref`) into the VM, read with the accessors below (spec §20.4). What the
+   VM returns (strings, bytes, handles) stays valid until the next call into the same VM, or
+   longer for a handle passed to zl_retain (until zl_release). Strings and bytes passed in are
+   copied. */
 typedef struct {
     zl_tag      tag;
-    int64_t     i;   /* ZL_INT, ZL_BOOL (0/1) */
+    int64_t     i;   /* ZL_INT, ZL_BOOL (0/1); a length or count for composites */
     double      f;   /* ZL_FLOAT */
-    const char *s;   /* ZL_STRING, ZL_OTHER */
+    const char *s;   /* ZL_STRING, ZL_OTHER, ZL_VARIANT (constructor), ZL_BYTES (data) */
+    int64_t     ref; /* a handle, for every tag from ZL_OTHER on */
 } zl_value;
 
 /* A host-implemented effect operation: `op` is the operation name. */
@@ -46,9 +58,29 @@ int64_t     zl_next_deadline(zl_vm *vm);
 /* Hot reload: compiles and publishes new source; running state is kept. 0 = published. */
 int32_t     zl_reload(zl_vm *vm, const char *source);
 
-static inline zl_value zl_int(int64_t i) { zl_value v = {ZL_INT, i, 0, 0}; return v; }
-static inline zl_value zl_float(double f) { zl_value v = {ZL_FLOAT, 0, f, 0}; return v; }
-static inline zl_value zl_str(const char *s) { zl_value v = {ZL_STRING, 0, 0, s}; return v; }
-static inline zl_value zl_unit(void) { zl_value v = {ZL_UNIT, 0, 0, 0}; return v; }
+/* Rich values (spec §20.4). Builders copy what they are given; accessors return values that
+   follow the lifetime rule above. The boundary checks a value's outer shape against the
+   called function's inferred parameter type (Z0940). */
+zl_value    zl_list(zl_vm *vm, const zl_value *items, int32_t n);
+zl_value    zl_list_get(zl_vm *vm, zl_value list, int64_t i);
+zl_value    zl_record(zl_vm *vm, const char **names, const zl_value *vals, int32_t n);
+int32_t     zl_record_get(zl_vm *vm, zl_value record, const char *name, zl_value *out); /* 1 = found */
+const char *zl_record_name(zl_vm *vm, zl_value record, int64_t i);   /* fields in sorted order */
+int32_t     zl_variant(zl_vm *vm, const char *ctor, const zl_value *args, int32_t n, zl_value *out);
+zl_value    zl_variant_arg(zl_vm *vm, zl_value variant, int64_t i);
+zl_value    zl_some(zl_vm *vm, zl_value v);
+zl_value    zl_none(zl_vm *vm);
+zl_value    zl_bytes(zl_vm *vm, const uint8_t *data, int64_t n);
+zl_value    zl_map(zl_vm *vm, const zl_value *keys, const zl_value *vals, int32_t n);
+int32_t     zl_map_get(zl_vm *vm, zl_value map, zl_value key, zl_value *out);  /* 1 = found */
+zl_value    zl_map_entries(zl_vm *vm, zl_value map);  /* a list of { _0: key, _1: value } */
+zl_value    zl_retain(zl_vm *vm, zl_value v);
+void        zl_release(zl_vm *vm, zl_value v);
+
+static inline zl_value zl_int(int64_t i) { zl_value v = {ZL_INT, i, 0, 0, 0}; return v; }
+static inline zl_value zl_float(double f) { zl_value v = {ZL_FLOAT, 0, f, 0, 0}; return v; }
+static inline zl_value zl_bool(int b) { zl_value v = {ZL_BOOL, b ? 1 : 0, 0, 0, 0}; return v; }
+static inline zl_value zl_str(const char *s) { zl_value v = {ZL_STRING, 0, 0, s, 0}; return v; }
+static inline zl_value zl_unit(void) { zl_value v = {ZL_UNIT, 0, 0, 0, 0}; return v; }
 
 #endif

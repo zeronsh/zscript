@@ -1,0 +1,12 @@
+total = 7
+describe = shipped by ups
+describe = ready
+lookup = Option.Some(2)
+  apples: 3
+  pears: 5
+retained map still answers: 1 5
+order = plum x7 (2 fields: name, qty)
+checksum = 253
+shout = hi! (3 bytes)
+refused: 2 {"code":"Z0940","message":"argument 1 of total must be List<{ name: String, qty: Int }> (the host passed a record)"}
+refused: 2 {"code":"Z0940","message":"argument 1 of describe must be Status (the host passed a record)"}

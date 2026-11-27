@@ -13,4 +13,5 @@ if command -v "${CC:-cc}" >/dev/null 2>&1; then
   "${CC:-cc}" -Iinclude examples/embed/host.c -Lbin -lzl -Wl,-rpath,'$ORIGIN' -o bin/embed_host
   "${CC:-cc}" -Iinclude examples/embed/loop.c -Lbin -lzl -Wl,-rpath,'$ORIGIN' -o bin/embed_loop
   "${CC:-cc}" -Iinclude examples/embed/migrate.c -Lbin -lzl -Wl,-rpath,'$ORIGIN' -o bin/embed_migrate
+  "${CC:-cc}" -Iinclude examples/embed/values.c -Lbin -lzl -Wl,-rpath,'$ORIGIN' -o bin/embed_values
 fi

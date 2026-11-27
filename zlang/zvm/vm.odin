@@ -45,7 +45,12 @@ Host_Tag :: enum i32 {
 	Float,
 	Bool,
 	String,
-	Other, // any other value; `s` holds its `show` text
+	Other,   // any other value: `s` holds its `show` text, `ref` a handle to pass it back
+	List,    // `ref`, with `i` = length
+	Record,  // `ref`, with `i` = number of fields
+	Variant, // `ref`, `s` = constructor (`Option.Some`), `i` = number of arguments
+	Map,     // `ref`
+	Bytes,   // `s` points at `i` bytes (copied); `ref` also given
 }
 
 Host_Value :: struct {
@@ -53,31 +58,12 @@ Host_Value :: struct {
 	i:   i64,
 	f:   f64,
 	s:   cstring,
+	ref: i64, // a handle (host.odin) for lists, records, variants, maps and other values
 }
 
 Host_Fn :: #type proc "c" (ctx: rawptr, op: cstring, args: [^]Host_Value, nargs: i32) -> Host_Value
 
-to_host :: proc(v: Val) -> Host_Value {
-	#partial switch v.tag {
-	case .Unit:  return Host_Value{tag = .Unit}
-	case .Int:   return Host_Value{tag = .Int, i = v.i}
-	case .Float: return Host_Value{tag = .Float, f = v.f}
-	case .Bool:  return Host_Value{tag = .Bool, i = v.b ? 1 : 0}
-	case .Str:   return Host_Value{tag = .String, s = strings.clone_to_cstring(as_str(v), context.temp_allocator)}
-	}
-	return Host_Value{tag = .Other, s = strings.clone_to_cstring(show(v), context.temp_allocator)}
-}
-
-from_host :: proc(h: Host_Value) -> Val {
-	switch h.tag {
-	case .Unit:  return UNIT
-	case .Int:   return vint(h.i)
-	case .Float: return vfloat(h.f)
-	case .Bool:  return vbool(h.i != 0)
-	case .String, .Other: return vstr(string(h.s))
-	}
-	return UNIT
-}
+// (Conversions across the C boundary are in host.odin: `to_host_vm`, `from_host_vm`.)
 
 // Registers a host-implemented effect: its operations call `fn` (spec §12.2).
 register_host_effect :: proc(vm: ^VM, effect: string, fn: Host_Fn, ctx: rawptr) {
@@ -192,6 +178,7 @@ VM :: struct {
 	pinned:      [dynamic]Val,      // extra roots (a parallel worker's results)
 	profiler:    ^Profiler,         // `--profile` (profile.odin), or nil
 	repl_cells:  [dynamic]Val,      // `zl repl` bindings (`repl_cell(i)`)
+	handles:     Host_Handles,      // values handed to an embedding host (host.odin)
 	max_memory:  int,               // bytes live after a collection; 0 = no budget (spec §12.4)
 	stack_regs:  int,               // register stack size (workers use a smaller one)
 	replay:      [dynamic]Replay_Event, // `--replay`: recorded results of host-boundary inputs
@@ -304,6 +291,7 @@ mark_extra_roots :: proc(vm: ^VM) {
 	for _, list in vm.ui_cells do for v in list do mark_val(v)
 	for v in vm.pinned do mark_val(v)
 	for v in vm.repl_cells do mark_val(v)
+	mark_host_handles(vm)
 	for &saved in vm.saved_scheds do mark_sched(&saved)
 	mark_sched(&vm.sched)
 }
@@ -1322,9 +1310,9 @@ perform :: proc(vm: ^VM, caps: ^Caps, effect, op: string, args: []Val, dest: int
 			if !ok do return false
 		} else {
 			hargs := make([]Host_Value, len(args), context.temp_allocator)
-			for a, i in args do hargs[i] = to_host(a)
+			for a, i in args do hargs[i] = to_host_vm(vm, a)
 			r := inst.host(inst.host_ctx, strings.clone_to_cstring(op, context.temp_allocator), raw_data(hargs), i32(len(args)))
-			v = from_host(r)
+			v = from_host_vm(vm, r)
 			trace_effect(vm, effect, op, args, &v)
 		}
 		f := &vm.frames[len(vm.frames) - 1]
