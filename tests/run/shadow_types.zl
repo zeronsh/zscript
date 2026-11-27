@@ -25,7 +25,7 @@ fn main()
     print(u.href)
     print(describe(Broken(3)))
     -- a native raises the prelude's IoError; its constructors are still reachable by name
-    handle print(readFile("/definitely/not/here.txt")) with
+    handle print(Fs.read("/definitely/not/here.txt")) with
         fn Fail.raise(FileNotFound(p)) print("missing {p}") end
         fn Fail.raise(e) print("other {e}") end
     end

@@ -26,7 +26,7 @@ FETCH_PROGRAM :: `fn main() -> Int
         Stderr.print("{args[0]}: HTTP {r.status}")
         1
     else
-        writeBytes(args[1], r.bytes())
+        Fs.writeBytes(args[1], r.bytes())
         0
     end
 end

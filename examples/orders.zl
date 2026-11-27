@@ -58,10 +58,10 @@ end
 handler Warehouse(stock: List<(String, Int)>): Inventory
     levels = Ref.new(stock)
     fn reserve(item, quantity)
-        match levels.get().find(p => p._0 == item) with
+        match levels.get().find(p => p.0 == item) with
             Some((_, have)) then
                 if have < quantity then false else
-                    levels.set(levels.get().map(p => if p._0 == item then (item, have - quantity) else p end))
+                    levels.set(levels.get().map(p => if p.0 == item then (item, have - quantity) else p end))
                     true
                 end
             None then false

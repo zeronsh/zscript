@@ -1,7 +1,7 @@
 -- run-args: -- first second
--- Host I/O (Fs, Env) as capabilities; failures are typed: readFile has ! {Fs, Fail<IoError>}.
+-- Host I/O (Fs, Env) as capabilities; failures are typed: Fs.read has ! {Fs, Fail<IoError>}.
 fn countLines(path)
-    readFile(path).trim().split("\n").len()
+    Fs.read(path).trim().split("\n").len()
 end
 
 fn describe(path)
@@ -17,7 +17,7 @@ fn main()
     print(describe("tests/run/data/words.txt"))
     print(describe("tests/run/data/nope.txt"))
     print(Fs.exists("tests/run/data"))
-    files = handle listDir("tests/run/data") with
+    files = handle Fs.list("tests/run/data") with
         fn Fail.raise(_e) []
         end
     end

@@ -93,9 +93,9 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 44 | Hot reload: any interface-compatible call reaches the newest body | **Corrected to the spec** | A reload that changes at most one body publishes immediately. Larger reloads are snapshots that old frames never mix with (§11.3). An earlier implementation was weaker than this spec, and the regret pass caught it. |
 | 45 | Errors as restrictable variants `T[A \| B]` (§5.3) | **Staged** | The implemented stage is a union *of error types* keyed by head constructor (`Fail<UserError \| DbError>`). A type leaves the signature when its clauses are exhaustive, and unmatched errors are forwarded at run time. A catch-all over an unknown union receives `Error<U>`, and `fail(e)` re-raises `U` precisely. That makes error-polymorphic library functions (`Async.retry`) exact. Constructor-level sets remain the target. |
 | 46 | `fail` as an ordinary prelude function | **Changed** | `fail(e)` is resolved where it is called, as `Fail.raise(e)`, so the error's type is always known at the raise site. A generic `fn fail(e)` would hide the type behind a variable. |
-| 47 | Tuples and named arguments as separate features | **Changed** | A tuple `(a, b)` is the record `{ _0: a, _1: b }` (printed as a tuple), and named arguments are a trailing record argument. That removes two features with nothing lost; structural records already provide both. |
+| 47 | Tuples and named arguments as separate features | **Changed** | A tuple `(a, b)` is the record `{ _0: a, _1: b }` (printed as a tuple, its fields written `t.0`, `t.1`), and named arguments are a trailing record argument. That removes two features with nothing lost; structural records already provide both. |
 | 48 | Fibers via root effects `Suspend`/`Spawn`/`Cancel` (§4.4) | **Changed** | There is one root effect, `Async` (`spawn`, `join`, `yield`, `sleep`, `now`, `cancel`, `status`, channels, scopes). Its native handler is the scheduler. `Async.retry`/`race`/`timeout`/`all`/`scope` are prelude functions. |
-| 49 | Host I/O descriptors (§12.2) | **Staged** | Root effects `Fs`, `Env` and `UiCells` are native handlers gated by `--allow`. Native operations return `Result`, and prelude wrappers (`readFile`) turn errors into typed `Fail<IoError>`. Embedding hosts register further effects through `zl_register_effect`, with arguments checked at the typed boundary (Z0940). |
+| 49 | Host I/O descriptors (§12.2) | **Staged** | Root effects `Fs`, `Env` and `UiCells` are native handlers gated by `--allow`. Native operations return `Result`, and prelude wrappers (`Fs.read`) turn errors into typed `Fail<IoError>`. Embedding hosts register further effects through `zl_register_effect`, with arguments checked at the typed boundary (Z0940). |
 | 50 | Interim memory management | **Bootstrap deviation** | The VM uses a precise mark-sweep collector at safepoints until Perceus lands (§17). Collection is exact: roots are registers, frames, capability chains, continuations, fibers and cached values, verified under AddressSanitizer with collection at every safepoint. |
 | 51 | UI components named in PascalCase vs lexical capitalization (§2.1, §7) | **Reconciled** | Top-level functions may be capitalized. Capitalization only disambiguates patterns, and functions never appear in patterns. |
 | 52 | `Fiber<T, E>`, with `join()` re-raising the child's failure; spawning into an ambient scope (§6.2, Draft 0.2) | **Changed** | Typing the fail-fast rule exposed a soundness hole: a scope re-raises a child's failure that its block never joined, so the block's type must already contain it. The scope is now a lexical capability `Spawn<E>`. `Async.spawn` performs it, the scope's `E` collects every child's errors, `join` never fails, and the root's `Spawn` has an empty `E` (Z0431). The owner is interrupted by raising through the scope's own `Fail` capability, so no new runtime unwinding mechanism is needed. Prior art: Trio nurseries, Kotlin `coroutineScope`, Effekt capabilities. |
@@ -128,7 +128,7 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 79 | Named arguments are a structural record (§3.3) | **Strengthened** | When a function's last parameter has a declared record type, named arguments build that record with its field defaults, and the argument may be omitted when every field has a default or is an `Option`. Options APIs (`Process.run(cmd, args, cwd: dir)`) then need no builder types or overloads (Python's keyword arguments, Swift's default arguments), and the signature still shows one parameter of one type. |
 | 80 | Each handle type had its own read and write methods; HTTP bodies and channels were all-or-nothing | **Specified (§20.2)** | `Reader` (`read`, `readLine`) and `Writer` (`write`) abilities over every byte handle, with helpers written once (`eachLine`, `readAll`, `pipeTo`, `writeText`). Using a held handle needs only `Async` and `Fail<IoError>`, because the handle is the capability (§12.4). `Http.stream` returns a resource that implements `Reader`; bodies are `Full(Bytes)` or `Streamed(writer block)`. Channels gain `bounded`, `close`, `next` and `each`. There is deliberately no `Stream<T>` combinator library: blocks already compose with control flow, cleanup and resources. |
 | 81 | One global namespace shared by the prelude and programs | **Changed (§12.1)** | A program's top-level function or value shadows a prelude one of the same name; prelude code still resolves to its own. Without this, every function added to the prelude (or a private helper such as `check`) could break programs with Z0206. |
-| 82 | `Bytes` (register 62) staged without an API | **Implemented (§20.3)** | An opaque prelude type over the engines' string storage, which holds any bytes: indexing (`b[i]`), shared slices, typed little- and big-endian accessors, `Bytes.build`, hex, Base64 (both alphabets), and `readBytes`/`writeBytes`. Only `toString` validates UTF-8. The constructor is unusable outside the prelude (Z0452), and the prelude's `_`-prefixed helpers are private, so no program can turn arbitrary bytes into a `String`. |
+| 82 | `Bytes` (register 62) staged without an API | **Implemented (§20.3)** | An opaque prelude type over the engines' string storage, which holds any bytes: indexing (`b[i]`), shared slices, typed little- and big-endian accessors, `Bytes.build`, hex, Base64 (both alphabets), and `Fs.readBytes`/`Fs.writeBytes`. Only `toString` validates UTF-8. The constructor is unusable outside the prelude (Z0452), and the prelude's `_`-prefixed helpers are private, so no program can turn arbitrary bytes into a `String`. |
 | 83 | Method calls make dependency components over-approximate | **Fixed (§7.5)** | Before inference a call `x.get()` must depend on every `T.get`, which merged unrelated methods into one component and typed them monomorphically (`Map.get` became `Map<String, Json>`). After a component is inferred, every call is resolved; if the resolved call graph splits it, the parts are inferred again separately, in dependency order, keeping the method hints already learned. Ordering stays conservative, and generality is exact. Cost: one extra inference of a component that splits, which is measured by the same deferred-method trigger (§17). |
 | 84 | Keywords can't name record fields | **Changed (§2.1)** | Field positions (`x.end`, `{ type: 1 }`, record type fields, `.end` accessors) accept keywords, because real data has fields named `end`, `type` and `match`, and a field position can't be mistaken for the keyword. A keyword still can't name a variable, so the pattern shorthand `{ end }` asks for `{ end: e }`. |
 | 85 | Typed decoding waited on general row mapping (§5.6) | **Implemented (§20.3)** | `Json.decode` and `Args.parse` take a hidden schema argument that the checker fills in from the expected type when the enclosing component is inferred, so decoding needs no reflection at run time and no annotation on the type. The schema covers records (defaults call the default functions, `Option` fields may be missing), variants, distinct types, tuples, lists, string-keyed maps, options and `Bytes`, and errors carry a JSON path. One decoder serves both: the command line becomes a JSON object first. Unknown or non-data types are Z0218 at compile time. |
@@ -147,6 +147,7 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 98 | Foreign-idiom recovery was diagnosis-only: report, skip the line, and let the body cascade (`for x in xs {` gave an unknown `x`; `len(xs)` and `str(x)` had help but no fix; the C-style `for` produced one error per semicolon) | **Changed (§13.3)** | Recovery parses the construct as its rewrite, so the fix and the checked program are the same thing, and every machine fix is held to `zl fix` producing a program that runs (`tests/fix/idioms.zl`). An idiom probe of 30 drafts from nine languages drove the additions. *Trigger to extend:* any foreign construct an agent writes that `zl fix` leaves broken is a bug in this table. |
 | 99 | The spec listed or-patterns (`A \| B then`) but nothing implemented them, so `case 1, 2:` and `Red \| Blue` had no Zlang form to be rewritten into | **Done (§5)** | Or-patterns everywhere a pattern goes (arms, nested arguments, handler clause parameters), compiled as sequential alternatives that share their binders' registers, and checked by Maranget's rule (an or-row expands into one row per alternative). Alternatives must bind the same names at the same types (Z0311): the body can't know which one matched, and OCaml, Rust and Swift agree. A `Fail.raise` clause may list constructors of one error type. *Fallback if a measured program's match is slower than its hand-split arms:* compile or-patterns of constructors into the decision tree's jump table instead of sequential tests. |
 | 100 | A machine fix was trusted to be a pure rewrite, but nothing held it to that: Z0606 turned `None then fail(e)` into `.unwrapOr(fail(e))`, which fails every time, and Z0601 spliced `(a or b) == false` into unbalanced text | **Changed (§13.1)** | A machine fix must preserve behaviour, and the suite checks it: `tests/fix/*.zl` with a `.out` run before and after `zl fix`. Moving an expression earlier requires it to be value-like (no calls but constructors); a parenthesized expression's span covers its parentheses, so spliced text keeps its grouping. *Trigger to strengthen:* any machine fix found to change output becomes a fix test, and if two such slip through, machine fixes are additionally checked by running the differential fuzzer's programs through `zl fix`. |
+| 101 | File reading and writing were globals (`readFile`, `writeFile`, `listDir`) while every other file operation was on `Fs` (`Fs.mkdir`, `Fs.stat`), so an agent's first guess (`Fs.read…`) was wrong; tuple fields were reachable only by their internal names (`t._0`) | **Changed (§20.2, §3.5)** | One place for files: `Fs.read`, `Fs.write`, `Fs.append`, `Fs.readBytes`, `Fs.writeBytes`, `Fs.list`, beside `Fs.mkdir` and the rest; the old names are gone and answer with a machine fix. Tuple fields are written `t.0`, `t.1` (Rust, Swift), `t._0` gets lint Z0609. A dogfooding draft (`tests/fix/wordcount.zl`) written in other languages' vocabulary must become, through `zl fix` alone, a program that prints the right answer. *Trigger to revisit:* a name an agent reaches for first that `zl fix` can't map is added to the tables or, if it names a missing capability, to the library. |
 
 ---
 
@@ -529,7 +530,7 @@ A constructor's identity is `Type.Ctor`, so two modules may each declare `Timeou
 
 ## 3.5 Tuples, lists, maps
 
-`(a, b)` tuples are unboxed. `[1, 2, 3]` is a `List<Int>`: contiguous, with value semantics and in-place updates when unique. `Map<K, V>` preserves insertion order (so iteration is deterministic) and uses open addressing with SIMD probing.
+`(a, b)` tuples are unboxed records (register 47); their fields are written by number, `pair.0` and `pair.1` (`t.1.0` for nesting), and a field past the end says how many the tuple has. The internal names `_0`, `_1` are accepted with an idiom lint (Z0609). `[1, 2, 3]` is a `List<Int>`: contiguous, with value semantics and in-place updates when unique. `Map<K, V>` and `Set<T>` are persistent sorted trees (register 43): iteration is in key order, so it is deterministic without hash seeds. Their surface is `Map.new()`, `Map.fromList(pairs)`, `m.get(k) -> Option<V>`, `m.set(k, v)` (a new map), `m.has(k)`, `m.remove(k)`, `m.update(k, f)`, `m.len()`, `m.keys()`, `m.values()` and `m.entries()`.
 
 ## 3.6 Function types
 
@@ -1377,7 +1378,9 @@ What a model expects comes from Python, JavaScript, TypeScript, Rust, Go, Lua, R
 | `lambda x, y: e`, `c ? a : b`, `f"…{x}"` | Z0111/Z0110: `(x, y) => e`, `if c then a else b end`, `"…{x}"` (machine fixes) |
 | `elif`/`elseif` (also on one line), `'text'`, `{ … }` blocks | Z0111/Z0102/Z0112 with fixes |
 | `console.log`, `len(xs)`, `sorted(xs)`, `str(x)` | Z0201: `print`, `xs.len()`, `xs.sort()`, `show(x)` (machine fixes) |
-| `xs.length`, `.size()`, `.forEach`, `.append`, `.toUpperCase` … | Z0208: `xs.len()`, `.each`, `.push`, `.upper` (machine fixes from one table of foreign method names) |
+| `xs.length`, `.size()`, `.forEach`, `.append`, `.toUpperCase`, `m.toList()`, `m.containsKey(k)` … | Z0208: `xs.len()`, `.each`, `.push`, `.upper`, `m.entries()`, `m.has(k)` (machine fixes from one table of foreign method names, each mapped to the first candidate the receiver's type has) |
+| `Fs.readText(p)`, `Map.empty()`, `readFile(p)` … | Z0203/Z0201: `Fs.read(p)`, `Map.new()`, `Fs.read(p)` (machine fixes from a table of other languages' names for a type's functions; the nearest spelling otherwise, for review) |
+| `s.split()`, `xs.sortBy((a, b) => …)`, `t._0` | Z0303/Z0301/Z0609: `s.words()`, `xs.sortWith(…)`, `t.0` (machine fixes) |
 | `"a" + "b"` | Z0305: `++` (machine fix) |
 
 Recovery continues after each diagnosis, so one pass reports every foreign construct in a file. Where the construct has a Zlang equivalent, the parser *parses it as that equivalent*: `for x in xs { … }` becomes the `xs.each` call with `x` bound, so the body is checked and nothing cascades from the foreign header. (The C-style `for` is the exception: its body is skipped, so it is checked only once the fix is applied.) The contract is that `zl fix` on such a draft yields a program that runs; `tests/fix/idioms.zl` holds that for every row with a machine fix (the fixed file must match a golden and print a golden output). **(Planned)** The table becomes data-driven: the most common unrecognized parse failures in agent transcripts are reviewed and added.
@@ -1641,10 +1644,10 @@ end
 handler Warehouse(stock: List<(String, Int)>): Inventory
     levels = Ref.new(stock)
     fn reserve(item, quantity)
-        match levels.get().find(p => p._0 == item) with
+        match levels.get().find(p => p.0 == item) with
             Some((_, have)) then
                 if have < quantity then false else
-                    levels.set(levels.get().map(p => if p._0 == item then (item, have - quantity) else p end))
+                    levels.set(levels.get().map(p => if p.0 == item then (item, have - quantity) else p end))
                     true
                 end
             None then false
@@ -1776,14 +1779,14 @@ Arguments are passed as a list, so there is no quoting and no injection. A scrip
 
 ```
 -- whole files
-readFile(path) -> String           writeFile(path, text)       appendFile(path, text)
-readBytes(path) -> Bytes           writeBytes(path, bytes)
+Fs.read(path) -> String           Fs.write(path, text)       Fs.append(path, text)
+Fs.readBytes(path) -> Bytes           Fs.writeBytes(path, bytes)
 -- streaming: File is a resource (§6.5)
 File.open(path) / File.create(path) / File.append(path) -> File
 f.readLine() -> Option<String>     f.read(n) -> Option<Bytes>  f.readAll() -> String
 f.writeText(text)                  f.write(bytes)               f.close()     -- Reader and Writer, below
 -- metadata and directory operations
-Fs.exists(path) -> Bool            Fs.stat(path) -> Stat        listDir(dir) -> List<String>
+Fs.exists(path) -> Bool            Fs.stat(path) -> Stat        Fs.list(dir) -> List<String>
 Fs.mkdir(path)  Fs.mkdirAll(path)  Fs.remove(path)              Fs.removeAll(path)
 Fs.rename(from, to)                Fs.copy(from, to)            Fs.glob(pattern) -> List<String>
 Fs.cwd() -> String                 Fs.tempDir() -> TempDir      Fs.tempFile() -> TempFile
@@ -1898,7 +1901,7 @@ n.popCount() n.leadingZeros() n.trailingZeros() n.rotateLeft(k) n.rotateRight(k)
 n.toString()   n.toStringRadix(radix)   Int.parse(s, radix) -> Option<Int>
 ```
 
-**Text.** `String` methods (`split`, `trim`, `replace`, `startsWith`, `padStart`, `lines`, `chars`, `codes`, `find`, `upper`, `lower`, `repeat`, `toInt`, `toFloat`), interpolation with format specifications (§2.8), and `x.format(spec)` for a specification computed at run time.
+**Text.** `String` methods (`split(sep)`, `words()` (split on whitespace, no empty pieces: Python's `split()`), `trim`, `replace`, `startsWith`, `padStart`, `lines`, `chars`, `codes`, `find`, `upper`, `lower`, `repeat`, `toInt`, `toFloat`), interpolation with format specifications (§2.8), and `x.format(spec)` for a specification computed at run time.
 
 **Regular expressions.** `Regex` uses RE2 syntax and semantics: matching in time linear in the input, no backreferences or lookaround. The engine is a Pike VM with captures, with a lazy DFA added when profiles call for it (Russ Cox's design, as in RE2, Go's `regexp` and Rust's `regex`). Linear time matters because scripts match untrusted input.
 

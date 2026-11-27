@@ -1,7 +1,7 @@
 -- Resources (spec §5.5, §6.5): a File has one owner and closes when the owner's scope ends,
 -- on every exit path. Open descriptors are counted through /proc/self/fd.
 fn openFds()
-    listDir("/proc/self/fd").len()
+    Fs.list("/proc/self/fd").len()
 end
 
 testPath = "/tmp/zl_resources_test.txt"
@@ -67,7 +67,7 @@ fn main()
         base = openFds()
         work()
         print("after: {openFds() - base}")
-        print(readFile(testPath).split("\n").len())
+        print(Fs.read(testPath).split("\n").len())
     with
         fn Fail.raise(e) print("failed: {e}") end
     end

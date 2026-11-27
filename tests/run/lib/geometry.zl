@@ -16,7 +16,7 @@ end
 fn scale(x) x * 1.0 end
 
 fn bounds(points: List<(Float, Float)>)
-    points.fold((0.0, 0.0), (acc, p) => (max2(acc._0, p._0), max2(acc._1, p._1)))
+    points.fold((0.0, 0.0), (acc, p) => (max2(acc.0, p.0), max2(acc.1, p.1)))
 end
 
 fn max2(a: Float, b: Float) if a > b then a else b end end

@@ -100,7 +100,7 @@ effect Spawn<E>
 end
 
 --- Files, provided by the host (grant with `--allow Fs`). Prefer the wrappers below,
---- which turn failures into typed errors: `readFile(path)` has `! {Fs, Fail<IoError>}`.
+--- which turn failures into typed errors: `Fs.read(path)` has `! {Fs, Fail<IoError>}`.
 effect Fs
     tryRead(path: String) -> Result<String, IoError>
     tryWrite(path: String, text: String) -> Result<Unit, IoError>
@@ -346,7 +346,7 @@ end
 
 --- The list in a random order.
 fn List.shuffle(xs: List<a>) -> List<a> ! {Random}
-    xs.map(x => (Random.float(), x)).sortBy(p => p._0).map(p => p._1)
+    xs.map(x => (Random.float(), x)).sortBy(p => p.0).map(p => p.1)
 end
 
 --- A random element, or `None` for an empty list.
@@ -598,7 +598,7 @@ fn _jsonPretty(j: Json, indent: String) -> String
         Arr(xs) then
             if xs.isEmpty() then "[]" else "[\n" ++ xs.map(x => inner ++ _jsonPretty(x, inner)).join(",\n") ++ "\n" ++ indent ++ "]" end
         Obj(m) then
-            if m.isEmpty() then "\{\}" else "\{\n" ++ m.entries().map(e => inner ++ json_quote(e._0) ++ ": " ++ _jsonPretty(e._1, inner)).join(",\n") ++ "\n" ++ indent ++ "\}" end
+            if m.isEmpty() then "\{\}" else "\{\n" ++ m.entries().map(e => inner ++ json_quote(e.0) ++ ": " ++ _jsonPretty(e.1, inner)).join(",\n") ++ "\n" ++ indent ++ "\}" end
         _ then json_encode(j)
     end
 end
@@ -777,8 +777,8 @@ end
 --- Replaces every match with what `f` returns for it.
 fn Regex.replaceWith(re, s: String, f: (Match) -> String) -> String
     chars = s.chars()
-    pieces = re.findAll(s).fold((0, ""), (acc, m) => (m.end, acc._1 ++ chars.slice(acc._0, m.start).join("") ++ f(m)))
-    pieces._1 ++ chars.slice(pieces._0, chars.len()).join("")
+    pieces = re.findAll(s).fold((0, ""), (acc, m) => (m.end, acc.1 ++ chars.slice(acc.0, m.start).join("") ++ f(m)))
+    pieces.1 ++ chars.slice(pieces.0, chars.len()).join("")
 end
 
 --- The pieces of `s` between matches.
@@ -831,7 +831,7 @@ fn Url.decode(s: String) -> Option<String> url_decode(s, false) end
 
 --- A query string from a map: `Url.query(Map.new().set("q", "zl lang"))` is `"q=zl%20lang"`.
 fn Url.query(params: Map<String, String>) -> String
-    params.entries().map(e => url_encode(e._0) ++ "=" ++ url_encode(e._1)).join("&")
+    params.entries().map(e => url_encode(e.0) ++ "=" ++ url_encode(e.1)).join("&")
 end
 
 --- The pairs of a query string (`+` is a space); a malformed pair is skipped.
@@ -844,8 +844,8 @@ fn _queryPair(m: Map<String, String>, p: String) -> Map<String, String>
         Some(i) then (p.slice(0, i), p.slice(i + 1, p.len()))
         None then (p, "")
     end
-    k = kv._0
-    v = kv._1
+    k = kv.0
+    v = kv.1
     match url_decode(k, true) with
         Some(dk) then
             match url_decode(v, true) with
@@ -1661,7 +1661,7 @@ end
 -- ------------------------------------------------------------------ files
 
 --- The contents of a file, or `Fail<IoError>`.
-fn readFile(path)
+fn Fs.read(path)
     match Fs.tryRead(path) with
         Ok(text) then text
         Err(e) then fail(e)
@@ -1669,7 +1669,7 @@ fn readFile(path)
 end
 
 --- Writes (replaces) a file, or `Fail<IoError>`.
-fn writeFile(path, text)
+fn Fs.write(path, text)
     match Fs.tryWrite(path, text) with
         Ok(_) then ()
         Err(e) then fail(e)
@@ -1677,7 +1677,7 @@ fn writeFile(path, text)
 end
 
 --- A file's bytes, or `Fail<IoError>`.
-fn readBytes(path: String) -> Bytes ! {Fs, Fail<IoError>}
+fn Fs.readBytes(path: String) -> Bytes ! {Fs, Fail<IoError>}
     match Fs.tryReadBytes(path) with
         Ok(b) then b
         Err(e) then fail(e)
@@ -1685,12 +1685,12 @@ fn readBytes(path: String) -> Bytes ! {Fs, Fail<IoError>}
 end
 
 --- Writes (replaces) a file with bytes, or `Fail<IoError>`.
-fn writeBytes(path: String, data: Bytes) -> Unit ! {Fs, Fail<IoError>}
+fn Fs.writeBytes(path: String, data: Bytes) -> Unit ! {Fs, Fail<IoError>}
     check(Fs.tryWriteBytes(path, data))
 end
 
 --- Appends text to a file, creating it if needed, or `Fail<IoError>`.
-fn appendFile(path, text)
+fn Fs.append(path, text)
     match Fs.tryAppend(path, text) with
         Ok(_) then ()
         Err(e) then fail(e)
@@ -2425,9 +2425,9 @@ end
 -- A message head and body; `defaults` are added unless the program set them.
 fn _sendMessage(id: Int, first: String, headers: Map<String, String>, body: Body, defaults: List<(String, String)>, lengthAlways: Bool) -> Unit ! {Async, Fail<IoError>}
     lines = Ref.new([first])
-    headers.entries().each do |e| lines.set(lines.get().push("{e._0}: {e._1}")) end
+    headers.entries().each do |e| lines.set(lines.get().push("{e.0}: {e.1}")) end
     defaults.each do |d|
-        if not _hasHeader(headers, d._0) then lines.set(lines.get().push("{d._0}: {d._1}")) end
+        if not _hasHeader(headers, d.0) then lines.set(lines.get().push("{d.0}: {d.1}")) end
     end
     match body with
         Full(b) then
@@ -2588,7 +2588,7 @@ fn _signalBit(k: SignalKind) -> Int
 end
 
 --- Entries of a directory, sorted, or `Fail<IoError>`.
-fn listDir(dir)
+fn Fs.list(dir)
     match Fs.tryList(dir) with
         Ok(names) then names
         Err(e) then fail(e)
@@ -2725,7 +2725,7 @@ end
 
 --- A map from `(key, value)` pairs (later pairs win).
 fn Map.fromList(pairs: List<(k, v)>) -> Map<k, v>
-    pairs.fold(MapEmpty, (m, p) => m.set(p._0, p._1))
+    pairs.fold(MapEmpty, (m, p) => m.set(p.0, p.1))
 end
 
 --- The value for `key`, if present.
@@ -2798,12 +2798,12 @@ end
 
 --- Keys in order.
 fn Map.keys(m)
-    m.entries().map(e => e._0)
+    m.entries().map(e => e.0)
 end
 
 --- Values in key order.
 fn Map.values(m)
-    m.entries().map(e => e._1)
+    m.entries().map(e => e.1)
 end
 
 --- A new map with `f` applied to the value at `key` (or `default` inserted when absent).
@@ -3113,6 +3113,12 @@ fn String.lines(s)
     str_split(s, "\n")
 end
 
+--- The words: the runs of characters between whitespace (spaces, tabs, newlines), with no
+--- empty ones. `"  a b\nc ".words()` is `["a", "b", "c"]` (Python's `split()`).
+fn String.words(s: String) -> List<String>
+    str_split(s.replace("\t", " ").replace("\n", " ").replace("\r", " "), " ").filter(w => w != "")
+end
+
 --- Upper-case copy.
 fn String.upper(s)
     str_to_upper(s)
@@ -3327,11 +3333,11 @@ fn Deque.popBack(d) -> Option<(a, Deque<a>)>
 end
 
 fn Deque.peekFront(d) -> Option<a>
-    d.popFront().map(p => p._0)
+    d.popFront().map(p => p.0)
 end
 
 fn Deque.peekBack(d) -> Option<a>
-    d.popBack().map(p => p._0)
+    d.popBack().map(p => p.0)
 end
 
 --- The elements from front to back.
@@ -3662,11 +3668,11 @@ fn _days(t: Time) -> Int _floorDiv(t.toNs(), 86400000000000) end
 
 fn _nsOfDay(t: Time) -> Int t.toNs() - _days(t) * 86400000000000 end
 
-fn Time.year(t) -> Int _civilFromDays(_days(t))._0 end
+fn Time.year(t) -> Int _civilFromDays(_days(t)).0 end
 --- 1 to 12.
-fn Time.month(t) -> Int _civilFromDays(_days(t))._1 end
+fn Time.month(t) -> Int _civilFromDays(_days(t)).1 end
 
-fn Time.day(t) -> Int _civilFromDays(_days(t))._2 end
+fn Time.day(t) -> Int _civilFromDays(_days(t)).2 end
 
 fn Time.hour(t) -> Int _nsOfDay(t) / 3600000000000 end
 
@@ -3755,8 +3761,8 @@ fn Time.parseIso(s: String) -> Time ! {Fail<TimeError>}
         if h > 23 or mi > 59 or sec > 60 then fail(bad) end
         rest = s.slice(19, s.len())
         fz = _fraction(rest, 0, 0, 0)
-        frac = fz._0
-        zone = rest.slice(fz._1, rest.len())
+        frac = fz.0
+        zone = rest.slice(fz.1, rest.len())
         offset = if zone == "Z" or zone == "z" or zone == "" then 0 else _zoneOffset(zone, bad) end
         Time(((date + h * 3600 + mi * 60 + sec) - offset) * 1000000000 + frac)
     end

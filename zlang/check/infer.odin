@@ -178,6 +178,18 @@ unknown_name :: proc(c: ^Checker, span: Span, name: string) -> Type_Id {
 		}
 	}
 	switch name {
+	case "readFile", "writeFile", "appendFile", "readBytes", "writeBytes", "listDir":
+		// file functions live on `Fs`, with `Fs.mkdir`, `Fs.stat` and the rest
+		to := "Fs.list"
+		switch name {
+		case "readFile":   to = "Fs.read"
+		case "writeFile":  to = "Fs.write"
+		case "appendFile": to = "Fs.append"
+		case "readBytes":  to = "Fs.readBytes"
+		case "writeBytes": to = "Fs.writeBytes"
+		}
+		diag.with_fix(d, fmt.tprintf("use `%s`", to), span, to, .Machine)
+		return c.s.t_error
 	case "console", "println", "printf", "puts", "echo", "log":
 		diag.with_fix(d, "use `print`", span, "print", .Review)
 		return c.s.t_error
@@ -307,7 +319,7 @@ field_type :: proc(c: ^Checker, obj: Type_Id, name: string, span: Span) -> Type_
 	if on.kind == .Con {
 		n: Namer
 		d := err(c, "Z0208", span, "type `%s` has no field `%s`", type_string(s, obj, &n), name)
-		if zl, ok := foreign_method(name); ok && fmt.tprintf("%s.%s", on.name, zl) in c.globals {
+		if zl, ok := foreign_method(c, on.name, name); ok {
 			// `xs.length`: a property elsewhere, a method here
 			diag.with_fix(d, fmt.tprintf("use `.%s()`", zl), span, fmt.tprintf("%s()", zl), .Machine)
 			return s.t_error
@@ -318,6 +330,13 @@ field_type :: proc(c: ^Checker, obj: Type_Id, name: string, span: Span) -> Type_
 	ft := new_var(s, c.level)
 	if !unify(s, obj, record(s, row_ext(s, name, ft, new_var(s, c.level, true)))) {
 		n: Namer
+		if is_tuple_field(name) && on.kind == .Record {
+			// `t.2` on a pair: say it in tuple terms
+			labels := row_labels(s, on.a)
+			d := err(c, "Z0208", span, "this tuple has %d fields, so it has no `.%s` (`%s`)", len(labels), name[1:], type_string(s, obj, &n))
+			diag.with_help(d, "tuple fields are numbered from 0: `.0` to `.%d`", len(labels) - 1)
+			return s.t_error
+		}
 		d := err(c, "Z0208", span, "no field `%s` on `%s`", name, type_string(s, obj, &n))
 		if on.kind == .Record {
 			labels := row_labels(s, on.a)
@@ -471,10 +490,77 @@ elaborate_options :: proc(c: ^Checker, params: []Type_Id, args: ^[dynamic]^synta
 @(private)
 unknown_op :: proc(c: ^Checker, span: Span, effect, op: string) -> Type_Id {
 	ei := c.effects[effect]
-	d := err(c, "Z0203", span, "effect `%s` has no operation `%s`", effect, op)
+	d := err(c, "Z0203", span, "effect `%s` has no operation or function `%s`", effect, op)
+	names := make([dynamic]string, context.temp_allocator)
+	for o in ei.op_order do append(&names, o)
+	statics := static_names(c, effect)
+	for n in statics do append(&names, n)
+	if len(statics) > 0 {
+		diag.with_note(d, "functions of `%s`: %s", effect, strings.join(statics[:], ", ", context.temp_allocator))
+	}
 	diag.with_note(d, "operations of `%s`: %s", effect, strings.join(ei.op_order[:], ", ", context.temp_allocator))
-	if sug := diag.suggest(op, ei.op_order[:]); sug != "" do diag.with_fix(d, fmt.tprintf("did you mean `%s`?", sug), span, sug, .Review)
+	suggest_static(d, span, op, names[:])
 	return c.s.t_error
+}
+
+// The static functions `T.f` declared for a type or effect `T`, sorted.
+@(private)
+static_names :: proc(c: ^Checker, owner: string) -> [dynamic]string {
+	out := make([dynamic]string, context.temp_allocator)
+	prefix := fmt.tprintf("%s.", owner)
+	for k, g in c.globals {
+		if g.kind != .Fn || !strings.has_prefix(k, prefix) do continue
+		rest := k[len(prefix):]
+		if strings.contains(rest, ".") || strings.has_prefix(rest, "_") do continue
+		append(&out, rest)
+	}
+	slice.sort(out[:])
+	return out
+}
+
+// The fix for an unknown `T.name`: another language's word for a function `T` has (machine:
+// the meaning is the same), or the nearest spelling (for review).
+@(private)
+suggest_static :: proc(d: ^diag.Diagnostic, span: Span, name: string, names: []string) {
+	if syn, ok := foreign_static(name); ok && slice.contains(names, syn) {
+		diag.with_fix(d, fmt.tprintf("use `%s`", syn), span, syn, .Machine)
+		return
+	}
+	if sug := diag.suggest(name, names); sug != "" do diag.with_fix(d, fmt.tprintf("did you mean `%s`?", sug), span, sug, .Review)
+}
+
+// Other languages' names for the static functions of `Fs`, `Map`, `Set`, `List` and the like.
+@(private)
+foreign_static :: proc(name: string) -> (string, bool) {
+	switch name {
+	case "readText", "readFile", "readAll", "read_to_string", "readToString", "readString", "load", "slurp", "cat":
+		return "read", true
+	case "writeText", "writeFile", "writeAll", "writeString", "save", "dump", "spit":
+		return "write", true
+	case "appendText", "appendFile", "appendString":
+		return "append", true
+	case "listDir", "readdir", "readDir", "read_dir", "listdir", "ls", "listFiles", "dir":
+		return "list", true
+	case "delete", "unlink", "rm", "del", "deleteFile", "removeFile":
+		return "remove", true
+	case "rmrf", "deleteAll", "removeDir", "rmdir", "rmtree":
+		return "removeAll", true
+	case "makeDir", "createDir", "create_dir", "mkdirs":
+		return "mkdir", true
+	case "makedirs", "mkdirp", "createDirAll", "create_dir_all", "mkdir_p":
+		return "mkdirAll", true
+	case "move", "mv":
+		return "rename", true
+	case "cp", "copyFile":
+		return "copy", true
+	case "isFile", "fileExists", "pathExists", "exist":
+		return "exists", true
+	case "empty", "create", "make", "init", "newEmpty":
+		return "new", true
+	case "of", "from", "fromEntries", "fromPairs", "fromArray", "fromSeq":
+		return "fromList", true
+	}
+	return "", false
 }
 
 // Performs `effect.op`: the current function's row must contain the effect.
@@ -670,6 +756,15 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 				return fn.a
 			}
 			if lookup_local(c, id.name) == nil {
+				if ti, isty := c.types[id.name]; isty && !ti.is_record || isty && len(static_names(c, id.name)) > 0 {
+					// `Map.empty()`: the type exists; the function doesn't
+					statics := static_names(c, id.name)
+					d := err(c, "Z0203", cv.name_span, "`%s` has no function `%s`", id.name, cv.name)
+					if len(statics) > 0 do diag.with_note(d, "functions of `%s`: %s", id.name, strings.join(statics[:], ", ", context.temp_allocator))
+					suggest_static(d, cv.name_span, cv.name, statics[:])
+					for a in v.args do infer(c, a)
+					return s.t_error
+				}
 				if _, _, isg := resolve_global(c, id.name); !isg {
 					cands := make([dynamic]string, context.temp_allocator)
 					for k in c.effects do append(&cands, k)
@@ -789,6 +884,23 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 			}
 		}
 	}
+	// `s.split()` (Python): splitting on whitespace is `words()`
+	if target == "String.split" && len(v.args) == 0 {
+		d := err(c, "Z0303", f.name_span, "`split` takes the separator; splitting on whitespace is `.words()`")
+		diag.with_fix(d, "use `words`", f.name_span, "words", .Machine)
+		target = "String.words"
+		f.name = "words"
+	}
+	// `xs.sortBy((a, b) => …)`: a comparator where a key function goes
+	if target == "List.sortBy" && len(v.args) == 1 {
+		if lam, isl := v.args[0].v.(syntax.Lambda_E); isl && len(lam.params) == 2 {
+			d := err(c, "Z0301", f.name_span, "`sortBy` takes a key function (`p => p.1`); a comparator `(a, b) => …` goes to `sortWith`")
+			diag.with_help(d, "`sortWith` wants a negative, zero or positive `Int`, like `b.1 - a.1` for descending order; with a key, descending is `sortBy(p => 0 - p.1)`")
+			diag.with_fix(d, "use `sortWith`", f.name_span, "sortWith", .Machine)
+			target = "List.sortWith"
+			f.name = "sortWith"
+		}
+	}
 	// the prelude's `_methods` are its private helpers
 	if target != "" && c.cur_file != 0 && is_private_name(target) {
 		if g, ok := c.globals[target]; ok && g.file == 0 do target = ""
@@ -803,7 +915,7 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 		if on.kind == .Var || on.kind == .Record do return 0, false // treat as a field holding a function
 		n: Namer
 		d := err(c, "Z0208", f.name_span, "no method `%s` on type `%s`", f.name, type_string(s, ot, &n))
-		if zl, ok := foreign_method(f.name); ok && on.kind == .Con && fmt.tprintf("%s.%s", on.name, zl) in c.globals {
+		if zl, ok := foreign_method(c, on.kind == .Con ? on.name : "", f.name); ok && on.kind == .Con {
 			diag.with_fix(d, fmt.tprintf("did you mean `.%s`?", zl), f.name_span, zl, .Machine)
 		} else if on.kind == .Con {
 			add_method_list(c, d, on.name)
@@ -2111,7 +2223,7 @@ embed_asset :: proc(c: ^Checker, arg: ^syntax.Expr) {
 	lit, ok := arg.v.(syntax.Str_E)
 	if !ok {
 		d := err(c, "Z0238", arg.span, "`embed` takes a string literal: the file is read when the program is compiled")
-		diag.with_help(d, "to read a file while the program runs, use `readBytes(path)`")
+		diag.with_help(d, "to read a file while the program runs, use `Fs.readBytes(path)`")
 		return
 	}
 	if arg in c.embedded do return // already read (a component is inferred again after rewrites)
@@ -2128,25 +2240,44 @@ embed_asset :: proc(c: ^Checker, arg: ^syntax.Expr) {
 }
 
 // Method names other languages use for what Zlang calls otherwise (`xs.length`, `.forEach`).
-foreign_method :: proc(name: string) -> (string, bool) {
+foreign_method :: proc(c: ^Checker, owner, name: string) -> (string, bool) {
+	// candidates in order of preference; the first `owner` has is the fix
+	cands: []string
 	switch name {
-	case "length", "size", "count", "Count", "Length": return "len", true
-	case "forEach", "for_each", "foreach":              return "each", true
-	case "append", "add", "pushBack", "push_back":      return "push", true
-	case "toUpperCase", "toUpper", "uppercase":         return "upper", true
-	case "toLowerCase", "toLower", "lowercase":         return "lower", true
-	case "startswith", "hasPrefix":                     return "startsWith", true
-	case "endswith", "hasSuffix":                       return "endsWith", true
-	case "includes", "has", "contains_key":             return "contains", true
-	case "substring", "substr":                         return "slice", true
-	case "strip":                                       return "trim", true
-	case "reduce", "foldLeft", "inject":                return "fold", true
-	case "head":                                        return "first", true
-	case "filter_map", "mapNotNull", "compactMap":      return "filterMap", true
-	case "flat_map", "flatten":                         return "flatMap", true
-	case "is_empty", "empty":                           return "isEmpty", true
-	case "reversed":                                    return "reverse", true
-	case "sorted":                                      return "sort", true
+	case "length", "size", "count", "Count", "Length": cands = {"len"}
+	case "forEach", "for_each", "foreach":              cands = {"each"}
+	case "append", "add", "pushBack", "push_back":      cands = {"push", "insert"}
+	case "toUpperCase", "toUpper", "uppercase":         cands = {"upper"}
+	case "toLowerCase", "toLower", "lowercase":         cands = {"lower"}
+	case "startswith", "hasPrefix":                     cands = {"startsWith"}
+	case "endswith", "hasSuffix":                       cands = {"endsWith"}
+	case "includes", "has", "contains_key", "containsKey", "hasKey", "contains", "has_key":
+		cands = {"contains", "has"}
+	case "substring", "substr":                         cands = {"slice"}
+	case "strip":                                       cands = {"trim"}
+	case "reduce", "foldLeft", "inject":                cands = {"fold"}
+	case "head":                                        cands = {"first"}
+	case "filter_map", "mapNotNull", "compactMap":      cands = {"filterMap"}
+	case "flat_map", "flatten":                         cands = {"flatMap"}
+	case "is_empty", "empty":                           cands = {"isEmpty"}
+	case "reversed":                                    cands = {"reverse"}
+	case "sorted":                                      cands = {"sort"}
+	case "toList", "items", "toArray", "pairs", "iter", "entrySet", "asList", "to_list", "toVec":
+		cands = {"entries", "toList"}
+	case "put", "insert", "setItem":                    cands = {"set", "insert"}
+	case "delete", "erase", "del", "discard":           cands = {"remove"}
+	case "keySet", "allKeys":                           cands = {"keys"}
+	case "allValues":                                   cands = {"values"}
+	case "getOrDefault", "getOr", "get_or":             cands = {"getOr", "get"}
 	}
+	for x in cands do if x != name && fmt.tprintf("%s.%s", owner, x) in c.globals do return x, true
 	return "", false
+}
+
+// `_0`, `_1`, …: a tuple's field names (written `t.0`).
+@(private)
+is_tuple_field :: proc(name: string) -> bool {
+	if len(name) < 2 || name[0] != '_' do return false
+	for c in name[1:] do if c < '0' || c > '9' do return false
+	return true
 }

@@ -188,7 +188,7 @@ With nothing after it, call the function directly: withFile(path) do |f| ... end
 §20.1). It may also raise: an error that reaches the top is printed to stderr
 and the exit status is 1.
     fn main()
-        report = summarize(readFile("data.csv"))
+        report = summarize(Fs.read("data.csv"))
         print(report)
     end`},
 	{"Z0216", "invalid regular expression", `Regex.new compiles its pattern at compile time (spec §20.3). Zlang regexes use
@@ -247,7 +247,7 @@ change is expected (a new release at the same URL), re-add it:
 	{"Z0238", "embed takes a literal path", `embed(path) reads the file when the program is compiled, so the path must be a
 string literal, relative to the source file:
     logo = embed("assets/logo.png")
-To read a file while the program runs, use readBytes(path) (it needs Fs).`},
+To read a file while the program runs, use Fs.readBytes(path) (it needs Fs).`},
 	{"Z0239", "embedded file not found", `embed(path) could not read the file. The path is relative to the source file that
 calls embed, not to the working directory:
     icon = embed("../assets/icon.png")`},
@@ -445,6 +445,9 @@ Write the loop as a visible block:
     xs.each do |x|
         ...
     end`},
+	{"Z0609", "tuple field by its internal name", `A tuple (a, b) is the record { _0: a, _1: b }; its fields are written by number:
+    pair = (1, "one")
+    print(pair.0)      -- not pair._0`},
 	{"Z0601", "redundant boolean comparison", `Write cond, not cond == true; write not cond, not cond == false.`},
 	{"Z0602", "negated comparison", `Write a != b instead of not (a == b).`},
 	{"Z0603", "if returning its condition", `if c then true else false end is just c.`},

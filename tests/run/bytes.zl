@@ -27,6 +27,6 @@ fn main()
     print(Bytes.empty.isEmpty())
     print(b.concat(b).len())
     print(b == "Hi €".toBytes())
-    writeBytes("/tmp/zl_bytes_test.bin", packet)
-    print(readBytes("/tmp/zl_bytes_test.bin") == packet)
+    Fs.writeBytes("/tmp/zl_bytes_test.bin", packet)
+    print(Fs.readBytes("/tmp/zl_bytes_test.bin") == packet)
 end

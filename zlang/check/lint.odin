@@ -51,6 +51,11 @@ lint_expr :: proc(c: ^Checker, e: ^syntax.Expr, src: string) {
 		lint_expr(c, v.spread, src)
 		for f in v.fields do lint_expr(c, f.value, src)
 	case syntax.Field_E:
+		// `t._0` → `t.0`: the tuple field's surface name
+		if is_tuple_field(v.name) && int(v.name_span.hi) <= len(src) && v.name_span.lo < v.name_span.hi && src[v.name_span.lo] == '_' {
+			d := diag.warning(c.sink, "Z0609", v.name_span, "tuple fields are written `.%s`", v.name[1:])
+			diag.with_fix(d, fmt.tprintf("write `.%s`", v.name[1:]), v.name_span, v.name[1:])
+		}
 		lint_expr(c, v.object, src)
 	case syntax.Index_E:
 		lint_expr(c, v.object, src)

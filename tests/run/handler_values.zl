@@ -24,7 +24,7 @@ handler Db(url: String): Store
     cells = connect(url)
     fn get(key)
         Log.log("{url}: get {key}")
-        cells.get().find(p => p._0 == key).map(p => p._1)
+        cells.get().find(p => p.0 == key).map(p => p.1)
     end
     fn put(key, value)
         Log.log("{url}: put {key}")

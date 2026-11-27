@@ -13,14 +13,14 @@ fn parse(row: Map<String, String>) -> Option<Sale>
 end
 
 fn main()
-    sales = Csv.records(readFile("tests/run/data/sales.csv")).filterMap(parse)
+    sales = Csv.records(Fs.read("tests/run/data/sales.csv")).filterMap(parse)
     byRegion = sales.groupBy(s => s.region)
     totals = byRegion.keys().map(r =>
         (r, byRegion.get(r).unwrapOr([]).map(s => s.units.toFloat() * s.price).sum())
     )
     print("Revenue by region")
-    totals.sortBy(t => 0.0 - t._1).each do |t|
-        print("  {t._0:<8} {t._1:>8.2}")
+    totals.sortBy(t => 0.0 - t.1).each do |t|
+        print("  {t.0:<8} {t.1:>8.2}")
     end
     best = sales.maxBy(s => s.units.toFloat() * s.price)
     match best with

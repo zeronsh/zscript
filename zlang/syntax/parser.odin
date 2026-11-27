@@ -1123,6 +1123,18 @@ parse_postfix :: proc(p: ^Parser) -> ^Expr {
 		#partial switch k {
 		case .Dot:
 			advance(p)
+			if at(p, .Int) || (at(p, .Float) && tuple_path(text(p, peek(p)))) {
+				// `pair.0`: a tuple's fields are `_0`, `_1`, … (`t.0.1` lexes `0.1` as one number)
+				t := advance(p)
+				parts := strings.split(text(p, t), ".", context.temp_allocator)
+				lo := t.span.lo
+				for part in parts {
+					sp := Span{lo, lo + u32(len(part))}
+					e = new_expr(diag.span_join(e.span, sp), Field_E{object = e, name = fmt.aprintf("_%s", part), name_span = sp})
+					lo += u32(len(part)) + 1
+				}
+				continue
+			}
 			name := expect_field_name(p, "after `.`")
 			e = new_expr(diag.span_join(e.span, name.span), Field_E{object = e, name = text(p, name), name_span = name.span})
 		case .LParen:
@@ -2592,4 +2604,16 @@ foreign_try :: proc(p: ^Parser) -> ^Expr {
 	c := Call_E{callee = new_expr(kw.span, Ident_E{name = "ensure"})}
 	append(&c.args, clam, blam)
 	return new_expr(diag.span_join(kw.span, close3.span), c)
+}
+
+// A number token that is a tuple field path: digits, or digits `.` digits (`0.1` in `t.0.1`).
+@(private)
+tuple_path :: proc(w: string) -> bool {
+	if len(w) == 0 || w[0] == '.' || w[len(w) - 1] == '.' do return false
+	dots := 0
+	for c in w {
+		if c == '.' {dots += 1; continue}
+		if c < '0' || c > '9' do return false
+	}
+	return dots <= 1
 }
