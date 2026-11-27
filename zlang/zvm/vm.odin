@@ -162,6 +162,7 @@ VM :: struct {
 	programs:  [dynamic]^Program, // every generation loaded (old code may still be running)
 	slots:     map[string]int,    // fn key → slot
 	slot_latest: [dynamic]^Proto, // slot → newest code
+	snapshot_gen: int,            // code from generations before this one never upgrades
 	reload_hook: proc(vm: ^VM),  // called between fibers and periodically (hot reload)
 	stream_out:  bool,           // write Console output straight to stdout (else buffer it)
 	trace:       ^os.File,       // JSON-lines log of every effect at the host boundary
@@ -198,9 +199,10 @@ load_slots :: proc(vm: ^VM, p: ^Program) {
 }
 
 Reload_Report :: struct {
-	updated:    int, // bodies that changed with the same signature: running code picks them up
+	updated:    int, // bodies that changed with the same signature
 	signature:  int, // signature changed: existing callers keep the old version
 	added:      int,
+	immediate:  bool, // at most one body changed: running code picks it up at once (§11.3)
 }
 
 // Publishes a new generation (spec §11.3). Calls from any generation reach a function's
@@ -217,6 +219,12 @@ reload :: proc(vm: ^VM, np: ^Program) -> Reload_Report {
 			r.added += 1
 		}
 	}
+	// Coherence (spec §11.3): a single body edit is provably harmless to mix with old code,
+	// so it is published to running code at once. Several changed bodies may depend on each
+	// other's new behaviour: frames from earlier generations then keep their own generation
+	// (a snapshot), and only new entries (host calls, main, new fibers) run the new code.
+	r.immediate = r.updated <= 1
+	if !r.immediate do vm.snapshot_gen = np.gen
 	load_slots(vm, np)
 	vm.p = np
 	return r
@@ -226,7 +234,7 @@ reload :: proc(vm: ^VM, np: ^Program) -> Reload_Report {
 @(private)
 resolve_fn :: #force_inline proc(vm: ^VM, pr: ^Proto) -> ^Proto {
 	latest := vm.slot_latest[pr.slot]
-	if latest.iface == pr.iface do return latest
+	if latest.iface == pr.iface && pr.prog.gen >= vm.snapshot_gen do return latest
 	return pr
 }
 

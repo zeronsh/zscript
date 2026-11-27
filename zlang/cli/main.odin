@@ -72,7 +72,8 @@ apply_reload :: proc(vm: ^zvm.VM, path: string, prev: ^zvm.Program) -> bool {
 	}
 	np := zvm.compile_program(&s2.checker, s2.modules[:], s2.checker.file_prefix, prev)
 	r := zvm.reload(vm, np)
-	fmt.eprintf("[zl] reloaded %s: %d updated, %d signature change(s), %d added (generation %d)\n", path, r.updated, r.signature, r.added, np.gen)
+	mode := r.immediate ? "running code picks it up now" : "snapshot: running code finishes on the previous version; new entries use this one"
+	fmt.eprintf("[zl] reloaded %s: %d updated, %d signature change(s), %d added (generation %d; %s)\n", path, r.updated, r.signature, r.added, np.gen, mode)
 	return true
 }
 

@@ -1,0 +1,18 @@
+-- run-args: --reload-with tests/run/reload/snapshot_v2.zl --reload-at 25
+-- engines: vm
+-- Hot reload coherence (spec §11.3): v2 changes two bodies that belong together, so the
+-- running loop must not mix them with old code. It finishes on its own generation.
+fn label(n)
+    "item {n}"
+end
+
+fn decorate(s)
+    "[{s}]"
+end
+
+fn main()
+    for(1..5) do |i|
+        Async.sleep(10)
+        print(decorate(label(i)))
+    end
+end

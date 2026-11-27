@@ -2,15 +2,15 @@ fn render(n)
     "TICK #{n} (v2)"
 end
 
-fn step(state, bonus)
-    { count: state.count + bonus, total: state.total + state.count }
+fn step(state)
+    { count: state.count + 1, total: state.total + state.count }
 end
 
 fn main()
     state = { count: 0, total: 0 }
     for(0..6) do |_i|
         Async.sleep(10)
-        state = step(state, 100)
+        state = step(state)
         print(render(state.count))
     end
     print("total {state.total}")

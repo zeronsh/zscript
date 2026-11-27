@@ -1,8 +1,8 @@
 -- run-args: --reload-with tests/run/reload/hot_reload_v2.zl --reload-at 35
 -- engines: vm
--- Hot reload (spec §11): at t=35 the v2 code is published. The running loop keeps its
--- state; `render` (same signature, new body) takes effect immediately; `step` changed its
--- signature, so this already-running caller keeps the old version (coherence).
+-- Hot reload (spec §11): at t=35 v2 is published. It changes one body (`render`), so the
+-- running loop picks it up at once and keeps its state (the single-edit fast path,
+-- §11.3). hot_reload_snapshot.zl covers the multi-edit case.
 fn render(n)
     "tick {n}"
 end

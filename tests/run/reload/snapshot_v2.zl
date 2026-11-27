@@ -1,0 +1,14 @@
+fn label(n)
+    "ITEM-{n}"
+end
+
+fn decorate(s)
+    "<<{s}>>"
+end
+
+fn main()
+    for(1..5) do |i|
+        Async.sleep(10)
+        print(decorate(label(i)))
+    end
+end
