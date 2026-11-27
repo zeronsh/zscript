@@ -1200,6 +1200,83 @@ fn Int.pow(n: Int, e: Int) -> Int
     powGo(n, e, 1)
 end
 
+-- ------------------------------------------------------------------ numbers (spec §20.3)
+
+--- π, e, infinity and not-a-number.
+Float.pi = 3.141592653589793
+Float.e = 2.718281828459045
+Float.inf = 1.0 / 0.0
+Float.nan = 0.0 / 0.0
+--- The largest and smallest `Int` (64-bit two's complement).
+Int.maxValue = 9223372036854775807
+Int.minValue = -9223372036854775807 - 1
+
+fn Float.sin(x: Float) -> Float float_op(x, 1) end
+
+fn Float.cos(x: Float) -> Float float_op(x, 2) end
+
+fn Float.tan(x: Float) -> Float float_op(x, 3) end
+
+fn Float.asin(x: Float) -> Float float_op(x, 4) end
+
+fn Float.acos(x: Float) -> Float float_op(x, 5) end
+
+fn Float.atan(x: Float) -> Float float_op(x, 6) end
+
+fn Float.sinh(x: Float) -> Float float_op(x, 7) end
+
+fn Float.cosh(x: Float) -> Float float_op(x, 8) end
+
+fn Float.tanh(x: Float) -> Float float_op(x, 9) end
+--- e raised to `x`.
+fn Float.exp(x: Float) -> Float float_op(x, 10) end
+--- The natural logarithm.
+fn Float.ln(x: Float) -> Float float_op(x, 11) end
+
+fn Float.log2(x: Float) -> Float float_op(x, 12) end
+
+fn Float.log10(x: Float) -> Float float_op(x, 13) end
+--- The cube root (negative for negative `x`).
+fn Float.cbrt(x: Float) -> Float float_op(x, 14) end
+--- Drops the fraction, toward zero, keeping a `Float`: `-2.7.trunc()` is `-2.0`.
+fn Float.trunc(x: Float) -> Float float_op(x, 15) end
+
+fn Float.abs(x: Float) -> Float float_op(x, 16) end
+--- The angle of the point (x, y) from the x axis, in radians: `Float.atan2(y, x)`.
+fn Float.atan2(y: Float, x: Float) -> Float float_op2(y, x, 1) end
+--- The length of the hypotenuse: `3.0.hypot(4.0)` is `5.0`.
+fn Float.hypot(x: Float, y: Float) -> Float float_op2(x, y, 2) end
+--- `x` raised to `y`.
+fn Float.pow(x: Float, y: Float) -> Float float_op2(x, y, 3) end
+
+fn Float.min(x: Float, y: Float) -> Float if y < x then y else x end end
+
+fn Float.max(x: Float, y: Float) -> Float if y > x then y else x end end
+
+fn Float.isNan(x: Float) -> Bool x != x end
+
+fn Float.isInfinite(x: Float) -> Bool x == Float.inf or x == 0.0 - Float.inf end
+
+fn Float.isFinite(x: Float) -> Bool not x.isNan() and not x.isInfinite() end
+
+fn Int.min(n: Int, m: Int) -> Int if m < n then m else n end end
+
+fn Int.max(n: Int, m: Int) -> Int if m > n then m else n end end
+--- The number of 1 bits.
+fn Int.popCount(n: Int) -> Int int_op(n, 1) end
+
+fn Int.leadingZeros(n: Int) -> Int int_op(n, 2) end
+
+fn Int.trailingZeros(n: Int) -> Int int_op(n, 3) end
+--- Rotates the 64 bits left by `k` (taken modulo 64).
+fn Int.rotateLeft(n: Int, k: Int) -> Int int_op2(n, k, 1) end
+
+fn Int.rotateRight(n: Int, k: Int) -> Int int_op2(n, k, 2) end
+--- Digits in base `radix` (2 to 36): `255.toString(16)` is `"ff"`.
+fn Int.toString(n: Int, radix: Int) -> String int_to_string(n, radix) end
+--- Parses digits in base `radix` (2 to 36), with an optional sign: `Int.parse("ff", 16)`.
+fn Int.parse(s: String, radix: Int) -> Option<Int> int_parse(s, radix) end
+
 fn powGo(b, e, acc)
     if e == 0 then acc else powGo(b, e - 1, acc * b) end
 end

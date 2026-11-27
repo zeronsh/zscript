@@ -81,7 +81,7 @@ What a standalone or embedded script can use today, against §20. Every row not 
 | `Random` (§20.2) | Not yet. |
 | `Net`, `Http`, TLS (§20.2) | Not yet. |
 | Asynchronous host I/O on the poller (§20.2) | Not yet: host operations are synchronous. |
-| Math methods and constants (§20.3) | Partial: `sqrt`, `floor`, `ceil`, `round`, `abs`, `clamp`, `pow`. |
+| Math methods and constants (§20.3) | Implemented: trigonometric, hyperbolic, `exp`/`ln`/`log2`/`log10`, `cbrt`, `trunc`, `hypot`, `pow`, `atan2`, `min`/`max`, NaN and infinity tests, `popCount`, leading and trailing zeros, rotations, `toString(radix)`, `Int.parse(s, radix)`; constants `Float.pi/e/inf/nan` and `Int.maxValue/minValue` via type-scoped constants (`zlang/native/math.odin`, shared by both engines). |
 | `Regex` (§20.3) | Not yet. |
 | `Set`, `Deque`, list ergonomics (§20.3) | Partial: `List` and `Map`; some list methods. |
 | Frontier append for strings and lists (§20.3) | Not yet: `++` copies. |

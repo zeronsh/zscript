@@ -56,7 +56,7 @@ BUILTINS := []string {
 	"str_len", "str_slice", "str_split", "str_join", "str_contains", "str_chars", "str_trim",
 	"str_to_upper", "str_to_lower", "to_float", "to_int", "sqrt", "floor", "ref_new", "ref_get", "ref_set",
 	"str_index_of", "str_replace", "str_starts_with", "str_ends_with", "str_to_int", "str_to_float",
-	"cleanup_push", "str_codes", "str_from_codes", "parallel_map", "resource_close", "format_value",
+	"cleanup_push", "str_codes", "str_from_codes", "parallel_map", "resource_close", "format_value", "float_op", "float_op2", "int_op", "int_op2", "int_to_string", "int_parse",
 }
 
 compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_prefix: map[int]string, prev: ^Program = nil) -> ^Program {

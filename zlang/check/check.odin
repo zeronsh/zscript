@@ -524,6 +524,7 @@ register_decls :: proc(c: ^Checker, m: ^syntax.Module) {
 		case ^syntax.Let_S:
 			if _, isimp := import_path(it); isimp do continue // handled by the loader
 			key := fmt.aprintf("%s%s", c.file_prefix[m.file], it.name)
+			if strings.contains(it.name, ".") do key = it.name // `Float.pi`: keyed by its type, like methods
 			if dup(c, key, it.name_span) do continue
 			c.globals[key] = Global{kind = .Val, val = it, file = m.file}
 		case ^syntax.Export_Decl:
@@ -716,6 +717,13 @@ register_builtins :: proc(c: ^Checker) {
 	// `"{x:spec}"` (spec §2.8)
 	fv := gv(c)
 	builtin(c, "format_value", {fv, S}, S)
+	// numeric library primitives (spec §20.3): the prelude's methods pass an operation code
+	builtin(c, "float_op", {F, I}, F)
+	builtin(c, "float_op2", {F, F, I}, F)
+	builtin(c, "int_op", {I, I}, I)
+	builtin(c, "int_op2", {I, I, I}, I)
+	builtin(c, "int_to_string", {I, I}, S)
+	builtin(c, "int_parse", {S, I}, con(s, "Option", I))
 	builtin(c, "str_len", {S}, I)
 	builtin(c, "str_slice", {S, I, I}, S)
 	builtin(c, "str_split", {S, S}, list_of(s, S))

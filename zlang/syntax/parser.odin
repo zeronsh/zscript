@@ -167,6 +167,20 @@ parse_item :: proc(p: ^Parser) -> (Item, bool) {
 			return l, true
 		}
 	}
+	if t.kind == .Upper && peek(p, 1).kind == .Dot && peek(p, 2).kind == .Ident && (peek(p, 3).kind == .Assign || peek(p, 3).kind == .Colon) {
+		// `Float.pi = 3.14…`: a constant that belongs to a type, read as `Float.pi`
+		owner := advance(p)
+		advance(p)
+		name := advance(p)
+		ann: ^Type_Expr
+		if accept(p, .Colon) do ann = parse_type(p)
+		expect(p, .Assign, "after the constant's name (`Config.port: Int = 8080`)")
+		v := parse_expr(p)
+		l := new(Let_S)
+		l^ = Let_S{name = fmt.aprintf("%s.%s", text(p, owner), text(p, name)), name_span = diag.span_join(owner.span, name.span), value = v, ann = ann, kind = .Declare, span = diag.span_join(owner.span, v.span)}
+		end_of_stmt(p)
+		return l, true
+	}
 	before_pos, before_kind := p.pos, peek(p).kind
 	if foreign_statement(p) {
 		return nil, false

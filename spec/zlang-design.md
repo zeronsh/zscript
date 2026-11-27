@@ -124,6 +124,7 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 75 | `Json.decode` waited on general `Row.map` (§5.6) | **Specified (§20.3)** | Typed JSON and argument parsing are derived by type-directed elaboration from the expected type, for records, variants, primitives, lists, string-keyed maps and options. No annotations (unlike `serde`'s derive). |
 | 76 | Packages: manifest and resolution unstated (§12.1) | **Specified (§20.6)** | A `package.zl` manifest that is a pure Zlang record; dependencies pinned by content hash with no version solver (Zig, Nix); a lockfile; module-qualified type identity; single-file images and executables (`zl build --exe`). |
 | 77 | Nesting one level per callback (scopes, transactions, cleanups, handlers) | **Added: `use` (§2.4)** | A 13th keyword. `use [names =] expr` passes the rest of the block as the callback; `use handle H` handles the rest of the block. It is pure desugaring into an ordinary `do` block, so escape modes, effects and linearity apply unchanged (Gleam's `use`). It is not `with`, which ends multi-line `handle` bodies. Inline clauses are excluded, because their answer would replace the rest of the block. |
+| 78 | Constants live in modules only | **Added (§20.3)** | `Type.name = value` declares a pure top-level constant keyed by its type and read as `Type.name` (`Float.pi`, `Int.maxValue`), so the numeric library has one place to look instead of a separate `Math` module. Constants and methods share the `Type.` namespace, which is why the integer bounds are `maxValue`/`minValue` beside the `min`/`max` methods (Kotlin's naming). |
 
 ---
 
@@ -413,7 +414,7 @@ fnDecl      ::= 'fn' name '(' params? ')' ('->' type ('!' row)?)? block 'end'
 typeDecl    ::= 'type' Name typeParams? ( '=' 'distinct'? type | typeBody 'end' )
 typeBody    ::= ( ctorDecl | fieldDecl | fnSig )*            -- variants | record | ability
 fieldDecl   ::= name ':' type ('=' expr)?                     -- a default (§3.3)
-binding     ::= name (':' type)? '=' expr
+binding     ::= (Name '.')? name (':' type)? '=' expr          -- `Float.pi = …`: a constant that belongs to a type
 effectDecl  ::= 'effect' Name typeParams? opSig* 'end'
 handlerDecl ::= 'handler' Name ('(' params ')')? ':' type block? clause* 'end'   -- block: initialization (§4.3)
 clause      ::= 'fn' opRef '(' patterns? ')' ('with' name)? block 'end'
@@ -1798,13 +1799,13 @@ Sockets and listeners are resources. Every read, write, connect and accept suspe
 
 The library is written in Zlang over a small set of builtins. Values have value semantics (§2.3), and every function's effects are inferred like any other.
 
-**Numbers and math.** Methods on `Int` and `Float`, plus constants on the types, rather than a separate `Math` module, so there is one place to look:
+**Numbers and math.** Methods on `Int` and `Float`, plus constants on the types, rather than a separate `Math` module, so there is one place to look. A constant belongs to a type when it is declared `Float.pi = 3.141592653589793` and is read as `Float.pi`, like Swift's `static let`. It is an ordinary pure top-level value keyed by its type, so any module can give its own types constants (`Config.defaultPort = 8080`):
 
 ```
 x.abs() x.min(y) x.max(y) x.clamp(lo, hi) x.pow(n) x.sqrt() x.cbrt() x.exp() x.ln() x.log2()
 x.log10() x.sin() x.cos() x.tan() x.asin() x.acos() x.atan() x.sinh() x.cosh() x.tanh()
 x.floor() x.ceil() x.round() x.trunc() x.isNan() x.isInfinite() x.isFinite() x.hypot(y)
-Float.atan2(y, x)   Float.pi  Float.e  Float.inf  Float.nan  Int.max  Int.min
+Float.atan2(y, x)   Float.pi  Float.e  Float.inf  Float.nan  Int.maxValue  Int.minValue
 n.popCount() n.leadingZeros() n.trailingZeros() n.rotateLeft(k) n.rotateRight(k)
 n.toString(radix)   Int.parse(s, radix) -> Option<Int>
 ```

@@ -15,8 +15,10 @@ builtin_arity :: proc(name: string) -> int {
 		return 2
 	case "show", "panic", "assert", "list_len", "str_len", "str_chars", "str_trim", "to_float", "to_int", "sqrt", "floor", "str_to_upper", "str_to_lower":
 		return 1
-	case "list_get", "list_push", "str_split", "str_join", "str_contains", "str_index_of", "str_starts_with", "str_ends_with", "parallel_map", "format_value":
+	case "list_get", "list_push", "str_split", "str_join", "str_contains", "str_index_of", "str_starts_with", "str_ends_with", "parallel_map", "format_value", "float_op", "int_op", "int_to_string", "int_parse":
 		return 2
+	case "float_op2", "int_op2":
+		return 3
 	case "list_set", "list_slice", "str_slice", "str_replace":
 		return 3
 	case "str_to_int", "str_to_float":
@@ -59,6 +61,15 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 	case "resource_close":
 		close_resources(args[0])
 		return Unit_V{}, true
+	case "float_op":      return native.float_op(args[0].(f64), args[1].(i64)), true
+	case "float_op2":     return native.float_op2(args[0].(f64), args[1].(f64), args[2].(i64)), true
+	case "int_op":        return native.int_op(args[0].(i64), args[1].(i64)), true
+	case "int_op2":       return native.int_op2(args[0].(i64), args[1].(i64), args[2].(i64)), true
+	case "int_to_string": return native.int_to_string(args[0].(i64), args[1].(i64)), true
+	case "int_parse":
+		n, ok := native.int_parse(args[0].(string), args[1].(i64))
+		if !ok do return ctor("Option.None"), true
+		return ctor("Option.Some", n), true
 	case "format_value":
 		spec := args[1].(string)
 		sp, perr := native.parse_spec(spec)

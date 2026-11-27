@@ -302,6 +302,12 @@ infer_field :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Field_E) -> Type_Id
 		}
 	}
 	if id, ok := v.object.v.(syntax.Ident_E); ok && is_upper(id.name) {
+		// `Float.pi`: a constant that belongs to a type
+		key := fmt.tprintf("%s.%s", id.name, v.name)
+		if g, isg := c.globals[key]; isg && g.kind == .Val {
+			e.v = syntax.Ident_E{name = strings.clone(key)}
+			return infer_ident(c, e, &e.v.(syntax.Ident_E))
+		}
 		if ei, isfx := c.effects[id.name]; isfx {
 			// `Effect.op` used as a value: rewrite to `(args) => Effect.op(args)`
 			op, found := ei.ops[v.name]
