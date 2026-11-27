@@ -153,6 +153,10 @@ zlbin=$(realpath $ZL)
 if (cd "$pk/app" && export ZL_CACHE="$pk/cache" && $zlbin add "http://127.0.0.1:$pport/mathx-1.2.tar.gz" >/dev/null && grep -q '^mathx sha256-' zl.lock && [[ "$($zlbin run main.zl)" == "$(printf '144\nabab')" ]] && rm -rf "$pk/cache" && unfetched=$($zlbin run main.zl 2>&1; true) && grep -q Z0236 <<<"$unfetched" && $zlbin fetch >/dev/null && [[ "$($zlbin run main.zl)" == "$(printf '144\nabab')" ]] && sed -i 's/sha256-\([0-9a-f]\)/sha256-0\1/' package.zl && rm -rf "$pk/cache" && tampered=$($zlbin fetch 2>&1; true) && grep -q Z0237 <<<"$tampered"); then pass=$((pass+1)); echo "PASS packages"; else fail=$((fail+1)); echo "FAIL packages"; fi
 kill $ppid 2>/dev/null; wait $ppid 2>/dev/null
 rm -rf "$pk"
+# local time (spec §20.2): the host's offsets, daylight saving included
+for eng in vm t0; do
+  if [[ "$(TZ=Europe/Berlin $ZL run tests/io/local_time.zl --engine $eng)" == "$(printf '2026-01-15 13:00 +0100\n14:00 +0200\n13')" ]]; then pass=$((pass+1)); echo "PASS local time [$eng]"; else fail=$((fail+1)); echo "FAIL local time [$eng]"; fi
+done
 # Regex differential fuzz against Go's regexp (RE2), when a Go toolchain is available
 if command -v go >/dev/null 2>&1; then
   oracle_dir=$(mktemp -d)

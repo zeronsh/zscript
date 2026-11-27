@@ -1,0 +1,10 @@
+-- Local time (spec §20.2), driven by run.sh with TZ=Europe/Berlin: the host's UTC offset at an
+-- instant (daylight saving included), shown with `%z`; the offset is a recorded `Clock` input.
+fn main()
+    t = Time.parseIso("2026-01-15T12:00:00Z")
+    winter = t.toLocal()
+    print(winter.format("%Y-%m-%d %H:%M %z"))
+    summer = Time.parseIso("2026-07-15T12:00:00Z").toLocal()
+    print(summer.format("%H:%M %z"))
+    print(winter.time.hour())
+end

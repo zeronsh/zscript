@@ -910,6 +910,28 @@ type Instant = distinct Int
 effect Clock
     now() -> Time
     monotonic() -> Instant
+    utcOffset(at: Time) -> Int
+end
+
+--- A time on the host's wall clock: `time` reads as local (its calendar fields and `format`
+--- show local time), `offset` is the host's offset from UTC then. From `t.toLocal()`.
+type LocalTime = { time: Time, offset: Duration }
+
+--- The host's wall clock at `t`, with its offset from UTC (spec §20.2: the host's offsets only;
+--- a full time-zone database is a package): `Clock.now().toLocal().format("%H:%M %z")`.
+fn Time.toLocal(t) -> LocalTime ! {Clock}
+    secs = Clock.utcOffset(t)
+    offset = Duration.seconds(secs)
+    { time: t.add(offset), offset: offset }
+end
+
+--- Formats like `Time.format`, and `%z` is the offset (`+0200`).
+fn LocalTime.format(lt, pattern: String) -> String
+    total = lt.offset.toSeconds().trunc().toInt() / 60
+    sign = if total < 0 then "-" else "+" end
+    mins = if total < 0 then 0 - total else total end
+    z = "{sign}{mins / 60:02}{mins % 60:02}"
+    lt.time.format(pattern.replace("%z", z))
 end
 
 --- The process environment, provided by the host (grant with `--allow Env`).

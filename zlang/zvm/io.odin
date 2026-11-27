@@ -232,6 +232,7 @@ native_io :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 		switch op {
 		case "now":       return ctor_val(vm, "Time.Time", vint(time.to_unix_nanoseconds(time.now()))), true
 		case "monotonic": return ctor_val(vm, "Instant.Instant", vint(i64(time.tick_now()._nsec))), true
+		case "utcOffset": return vint(native.utc_offset(as_ctor(args[0]).args[0].i)), true
 		}
 	case "Stdin":
 		switch op {
