@@ -51,6 +51,7 @@ Sock_Slot :: struct {
 	tls:        rawptr, // the TLS session, once started
 	hs_write:   bool,   // the handshake waits for the socket to be writable
 	last_write: bool,   // the last Would_Block waits for writability
+	unix_path:  string, // a Unix listener's socket file, removed when it closes
 }
 
 @(private)
@@ -440,6 +441,11 @@ close_slot :: proc(s: ^Sock_Slot) {
 		poller_forget(int(s.fd))
 		posix.close(s.fd)
 	}
+	if s.unix_path != "" {
+		posix.unlink(strings.clone_to_cstring(s.unix_path, context.temp_allocator))
+		delete(s.unix_path)
+		s.unix_path = ""
+	}
 	delete(s.r.buf)
 	delete(s.w.buf)
 	delete(s.pending)
@@ -535,4 +541,52 @@ udp_recv_from :: proc(id: int, max_bytes: int, allocator := context.allocator) -
 	p := 0
 	for ch in string(cstring(raw_data(servbuf[:]))) do if ch >= '0' && ch <= '9' do p = p * 10 + int(ch - '0')
 	return string(buf[:n]), h, p, .Got, -1, ""
+}
+
+// ---------------------------------------------------------------- Unix sockets (spec §20.2)
+
+@(private)
+unix_addr :: proc(path: string) -> (addr: posix.sockaddr_un, ok: bool) {
+	addr.sun_family = .UNIX
+	if len(path) == 0 || len(path) >= len(addr.sun_path) do return addr, false
+	for i in 0 ..< len(path) do addr.sun_path[i] = cast(type_of(addr.sun_path[0]))path[i]
+	return addr, true
+}
+
+// Connects to the Unix socket at `path`. A local connect completes (or fails) at once.
+unix_connect :: proc(path: string) -> (id: int, err: Net_Err, msg: string) {
+	addr, ok := unix_addr(path)
+	if !ok do return -1, .Failed, fmt.aprintf("%s: a socket path is 1 to %d bytes", path, len(addr.sun_path) - 1)
+	fd := posix.socket(.UNIX, .STREAM)
+	if fd < 0 do return -1, .Failed, fmt.aprintf("%s: %s", path, string(posix.strerror(posix.errno())))
+	if posix.connect(fd, (^posix.sockaddr)(&addr), posix.socklen_t(size_of(addr))) != .OK {
+		e := posix.errno()
+		posix.close(fd)
+		if e == .ENOENT || e == .ECONNREFUSED do return -1, .Refused, fmt.aprintf("%s: nothing listens there", path)
+		return -1, .Failed, fmt.aprintf("%s: %s", path, string(posix.strerror(e)))
+	}
+	set_nonblocking(fd)
+	sync.mutex_lock(&sock_lock)
+	defer sync.mutex_unlock(&sock_lock)
+	return new_sock(fd, false), .None, ""
+}
+
+// Listens on a new Unix socket at `path` (it must not exist); closing the listener removes
+// the file.
+unix_listen :: proc(path: string) -> (id: int, err: Net_Err, msg: string) {
+	addr, ok := unix_addr(path)
+	if !ok do return -1, .Bind, fmt.aprintf("%s: a socket path is 1 to %d bytes", path, len(addr.sun_path) - 1)
+	fd := posix.socket(.UNIX, .STREAM)
+	if fd < 0 do return -1, .Bind, fmt.aprintf("%s: %s", path, string(posix.strerror(posix.errno())))
+	if posix.bind(fd, (^posix.sockaddr)(&addr), posix.socklen_t(size_of(addr))) != .OK || posix.listen(fd, 128) != .OK {
+		e := posix.errno()
+		posix.close(fd)
+		return -1, .Bind, fmt.aprintf("%s: %s", path, string(posix.strerror(e)))
+	}
+	set_nonblocking(fd)
+	sync.mutex_lock(&sock_lock)
+	defer sync.mutex_unlock(&sock_lock)
+	id = new_sock(fd, true)
+	if s := sock_slot(id); s != nil do s.unix_path = strings.clone(path, runtime.heap_allocator())
+	return id, .None, ""
 }

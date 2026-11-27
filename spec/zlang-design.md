@@ -1848,7 +1848,7 @@ The default handler is xoshiro256** seeded from the OS once per run, and the see
 Net.connect(host, port) -> Socket        Net.listen(host, port) -> Listener
 listener.accept() -> Socket              socket.read(n) -> Bytes   socket.readLine() -> Option<String>
 socket.write(bytes)  socket.writeText(s)  socket.close()
-Net.udp(host, port) -> UdpSocket         Net.unix(path) -> Socket
+Net.udp(host, port) -> UdpSocket         Net.unix(path) -> Socket   Net.listenUnix(path) -> Listener
 udp.sendTo(host, port, bytes)            udp.receive(maxBytes) -> Datagram   udp.port() -> Int
 type Datagram = { data: Bytes, host: String, port: Int }
 Http.get(url) -> Response                Http.request(req: Request) -> Response

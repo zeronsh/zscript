@@ -480,8 +480,24 @@ require_row :: proc(c: ^Checker, row: Type_Id, span: Span, what: string) {
 		if !unify(s, c.eff, row_ext(s, nd.name, nd.a, new_var(s, c.level, true))) {
 			n: Namer
 			d := err(c, "Z0404", span, "%s need `%s`, which is not available here (effects in scope: `%s`)", what, nd.name, type_string(s, c.eff, &n))
-			if c.in_default != "" do diag.with_help(d, "`%s` is a field default: defaults are evaluated wherever a value is built, so they cannot perform effects", c.in_default)
-			else do diag.with_help(d, "a function annotated with `! {...}` may only perform the listed effects")
+			if c.in_default != "" {
+				diag.with_help(d, "`%s` is a field default: defaults are evaluated wherever a value is built, so they cannot perform effects", c.in_default)
+			} else {
+				diag.with_help(d, "a function annotated with `! {...}` may only perform the listed effects")
+				// add it to the annotation (for review: the alternative is not to perform it)
+				if g, ok := c.globals[c.cur_decl]; ok && g.fn_decl != nil && g.fn_decl.eff_ann != nil && nd.name != "" && nd.name[0] != '$' {
+					row := g.fn_decl.eff_ann
+					label := nd.name
+					if an := node(s, nd.a); an.kind == .Con && len(an.args) > 0 && an.name == "$args" {
+						n2: Namer
+						parts := make([dynamic]string, context.temp_allocator)
+						for x in an.args do append(&parts, type_string(s, x, &n2))
+						label = fmt.tprintf("%s<%s>", nd.name, strings.join(parts[:], ", ", context.temp_allocator))
+					}
+					ins := len(row.labels) == 0 ? label : fmt.tprintf(", %s", label)
+					diag.with_fix(d, fmt.tprintf("add `%s` to the function's `! {{…}}`", label), Span{row.span.hi - 1, row.span.hi - 1}, ins, .Review)
+				}
+			}
 		}
 		r = resolve(s, nd.b)
 	}

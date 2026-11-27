@@ -1,0 +1,35 @@
+-- run-args: --allow +Net
+-- Unix sockets (spec §20.2): a listener on a path in a temporary directory, a client that
+-- talks to it, the socket file removed when the listener's scope closes it, and a refused
+-- connect to a path nobody listens on.
+fn roundTrip(path: String) -> Option<String>
+    l = Net.listenUnix(path)
+    print(Fs.exists(path))
+    Async.scope do
+        server = Async.spawn do
+            conn = l.accept()
+            line = conn.readLine().unwrapOr("")
+            conn.write("hello, {line}\n".toBytes())
+        end
+        c = Net.unix(path)
+        c.write("unix\n".toBytes())
+        reply = c.readLine()
+        server.join()
+        reply
+    end
+end
+
+fn main()
+    tmp = Fs.tempDir()
+    path = Path.join(tmp.path(), "zl.sock")
+    print(roundTrip(path))
+    print(Fs.exists(path))
+    r = handle
+        s = Net.unix(Path.join(tmp.path(), "nobody.sock"))
+        s.write("x".toBytes())
+        "connected"
+    with
+        fn Fail.raise(e) "refused: {e}" end
+    end
+    print(r.replace(tmp.path(), "<tmp>"))
+end

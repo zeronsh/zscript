@@ -1,0 +1,4 @@
+true
+Some("hello, unix")
+false
+refused: ConnectionRefused("<tmp>/nobody.sock: nothing listens there")

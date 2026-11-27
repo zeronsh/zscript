@@ -188,6 +188,8 @@ effect Net
     tryConnect(host: String, port: Int) -> Result<Int, NetError>
     tryListen(host: String, port: Int) -> Result<Listener, NetError>
     tryUdp(host: String, port: Int) -> Result<UdpSocket, NetError>
+    tryUnix(path: String) -> Result<Socket, NetError>
+    tryListenUnix(path: String) -> Result<Listener, NetError>
 end
 
 --- Why a connection or a listener could not be made. Failures of an open connection are
@@ -2031,6 +2033,23 @@ end
 --- Listens on `host:port` ("" for every interface; port 0 picks a free port, see `port`).
 fn Net.listen(host: String, port: Int) -> Listener ! {Net, Fail<NetError>}
     match Net.tryListen(host, port) with
+        Ok(l) then l
+        Err(e) then fail(e)
+    end
+end
+
+--- Connects to the Unix socket at `path`: a `Socket` like a TCP one.
+fn Net.unix(path: String) -> Socket ! {Net, Fail<NetError>}
+    match Net.tryUnix(path) with
+        Ok(s) then s
+        Err(e) then fail(e)
+    end
+end
+
+--- Listens on a new Unix socket at `path` (it must not exist yet; closing the listener
+--- removes it). `accept` and `serve` work as for TCP.
+fn Net.listenUnix(path: String) -> Listener ! {Net, Fail<NetError>}
+    match Net.tryListenUnix(path) with
         Ok(l) then l
         Err(e) then fail(e)
     end

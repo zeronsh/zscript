@@ -195,6 +195,14 @@ native_io :: proc(effect, op: string, args: []Value) -> (Value, bool) {
 			id, err, msg := native.net_listen(args[0].(string), int(args[1].(i64)))
 			if err != .None do return ctor("Result.Err", net_error_val(err, msg)), true
 			return ctor("Result.Ok", ctor("Listener.ListenerHandle", i64(id))), true
+		case "tryUnix":
+			id, err, msg := native.unix_connect(args[0].(string))
+			if err != .None do return ctor("Result.Err", net_error_val(err, msg)), true
+			return ctor("Result.Ok", ctor("Socket.SocketHandle", i64(id))), true
+		case "tryListenUnix":
+			id, err, msg := native.unix_listen(args[0].(string))
+			if err != .None do return ctor("Result.Err", net_error_val(err, msg)), true
+			return ctor("Result.Ok", ctor("Listener.ListenerHandle", i64(id))), true
 		case "tryUdp":
 			id, err, msg := native.udp_bind(args[0].(string), int(args[1].(i64)))
 			if err != .None do return ctor("Result.Err", net_error_val(err, msg)), true
