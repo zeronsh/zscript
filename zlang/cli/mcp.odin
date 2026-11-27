@@ -133,6 +133,9 @@ handle_message :: proc(line: string) {
 		args: json.Object
 		if a, ha := params["arguments"]; ha do args, _ = a.(json.Object)
 		text, is_error := call_tool(name, args)
+		// the inline sources written for this call are not needed any more
+		for t in mcp_temps do os.remove(t)
+		clear(&mcp_temps)
 		b := strings.builder_make(context.temp_allocator)
 		strings.write_string(&b, `{"content":[{"type":"text","text":`)
 		diag.json_string(&b, text)
@@ -143,12 +146,16 @@ handle_message :: proc(line: string) {
 	}
 }
 
+@(private)
+mcp_temps: [dynamic]string
+
 // Writes inline source to a temp file when given; returns the path to use.
 @(private)
 source_path :: proc(args: json.Object, key_src := "source", key_path := "path", tag := "src") -> (string, bool) {
 	if src := get_str(args, key_src); src != "" {
 		path := fmt.tprintf("%s/zl-mcp-%d-%s.zl", os.get_env("TMPDIR", context.temp_allocator) != "" ? os.get_env("TMPDIR", context.temp_allocator) : "/tmp", os.get_pid(), tag)
 		if os.write_entire_file(path, transmute([]u8)src) != nil do return "", false
+		append(&mcp_temps, strings.clone(path))
 		return path, true
 	}
 	if p := get_str(args, key_path); p != "" do return p, true

@@ -518,7 +518,7 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 		fb.scope = sc
 		append(&s.queue, fb)
 		return set(vm, dest, vptr(.Fiber, fb))
-	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext", "netFinishConnect", "netAccept", "netLocalPort", "sockRead", "sockReadLine", "sockReadExact", "sockWrite", "sockShutdown", "netTls":
+	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext", "netFinishConnect", "netAccept", "netLocalPort", "sockRead", "sockReadLine", "sockReadExact", "sockWrite", "sockShutdown", "netTls", "watchNext":
 		// a child's I/O (or a signal) is input from outside: recorded when it completes, replayed from the log
 		if vm.replaying {
 			v, waits, ok := replay_op(vm, op_effect(op), op, args)
@@ -838,6 +838,13 @@ child_attempt :: proc(vm: ^VM, op: string, args: []Val, retry := false) -> (v: V
 		k := native.take_delivered(id) // args[0] is the mask here
 		if k < 0 do return UNIT, false, native.signal_fd()
 		return vint(i64(k)), true, -1
+	case "watchNext":
+		ev, st, wfd := native.watch_next(id, context.temp_allocator)
+		switch st {
+		case .Got:          return ctor_val(vm, "Option.Some", ctor_val(vm, "WatchData.WatchData", vstr(ev.name), vint(i64(ev.kind)))), true, -1
+		case .Eof, .Closed: return ctor_val(vm, "Option.None"), true, -1
+		case .Would_Block:  return UNIT, false, wfd
+		}
 	case "netFinishConnect":
 		st, wfd, err, msg := native.net_connect_finish(id)
 		switch st {
@@ -1055,6 +1062,7 @@ replay_sched_event :: proc(vm: ^VM, first: ^Replay_Event) -> bool {
 // The effect a waiting operation is recorded under: what the program was granted to do it.
 op_effect :: proc(op: string) -> string {
 	if op == "signalNext" do return "Signal"
+	if op == "watchNext" do return "Fs"
 	if op[0] == 'n' || op[0] == 's' do return "Net" // net…, sock…
 	return "Process"
 }

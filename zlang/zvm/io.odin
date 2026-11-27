@@ -83,6 +83,25 @@ native_io :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 		case "tryRemove":
 			k, m := native.fs_remove(as_str(args[0]), args[1].b)
 			return unit_result(vm, k, m, as_str(args[0])), true
+		case "tryTempDir", "tryTempFile":
+			path: string
+			k: native.Fs_Error
+			m: string
+			if op == "tryTempDir" do path, k, m = native.fs_temp_dir(context.temp_allocator)
+			else do path, k, m = native.fs_temp_file(context.temp_allocator)
+			if k != .None do return unit_result(vm, k, m, "temporary"), true
+			return ctor_val(vm, "Result.Ok", ctor_val(vm, op == "tryTempDir" ? "TempDir.TempDirHandle" : "TempFile.TempFileHandle", vstr(path))), true
+		case "trySymlink":
+			k, m := native.fs_symlink(as_str(args[0]), as_str(args[1]))
+			return unit_result(vm, k, m, as_str(args[1])), true
+		case "tryReadLink":
+			t, k, m := native.fs_read_link(as_str(args[0]), context.temp_allocator)
+			if k != .None do return unit_result(vm, k, m, as_str(args[0])), true
+			return ctor_val(vm, "Result.Ok", vstr(t)), true
+		case "tryWatch":
+			id, k, m := native.watch_open(as_str(args[0]))
+			if k != .None do return unit_result(vm, k, m, as_str(args[0])), true
+			return ctor_val(vm, "Result.Ok", ctor_val(vm, "Watcher.WatcherHandle", vint(i64(id)))), true
 		case "tryRename":
 			k, m := native.fs_rename(as_str(args[0]), as_str(args[1]))
 			return unit_result(vm, k, m, as_str(args[0])), true
@@ -265,6 +284,11 @@ close_resources :: proc(v: Val) {
 		if c.ctor.name == "File.FileHandle" {
 			native.close(int(c.args[0].i))
 			return
+		}
+		switch c.ctor.name {
+		case "TempDir.TempDirHandle":   native.fs_remove(as_str(c.args[0]), true); return
+		case "TempFile.TempFileHandle": native.fs_remove(as_str(c.args[0]), false); return
+		case "Watcher.WatcherHandle":   native.watch_close(int(c.args[0].i)); return
 		}
 		if c.ctor.name == "Child.ChildHandle" {
 			native.child_close(int(c.args[0].i))

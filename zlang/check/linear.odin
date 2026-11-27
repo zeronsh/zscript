@@ -34,7 +34,7 @@ import "core:fmt"
 // pattern is not supported (whole values move); handlers can't own resources yet; values
 // captured by first-class closures are checked after the escape pass, for concrete types.
 
-RESOURCE_TYPES := [?]string{"File", "Child", "Socket", "Listener", "HttpStream"}
+RESOURCE_TYPES := [?]string{"File", "Child", "Socket", "Listener", "HttpStream", "TempDir", "TempFile", "Watcher"}
 UNRESTRICTED :: "$Unrestricted"
 
 Kind_Sum :: struct {

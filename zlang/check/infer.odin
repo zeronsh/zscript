@@ -1212,6 +1212,9 @@ infer_lambda :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Lambda_E, expected
 	for p, i in v.params do declare_local(c, p.name, params[i], p.span, true)
 	saved := c.eff
 	c.eff = body_eff
+	// the rest of a scope that owns a resource runs inline, exactly once: its operations are
+	// the enclosing function's, and each one reports where it is written
+	if v.once && len(v.latent) == 0 do c.eff = saved
 	ret := new_var(s, c.level)
 	if exp_fn != nil do unify(s, ret, exp_fn.a)
 	bt := infer(c, v.body, exp_fn != nil ? exp_fn.a : 0)

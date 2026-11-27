@@ -1,0 +1,34 @@
+-- Temporary files and directories delete themselves with their scope; symbolic links;
+-- `Fs.watch` suspends only its fiber until a change arrives (spec §20.2).
+fn scratch() -> String ! {Fs, Console, Fail<IoError>}
+    tmp = Fs.tempDir()
+    writeFile(Path.join(tmp.path(), "a.txt"), "hello")
+    print(listDir(tmp.path()))
+    tmp.path()
+end
+
+fn main()
+    gone = scratch()
+    print(Fs.exists(gone))
+    f = Fs.tempFile()
+    writeFile(f.path(), "x")
+    print(readFile(f.path()))
+    dir = Fs.tempDir()
+    target = Path.join(dir.path(), "target.txt")
+    link = Path.join(dir.path(), "link.txt")
+    writeFile(target, "through the link")
+    Fs.symlink(target, link)
+    print(readFile(link))
+    print(Fs.readLink(link) == target)
+    w = Fs.watch(dir.path())
+    Async.scope do
+        Async.spawn do
+            change = w.next()
+            print("{change.path} {change.kind}")
+            gone2 = w.next()
+            print("{gone2.path} {gone2.kind}")
+        end
+        writeFile(Path.join(dir.path(), "new.txt"), "fresh")
+        Fs.remove(Path.join(dir.path(), "new.txt"))
+    end
+end

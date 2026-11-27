@@ -449,7 +449,7 @@ native_async :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, op: string, args:
 		fb.scope = sc
 		append(&s.queue, fb)
 		done(st, k, fb)
-	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext", "netFinishConnect", "netAccept", "netLocalPort", "sockRead", "sockReadLine", "sockReadExact", "sockWrite", "sockShutdown", "netTls":
+	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext", "netFinishConnect", "netAccept", "netLocalPort", "sockRead", "sockReadLine", "sockReadExact", "sockWrite", "sockShutdown", "netTls", "watchNext":
 		v, ok, fd := child_attempt(m, op, args)
 		if ok {
 			done(st, k, v)
@@ -675,6 +675,13 @@ child_attempt :: proc(m: ^Machine, op: string, args: []Value, retry := false) ->
 		k := native.take_delivered(id) // args[0] is the mask here
 		if k < 0 do return Unit_V{}, false, native.signal_fd()
 		return i64(k), true, -1
+	case "watchNext":
+		ev, st, wfd := native.watch_next(id)
+		switch st {
+		case .Got:          return ctor("Option.Some", ctor("WatchData.WatchData", ev.name, i64(ev.kind))), true, -1
+		case .Eof, .Closed: return ctor("Option.None"), true, -1
+		case .Would_Block:  return Unit_V{}, false, wfd
+		}
 	case "netFinishConnect":
 		st, wfd, err, msg := native.net_connect_finish(id)
 		switch st {

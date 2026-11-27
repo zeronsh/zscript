@@ -58,6 +58,7 @@ effect Async
     channel() -> Channel<a>
     channelBounded(capacity: Int) -> Channel<a>
     signalNext(mask: Int) -> Int
+    watchNext(watcher: Int) -> Option<WatchData>
     netFinishConnect(sock: Int) -> Result<Unit, NetError>
     netAccept(listener: Int) -> Int
     netLocalPort(sock: Int) -> Int
@@ -115,6 +116,42 @@ effect Fs
     cwd() -> String
     glob(pattern: String) -> List<String>
     tryOpen(path: String, mode: String) -> Result<File, IoError>
+    tryTempDir() -> Result<TempDir, IoError>
+    tryTempFile() -> Result<TempFile, IoError>
+    trySymlink(target: String, link: String) -> Result<Unit, IoError>
+    tryReadLink(path: String) -> Result<String, IoError>
+    tryWatch(path: String) -> Result<Watcher, IoError>
+end
+
+--- A new, empty, private directory that is deleted, with everything in it, when its owner's
+--- scope ends: `tmp = Fs.tempDir()`, then `Path.join(tmp.path(), "out.txt")`.
+type TempDir
+    TempDirHandle(String)
+end
+
+--- A new, empty file that is deleted when its owner's scope ends.
+type TempFile
+    TempFileHandle(String)
+end
+
+--- Watches a file or directory for changes (`Fs.watch`); a resource.
+type Watcher
+    WatcherHandle(Int)
+end
+
+--- What happened to a watched path.
+type ChangeKind
+    Created
+    Modified
+    Removed
+    Renamed
+end
+
+--- One change: the path (inside a watched directory; "" for a watched file itself) and its kind.
+type FsChange = { path: String, kind: ChangeKind }
+
+type WatchData
+    WatchData(String, Int)
 end
 
 --- An open file. A `File` is a resource (spec §6.5): it has one owner, and it closes itself
@@ -1559,6 +1596,78 @@ end
 --- Renames or moves a path, replacing a file at `to`.
 fn Fs.rename(from: String, to: String) -> Unit ! {Fs, Fail<IoError>}
     check(Fs.tryRename(from, to))
+end
+
+--- A new temporary directory (a resource: deleted with its contents when its scope ends).
+fn Fs.tempDir() -> TempDir ! {Fs, Fail<IoError>}
+    match Fs.tryTempDir() with
+        Ok(d) then d
+        Err(e) then fail(e)
+    end
+end
+
+--- Its path.
+fn TempDir.path(d) -> String
+    match d with
+        TempDirHandle(p) then p
+    end
+end
+
+--- A new temporary file (a resource: deleted when its scope ends).
+fn Fs.tempFile() -> TempFile ! {Fs, Fail<IoError>}
+    match Fs.tryTempFile() with
+        Ok(f) then f
+        Err(e) then fail(e)
+    end
+end
+
+--- Its path.
+fn TempFile.path(f) -> String
+    match f with
+        TempFileHandle(p) then p
+    end
+end
+
+--- Makes `link` a symbolic link to `target`.
+fn Fs.symlink(target: String, link: String) -> Unit ! {Fs, Fail<IoError>}
+    check(Fs.trySymlink(target, link))
+end
+
+--- Where a symbolic link points.
+fn Fs.readLink(path: String) -> String ! {Fs, Fail<IoError>}
+    match Fs.tryReadLink(path) with
+        Ok(t) then t
+        Err(e) then fail(e)
+    end
+end
+
+--- Watches a file or a directory: `w = Fs.watch(dir)`, then `w.next()` waits (this fiber only)
+--- for the next change.
+fn Fs.watch(path: String) -> Watcher ! {Fs, Fail<IoError>}
+    match Fs.tryWatch(path) with
+        Ok(w) then w
+        Err(e) then fail(e)
+    end
+end
+
+--- The next change (this fiber waits until there is one).
+fn Watcher.next(w) -> FsChange ! {Async, Fail<IoError>}
+    id = match w with
+        WatcherHandle(i) then i
+    end
+    match Async.watchNext(id) with
+        Some(WatchData(path, k)) then { path: path, kind: _changeKind(k) }
+        None then fail(IoFailed("the watcher is closed"))
+    end
+end
+
+fn _changeKind(k: Int) -> ChangeKind
+    match k with
+        0 then Created
+        2 then Removed
+        3 then Renamed
+        _ then Modified
+    end
 end
 
 --- Copies a file's contents.
