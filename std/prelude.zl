@@ -2053,7 +2053,7 @@ fn BodyWriter.write(w, data: Bytes) -> Unit ! {Async, Fail<IoError>}
     if data.len() > 0 then
         match w with
             BodyWriter(id) then
-                _sockWrite(id, "{Int.toString(data.len(), 16)}\r\n".toBytes())
+                _sockWrite(id, "{Int.toStringRadix(data.len(), 16)}\r\n".toBytes())
                 _sockWrite(id, data)
                 _sockWrite(id, "\r\n".toBytes())
         end
@@ -3865,8 +3865,17 @@ fn Int.trailingZeros(n: Int) -> Int int_op(n, 3) end
 fn Int.rotateLeft(n: Int, k: Int) -> Int int_op2(n, k, 1) end
 
 fn Int.rotateRight(n: Int, k: Int) -> Int int_op2(n, k, 2) end
---- Digits in base `radix` (2 to 36): `255.toString(16)` is `"ff"`.
-fn Int.toString(n: Int, radix: Int) -> String int_to_string(n, radix) end
+--- Digits in base `radix` (2 to 36): `255.toStringRadix(16)` is `"ff"`.
+fn Int.toStringRadix(n: Int, radix: Int) -> String int_to_string(n, radix) end
+
+--- The decimal text of the number (as `show` and interpolation write it).
+fn Int.toString(n: Int) -> String show(n) end
+
+--- The text of the number (as `show` and interpolation write it).
+fn Float.toString(x: Float) -> String show(x) end
+
+--- `"true"` or `"false"`.
+fn Bool.toString(b: Bool) -> String show(b) end
 --- Parses digits in base `radix` (2 to 36), with an optional sign: `Int.parse("ff", 16)`.
 fn Int.parse(s: String, radix: Int) -> Option<Int> int_parse(s, radix) end
 

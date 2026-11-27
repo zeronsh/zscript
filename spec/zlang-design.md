@@ -144,6 +144,7 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 95 | How the manifest is read, and how a dependency's code is fetched, were unstated | **Specified (§20.6)** | The manifest is read from its *syntax* as literal data, never evaluated, so learning a package's dependencies runs no code (a pure record would be safe to evaluate, but needing no evaluation at all is simpler and lets `zl fetch` run before anything type-checks). `zl add` and `zl fetch` download with the toolchain's own Zlang `Http` client, so the package manager exercises the standard library it ships. Dependencies resolve relative to the nearest `package.zl` above the importing file, which makes resolution of a dependency's own dependencies the same rule. |
 | 96 | `Eval` passed capabilities to a module as values from the start | **Staged (§20.4)** | `Eval.compile` ships with the strictest form of the rule first: the module gets *no* capabilities, so every function in it must be pure (a function that would print is a compile error), and calls cross the boundary as `Json` decoded against inferred parameter types. That is already the plugin and rules-engine use. Handing capabilities explicitly (`module.run(main, { Console: console })`) needs capabilities as first-class values across VMs. *Trigger:* a real embedding needs an evaluated module to perform an effect. |
 | 97 | Native extensions needed a binding generator and a descriptor format of their own | **Staged (§20.4, §12.2)** | The first form is a host effect in a shared library: its descriptor is an ordinary `effect` declaration (so the checker types every call, and the library can't do anything its signature hides), its implementation the `zl_register_effect` callback with the rich `zl_value`s. That reuses the embedding ABI, traces and replays for free, and keeps the authority rule: `--allow +Native:path` names the library. *Trigger for §12.2's full descriptors:* a binding needs ownership transfer, suspension or thread affinity annotations. |
+| 98 | Foreign-idiom recovery was diagnosis-only: report, skip the line, and let the body cascade (`for x in xs {` gave an unknown `x`; `len(xs)` and `str(x)` had help but no fix; the C-style `for` produced one error per semicolon) | **Changed (§13.3)** | Recovery parses the construct as its rewrite, so the fix and the checked program are the same thing, and every machine fix is held to `zl fix` producing a program that runs (`tests/fix/idioms.zl`). An idiom probe of 30 drafts from nine languages drove the additions. *Trigger to extend:* any foreign construct an agent writes that `zl fix` leaves broken is a bug in this table. |
 
 ---
 
@@ -1363,13 +1364,18 @@ What a model expects comes from Python, JavaScript, TypeScript, Rust, Go, Lua, R
 | `function`/`def`/`func` | Z0111: `fn` (machine fix) |
 | `return x` | Z0111: the last expression is the value; `escape` for early exit |
 | `&&`, `\|\|`, `!x`, `===`, `x += 1`, `x++`, `;`, `//` | Z0103/Z0105/Z0104: the exact replacement |
-| `while x {`, `for x in xs` | Z0111: `while(=> x) do … end`, `xs.each do \|x\| … end` |
+| `while x {` | Z0111: `while(=> x) do … end` |
+| `for x in xs { … }` / `do … end` / `:`, `for i in range(a, b)` | Z0111: `xs.each do \|x\| … end`, `for(a..b) do \|i\| … end` (machine fix, `}` becomes `end`) |
+| `for (i = 0; i < n; i++) { … }` | Z0110: `for(0..n) do \|i\| … end` (machine fix; the header's `;` are not reported again) |
 | `try`/`catch`/`throw`, `switch`/`case` | Z0111: `fail` / `handle … with`, `match … with` |
-| `async`/`await`, `null`/`nil`, `class`/`struct` | Z0111: transparent suspension, `None`, `type` + `fn Type.method` |
-| `elif`/`elseif`, `'text'`, `{ … }` blocks | Z0111/Z0102/Z0112 with fixes |
-| `console.log`, `len(xs)`, `range(n)` | Z0201: `print`, `xs.len()`, `0..n` |
+| `async`/`await` (anywhere), `null`/`nil`, `class`/`struct` | Z0111: transparent suspension (machine fix removes `await`), `None`, `type` + `fn Type.method` |
+| `lambda x, y: e`, `c ? a : b`, `f"…{x}"` | Z0111/Z0110: `(x, y) => e`, `if c then a else b end`, `"…{x}"` (machine fixes) |
+| `elif`/`elseif` (also on one line), `'text'`, `{ … }` blocks | Z0111/Z0102/Z0112 with fixes |
+| `console.log`, `len(xs)`, `sorted(xs)`, `str(x)` | Z0201: `print`, `xs.len()`, `xs.sort()`, `show(x)` (machine fixes) |
+| `xs.length`, `.size()`, `.forEach`, `.append`, `.toUpperCase` … | Z0208: `xs.len()`, `.each`, `.push`, `.upper` (machine fixes from one table of foreign method names) |
+| `"a" + "b"` | Z0305: `++` (machine fix) |
 
-Recovery continues after each diagnosis, so one pass reports every foreign construct in a file. **(Planned)** The table becomes data-driven: the most common unrecognized parse failures in agent transcripts are reviewed and added.
+Recovery continues after each diagnosis, so one pass reports every foreign construct in a file. Where the construct has a Zlang equivalent, the parser *parses it as that equivalent*: `for x in xs { … }` becomes the `xs.each` call with `x` bound, so the body is checked and nothing cascades from the foreign header. (The C-style `for` is the exception: its body is skipped, so it is checked only once the fix is applied.) The contract is that `zl fix` on such a draft yields a program that runs; `tests/fix/idioms.zl` holds that for every row with a machine fix (the fixed file must match a golden and print a golden output). **(Planned)** The table becomes data-driven: the most common unrecognized parse failures in agent transcripts are reviewed and added.
 
 ## 13.4 Typed holes: asking the compiler (bootstrap)
 
@@ -1492,7 +1498,7 @@ These are **targets**, not measurements. Each will be evaluated on named referen
 | Packages | Manifest as a pure Zlang record; content-hash pinning, no solver; lockfile; module-qualified types; single-file images and executables |
 | Security | Object capabilities by construction; isolates; process tier for hostile code |
 | Verification | Lean 4 mechanized core plus differential and translation-validation testing |
-| Agent experience | JSON diagnostics with stable codes and span-edit fixes, foreign-idiom recovery, idiom lints and `zl fix`, typed holes, `sig`/`type`/`explain`/`idioms` views, `zl fmt`, fuel-bounded and `--allow`-scoped runs, effect traces, capability diffs (`zl diff`), and an MCP server (`zl mcp`) |
+| Agent experience | JSON diagnostics with stable codes and span-edit fixes, foreign-idiom recovery that parses each construct as its rewrite (so `zl fix` on a foreign draft yields a program that runs), idiom lints and `zl fix`, typed holes, `sig`/`type`/`explain`/`idioms` views, `zl fmt`, fuel-bounded and `--allow`-scoped runs, effect traces, capability diffs (`zl diff`), and an MCP server (`zl mcp`) |
 | Errors (implemented stage) | Unions of error types keyed by head constructor, subtraction by exhaustive clauses, run-time forwarding, `Error<U>` re-raise for error polymorphism |
 | Concurrency surface | One root `Async` effect; deterministic scheduler, real time under `zl run` and a virtual clock under tests and replay; channels; scopes; `retry`/`race`/`timeout` as library functions; fibers in a scope may borrow the owner's resources |
 | Embedding | `zl_*` C ABI: host effects, typed calls, host-driven `zl_spawn`/`zl_step`/`zl_next_deadline`, hot reload |
@@ -1884,7 +1890,7 @@ x.log10() x.sin() x.cos() x.tan() x.asin() x.acos() x.atan() x.sinh() x.cosh() x
 x.floor() x.ceil() x.round() x.trunc() x.isNan() x.isInfinite() x.isFinite() x.hypot(y)
 Float.atan2(y, x)   Float.pi  Float.e  Float.inf  Float.nan  Int.maxValue  Int.minValue
 n.popCount() n.leadingZeros() n.trailingZeros() n.rotateLeft(k) n.rotateRight(k)
-n.toString(radix)   Int.parse(s, radix) -> Option<Int>
+n.toString()   n.toStringRadix(radix)   Int.parse(s, radix) -> Option<Int>
 ```
 
 **Text.** `String` methods (`split`, `trim`, `replace`, `startsWith`, `padStart`, `lines`, `chars`, `codes`, `find`, `upper`, `lower`, `repeat`, `toInt`, `toFloat`), interpolation with format specifications (§2.8), and `x.format(spec)` for a specification computed at run time.

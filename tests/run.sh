@@ -201,10 +201,20 @@ if command -v go >/dev/null 2>&1; then
   rm -rf "$oracle_dir"
 fi
 # zl fix: a foreign-style draft becomes idiomatic; review-level fixes are left alone
-fixtmp=$(mktemp --suffix=.zl); cp tests/fix/draft.zl "$fixtmp"
-$ZL fix "$fixtmp" >/dev/null 2>&1
-if diff -q "$fixtmp" tests/fix/draft.expected >/dev/null; then pass=$((pass+1)); echo "PASS zl fix"; else fail=$((fail+1)); echo "FAIL zl fix"; diff "$fixtmp" tests/fix/draft.expected | head; fi
-rm -f "$fixtmp"
+# (with a `.out`, the fixed program must also run and print it)
+for draft in tests/fix/*.zl; do
+  base="${draft%.zl}"; name=$(basename "$base")
+  fixtmp=$(mktemp --suffix=.zl); cp "$draft" "$fixtmp"
+  $ZL fix "$fixtmp" >/dev/null 2>&1
+  if ! diff -q "$fixtmp" "$base.expected" >/dev/null; then
+    fail=$((fail+1)); echo "FAIL zl fix $name"; diff "$fixtmp" "$base.expected" | head
+  elif [ -f "$base.out" ] && ! diff -q <($ZL run "$fixtmp" 2>&1) "$base.out" >/dev/null; then
+    fail=$((fail+1)); echo "FAIL zl fix $name (run)"; diff <($ZL run "$fixtmp" 2>&1) "$base.out" | head
+  else
+    pass=$((pass+1)); echo "PASS zl fix $name"
+  fi
+  rm -f "$fixtmp"
+done
 
 # ZBC: every plain run test behaves the same from a verified bytecode image
 zbcdir=$(mktemp -d)

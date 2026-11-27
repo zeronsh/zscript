@@ -1668,7 +1668,14 @@ solve_num_constraints :: proc(c: ^Checker) {
 			switch nc.kind {
 			case .Num:
 				d := err(c, "Z0305", nc.span, "arithmetic needs `Int` or `Float`, found `%s`", ts)
-				if name == "String" do diag.with_help(d, "concatenate strings with `++` or interpolation: \"{a}{b}\"")
+				if name == "String" {
+					diag.with_help(d, "concatenate strings with `++` or interpolation: \"{a}{b}\"")
+					if b, isb := nc.expr.v.(syntax.Binary_E); nc.expr != nil && isb && b.op == .Plus {
+						if op, found := operator_span(c, b.lhs.span.hi, b.rhs.span.lo, '+'); found {
+							diag.with_fix(d, "concatenate with `++`", op, "++", .Machine)
+						}
+					}
+				}
 				else if ti, isty := c.types[name]; isty && !ti.is_record && len(ti.ctors) > 0 && nc.expr != nil {
 					m := ""
 					unary := false
@@ -2255,4 +2262,14 @@ check_arith :: proc(c: ^Checker, name, method: string, span: Span) {
 	d := err(c, "Z0305", span, "this uses `%s` on `%s`, which has no `%s.%s`", sym, display_type_name(name), display_type_name(name), method)
 	if method == "neg" do diag.with_help(d, "give `%s` the operator: `fn %s.neg(a) -> %s ... end` (spec §3.8)", name, name, name)
 	else do diag.with_help(d, "give `%s` the operator: `fn %s.%s(a, b: %s) -> %s ... end` (spec §3.8)", name, name, method, name, name)
+}
+
+// The span of a one-character operator between two operands' spans, read from the source.
+@(private)
+operator_span :: proc(c: ^Checker, lo, hi: u32, ch: u8) -> (Span, bool) {
+	src := c.sink.sources[c.sink.current].text
+	for i := lo; i < hi && int(i) < len(src); i += 1 {
+		if src[i] == ch do return Span{i, i + 1}, true
+	}
+	return {}, false
 }

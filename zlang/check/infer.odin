@@ -173,6 +173,18 @@ unknown_name :: proc(c: ^Checker, span: Span, name: string) -> Type_Id {
 	case "len", "length", "size", "count":
 		diag.with_help(d, "use the method: `xs.len()`")
 		return c.s.t_error
+	case "str", "String", "string", "toString":
+		diag.with_help(d, "text from any value: interpolation `\"{x}\"`, `show(x)`, or `x.toString()` for numbers")
+		return c.s.t_error
+	case "await":
+		diag.with_help(d, "Zlang has no `await`: a call that waits suspends its fiber by itself, so just call it")
+		return c.s.t_error
+	case "lambda":
+		diag.with_help(d, "functions are written `x => x + 1` or `(a, b) => a + b`")
+		return c.s.t_error
+	case "async":
+		diag.with_help(d, "Zlang has no `async` functions: any function may wait; run work concurrently with `Async.spawn` inside `Async.scope`")
+		return c.s.t_error
 	case "range":
 		diag.with_help(d, "ranges are written `a..b` (exclusive) or `a..=b` (inclusive)")
 		return c.s.t_error
@@ -284,6 +296,11 @@ field_type :: proc(c: ^Checker, obj: Type_Id, name: string, span: Span) -> Type_
 	if on.kind == .Con {
 		n: Namer
 		d := err(c, "Z0208", span, "type `%s` has no field `%s`", type_string(s, obj, &n), name)
+		if zl, ok := foreign_method(name); ok && fmt.tprintf("%s.%s", on.name, zl) in c.globals {
+			// `xs.length`: a property elsewhere, a method here
+			diag.with_fix(d, fmt.tprintf("use `.%s()`", zl), span, fmt.tprintf("%s()", zl), .Machine)
+			return s.t_error
+		}
 		add_method_list(c, d, on.name)
 		return s.t_error
 	}
@@ -514,6 +531,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 	#partial switch &cv in v.callee.v {
 	case syntax.Ident_E:
 		name := cv.name
+		if foreign_free_call(c, e, v, name) do return c.s.t_error
 		if l := lookup_local(c, name); l != nil {
 			if l.is_resume {
 				l.used = true
@@ -774,7 +792,11 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 		if on.kind == .Var || on.kind == .Record do return 0, false // treat as a field holding a function
 		n: Namer
 		d := err(c, "Z0208", f.name_span, "no method `%s` on type `%s`", f.name, type_string(s, ot, &n))
-		if on.kind == .Con do add_method_list(c, d, on.name)
+		if zl, ok := foreign_method(f.name); ok && on.kind == .Con && fmt.tprintf("%s.%s", on.name, zl) in c.globals {
+			diag.with_fix(d, fmt.tprintf("did you mean `.%s`?", zl), f.name_span, zl, .Machine)
+		} else if on.kind == .Con {
+			add_method_list(c, d, on.name)
+		}
 		for a in v.args do infer(c, a)
 		return s.t_error, true
 	}
@@ -925,6 +947,43 @@ infer_record_construct :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, 
 	want := instantiate_record_type(c, ti)
 	if !reported do expect_type(c, t, want, e.span, fmt.tprintf("a `%s`", name))
 	return want
+}
+
+// The source text of an expression, for fixes.
+@(private)
+expr_text :: proc(c: ^Checker, x: ^syntax.Expr) -> string {
+	src := c.sink.sources[c.cur_file].text
+	if int(x.span.hi) <= len(src) && x.span.lo <= x.span.hi do return src[x.span.lo:x.span.hi]
+	return "?"
+}
+
+// `len(xs)`, `str(x)`, `sorted(xs)`: other languages' free functions, which Zlang spells as
+// methods (or `show`). Reported with the call rewritten, when the name means nothing here.
+@(private)
+foreign_free_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, name: string) -> bool {
+	if len(v.args) != 1 do return false
+	method := ""
+	switch name {
+	case "len", "length", "size", "count": method = "len"
+	case "sum":                            method = "sum"
+	case "sorted":                         method = "sort"
+	case "reversed":                       method = "reverse"
+	case "str", "string", "toString":      method = "show"
+	case: return false
+	}
+	if lookup_local(c, name) != nil do return false
+	if _, _, ok := resolve_global(c, name); ok do return false
+	for a in v.args do infer(c, a)
+	arg := expr_text(c, v.args[0])
+	recv := arg
+	#partial switch _ in v.args[0].v {
+	case syntax.Ident_E, syntax.Call_E, syntax.Field_E, syntax.List_E, syntax.Str_E, syntax.Int_E:
+	case: recv = fmt.tprintf("(%s)", arg)
+	}
+	repl := method == "show" ? fmt.tprintf("show(%s)", arg) : fmt.tprintf("%s.%s()", recv, method)
+	d := err(c, "Z0201", v.callee.span, "unknown name `%s`: Zlang writes `%s`", name, repl)
+	diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Machine)
+	return true
 }
 
 // The source text of an annotation, for messages.
@@ -2002,4 +2061,28 @@ embed_asset :: proc(c: ^Checker, arg: ^syntax.Expr) {
 	}
 	arg.v = syntax.Str_E{value = string(data)}
 	c.embedded[arg] = true
+}
+
+// Method names other languages use for what Zlang calls otherwise (`xs.length`, `.forEach`).
+foreign_method :: proc(name: string) -> (string, bool) {
+	switch name {
+	case "length", "size", "count", "Count", "Length": return "len", true
+	case "forEach", "for_each", "foreach":              return "each", true
+	case "append", "add", "pushBack", "push_back":      return "push", true
+	case "toUpperCase", "toUpper", "uppercase":         return "upper", true
+	case "toLowerCase", "toLower", "lowercase":         return "lower", true
+	case "startswith", "hasPrefix":                     return "startsWith", true
+	case "endswith", "hasSuffix":                       return "endsWith", true
+	case "includes", "has", "contains_key":             return "contains", true
+	case "substring", "substr":                         return "slice", true
+	case "strip":                                       return "trim", true
+	case "reduce", "foldLeft", "inject":                return "fold", true
+	case "head":                                        return "first", true
+	case "filter_map", "mapNotNull", "compactMap":      return "filterMap", true
+	case "flat_map", "flatten":                         return "flatMap", true
+	case "is_empty", "empty":                           return "isEmpty", true
+	case "reversed":                                    return "reverse", true
+	case "sorted":                                      return "sort", true
+	}
+	return "", false
 }

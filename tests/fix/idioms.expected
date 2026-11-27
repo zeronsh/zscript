@@ -1,0 +1,29 @@
+-- Other languages' idioms, each rewritten by a machine fix into idiomatic Zlang.
+fn main()
+    xs = [3, 1, 2]
+    for(0..2) do |i|
+        print(i)
+    end
+    xs.each do |x|
+        print(x)
+    end
+    for(1..3) do |i|
+        print(i)
+    end
+    [7].each do |x|
+        print(x)
+    end
+    print(xs.len())
+    print(xs.sort())
+    print(show(xs))
+    a = "a"
+    print(a ++ "b")
+    f = (x, y) => x * y
+    print(f(2, 3))
+    n = 1
+    print(if n > 0 then "pos" else "neg" end)
+    print("n = {n}")
+    if n > 5 then print(5) else if n > 0 then print(0) end
+    print(xs.len())
+    xs.each(x => print(x))
+end

@@ -719,6 +719,7 @@ foreign_statement :: proc(p: ^Parser) -> bool {
 			return true
 		}
 	case "for":
+		if n1.kind == .Ident && peek(p, 2).kind == .Ident && text(p, peek(p, 2)) == "in" do return false // parse_primary rewrites it
 		if n1.kind != .LParen {
 			d := diag.error(p.sink, "Z0111", t.span, "`for` is a library function in Zlang, not a keyword")
 			diag.with_help(d, "iterate a list with `xs.each do |x| ... end`, a range with `for(0..n) do |i| ... end`")
@@ -832,6 +833,7 @@ parse_block_ex :: proc(p: ^Parser, terms: Terminators, arm_mode: bool) -> ^Expr 
 		skip_nl(p)
 		k := peek(p).kind
 		if k == .EOF || k in terms do break
+		if .Else in terms && at_elif(p) do break // `elif`: parse_if_rest reports it and goes on
 		if is_clause_body && k == .Fn && peek(p, 1).kind == .Upper && peek(p, 2).kind == .Dot && len(b.stmts) > 0 {
 			// `fn Fail.raise(e) "msg"` then the next clause: the first one is missing its `end`
 			missing_clause_end(p, "the next clause starts on the following line")
@@ -854,7 +856,7 @@ parse_block_ex :: proc(p: ^Parser, terms: Terminators, arm_mode: bool) -> ^Expr 
 			continue
 		}
 		k = peek(p).kind
-		if k != .Newline && k != .EOF && !(k in terms) {
+		if k != .Newline && k != .EOF && !(k in terms) && !(.Else in terms && at_elif(p)) {
 			t := peek(p)
 			d := diag.error(p.sink, "Z0110", t.span, "expected a newline after this expression, found %s", tok_text(t.kind))
 			if t.kind == .LParen || t.kind == .LBracket {
@@ -865,6 +867,14 @@ parse_block_ex :: proc(p: ^Parser, terms: Terminators, arm_mode: bool) -> ^Expr 
 	}
 	end_span := prev_span(p)
 	return new_expr(diag.span_join(start, end_span), b)
+}
+
+// `elif`, `elseif`, `elsif`: other languages' `else if`.
+@(private)
+at_elif :: proc(p: ^Parser) -> bool {
+	if !at(p, .Ident) do return false
+	w := text(p, peek(p))
+	return w == "elif" || w == "elseif" || w == "elsif"
 }
 
 @(private)
@@ -982,7 +992,22 @@ shift_at :: proc(p: ^Parser) -> (Tok, int) {
 }
 
 parse_expr :: proc(p: ^Parser) -> ^Expr {
-	return parse_binary(p, 1)
+	e := parse_binary(p, 1)
+	if at(p, .Question) && peek(p, 1).kind != .Newline {
+		// `c ? a : b` (C, JavaScript): Zlang's conditional is an expression already
+		q := advance(p)
+		a := parse_binary(p, 1)
+		if !accept(p, .Colon) {
+			diag.error(p.sink, "Z0110", q.span, "Zlang has no `?:`: write `if c then a else b end`")
+			return e
+		}
+		b := parse_binary(p, 1)
+		src :: proc(p: ^Parser, x: ^Expr) -> string {return p.src[x.span.lo - p.base:x.span.hi - p.base]}
+		d := diag.error(p.sink, "Z0110", q.span, "Zlang has no `?:`: `if` is an expression")
+		diag.with_fix(d, "write `if … then … else … end`", diag.span_join(e.span, b.span), fmt.tprintf("if %s then %s else %s end", src(p, e), src(p, a), src(p, b)), .Machine)
+		return new_expr(diag.span_join(e.span, b.span), If_E{cond = e, then_b = a, else_b = b})
+	}
+	return e
 }
 
 @(private)
@@ -1313,6 +1338,91 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 			lam.body = parse_expr(p)
 			return new_expr(diag.span_join(t.span, lam.body.span), lam)
 		}
+		if w == "await" && starts_operand(peek(p, 1).kind) {
+			// `x = await fetch()`: waiting is transparent in Zlang
+			n := peek(p, 1)
+			advance(p)
+			d := diag.error(p.sink, "Z0111", t.span, "Zlang has no `await`: a call that waits suspends only its fiber, so just call it")
+			diag.with_fix(d, "remove `await`", Span{t.span.lo, n.span.lo}, "", .Machine)
+			return parse_primary(p)
+		}
+		if w == "lambda" && (peek(p, 1).kind == .Ident || peek(p, 1).kind == .Colon) {
+			// Python's `lambda x, y: body` is `(x, y) => body`
+			advance(p)
+			lam := Lambda_E{}
+			names: [dynamic]string
+			names.allocator = context.temp_allocator
+			for at(p, .Ident) {
+				pt := advance(p)
+				append(&lam.params, Param{name = text(p, pt), span = pt.span})
+				append(&names, text(p, pt))
+				if !accept(p, .Comma) do break
+			}
+			colon := expect(p, .Colon, "after the `lambda` parameters")
+			head := "=>"
+			if len(names) == 1 do head = fmt.tprintf("%s =>", names[0])
+			else if len(names) > 1 do head = fmt.tprintf("(%s) =>", strings.join(names[:], ", ", context.temp_allocator))
+			d := diag.error(p.sink, "Z0111", t.span, "Zlang has no `lambda`: write `%s ...`", head)
+			diag.with_fix(d, fmt.tprintf("write `%s`", head), Span{t.span.lo, colon.span.hi}, head, .Machine)
+			skip_nl(p)
+			lam.body = parse_expr(p)
+			return new_expr(diag.span_join(t.span, lam.body.span), lam)
+		}
+		if (w == "f" || w == "s" || w == "$") && peek(p, 1).kind == .String && peek(p, 1).span.lo == t.span.hi {
+			// `f"x = {x}"` (Python), `s"…"` (Scala): every Zlang string interpolates
+			advance(p)
+			d := diag.error(p.sink, "Z0110", t.span, "Zlang strings interpolate by themselves: drop the `%s`", w)
+			diag.with_fix(d, fmt.tprintf("remove `%s`", w), t.span, "", .Machine)
+			return parse_primary(p)
+		}
+		if w == "for" && peek(p, 1).kind == .Ident && peek(p, 2).kind == .Ident && text(p, peek(p, 2)) == "in" {
+			return foreign_for_in(p)
+		}
+		if w == "for" && peek(p, 1).kind == .LParen && c_style_for(p) {
+			// `for (i = 0; i < n; i++) { … }`: report once, skip the header and the braces
+			t := advance(p)
+			d := diag.error(p.sink, "Z0110", t.span, "Zlang has no C-style `for`: write `for(0..n) do |i| ... end`")
+			diag.with_help(d, "over a list: `xs.each do |x| ... end`; while a condition holds: `while(=> cond) do ... end`")
+			lparen := peek(p).span
+			rparen := lparen
+			depth := 0
+			for !at(p, .EOF) {
+				tk := advance(p)
+				if tk.kind == .LParen do depth += 1
+				if tk.kind == .RParen {
+					depth -= 1
+					if depth == 0 {rparen = tk.span; break}
+				}
+			}
+			header, ok := c_for_header(p.src[lparen.hi - p.base:rparen.lo - p.base])
+			fix := diag.Fix{title = fmt.tprintf("rewrite as `%s`", header), applicability = .Machine}
+			append(&fix.edits, diag.Edit{Span{t.span.lo, rparen.hi}, header})
+			if at(p, .LBrace) {
+				append(&fix.edits, diag.Edit{Span{rparen.hi, peek(p).span.hi}, ""}) // ` {`: the header has its `do`
+				depth = 0
+				for !at(p, .EOF) {
+					tk := advance(p)
+					if tk.kind == .LBrace do depth += 1
+					if tk.kind == .RBrace {
+						depth -= 1
+						if depth == 0 {append(&fix.edits, diag.Edit{tk.span, "end"}); break}
+					}
+				}
+			} else {
+				ok = false
+			}
+			if ok do append(&d.fixes, fix)
+			// the header's semicolons were reported by the lexer (Z0105): this diagnostic covers
+			// them (removed last: `d` points into the list)
+			for i := len(p.sink.diags) - 1; i >= 0; i -= 1 {
+				x := p.sink.diags[i]
+				if x.code == "Z0105" && x.span.lo > lparen.lo && x.span.hi < rparen.hi {
+					ordered_remove(&p.sink.diags, i)
+					p.sink.error_count -= 1
+				}
+			}
+			return new_expr(t.span, Unit_E{})
+		}
 		if w == "resume" && peek(p, 1).kind != .LParen && peek(p, 1).kind != .Newline && peek(p, 1).kind != .End && peek(p, 1).kind != .EOF && peek(p, 1).kind != .RParen && peek(p, 1).kind != .Comma {
 			// `resume 50` (Koka, OCaml): a tail clause's value is the operation's result
 			advance(p)
@@ -1493,8 +1603,8 @@ parse_if :: proc(p: ^Parser) -> ^Expr {
 		}
 		else_b = parse_block(p, {.End})
 	} else if at(p, .Ident) {
-		w := text(p, peek(p))
-		if w == "elif" || w == "elseif" || w == "elsif" {
+		if at_elif(p) {
+			w := text(p, peek(p))
 			t := advance(p)
 			d := diag.error(p.sink, "Z0111", t.span, "Zlang writes `else if`, not `%s`", w)
 			diag.with_fix(d, "use `else if`", t.span, "else if")
@@ -2015,4 +2125,154 @@ parse_row :: proc(p: ^Parser) -> ^Row_T {
 	e := expect(p, .RBrace, "to close the effect row")
 	r.span = diag.span_join(start.span, e.span)
 	return r
+}
+
+// `for (` … `;` … `)`: a C-style loop header.
+@(private)
+c_style_for :: proc(p: ^Parser) -> bool {
+	depth := 0
+	for i := p.pos + 1; i < len(p.toks); i += 1 {
+		#partial switch p.toks[i].kind {
+		case .LParen: depth += 1
+		case .RParen:
+			depth -= 1
+			if depth == 0 do return false
+		case .Newline:
+			// the lexer reports `;` (Z0105) and hands it on as a newline
+			t := p.toks[i]
+			return depth > 0 && t.span.hi - t.span.lo == 1 && p.src[t.span.lo - p.base] == ';'
+		case .EOF: return false
+		}
+	}
+	return false
+}
+
+// `for x in xs { … }` (Rust, Swift, Go-ish), `for x in xs do … end` (Lua, Ruby), `for x in xs:`
+// (Python): reported with a machine rewrite to `xs.each do |x| … end` (a range or Python's
+// `range(n)` becomes `for(0..n) do |x| … end`), and parsed as that call, so the body is
+// checked with `x` bound instead of cascading.
+@(private)
+foreign_for_in :: proc(p: ^Parser) -> ^Expr {
+	kw := advance(p) // `for`
+	name := advance(p)
+	advance(p) // `in`
+	// the block opener: the last `{`, `do` or `:` on this line
+	opener := -1
+	depth := 0
+	for i := p.pos; i < len(p.toks); i += 1 {
+		k := p.toks[i].kind
+		if k == .Newline || k == .EOF do break
+		#partial switch k {
+		case .LParen, .LBracket: depth += 1
+		case .RParen, .RBracket: depth -= 1
+		case .LBrace, .Do, .Colon: if depth == 0 do opener = i
+		}
+	}
+	if opener == p.pos || at(p, .Newline) || at(p, .EOF) {
+		// no iterable to rewrite: report and skip the header
+		d := diag.error(p.sink, "Z0111", kw.span, "Zlang has no `for … in`: write `xs.each do |x| ... end`")
+		diag.with_help(d, "`for` is a library function over a range: `for(0..n) do |i| ... end`")
+		skip_until_end(p)
+		return new_expr(kw.span, Unit_E{})
+	}
+	saved: Tok
+	if opener >= 0 {
+		saved = p.toks[opener].kind
+		p.toks[opener].kind = .Newline // the iterable ends here
+	}
+	iter := parse_expr(p)
+	iter_text := p.src[iter.span.lo - p.base:iter.span.hi - p.base]
+	head_hi := iter.span.hi
+	if opener >= 0 {
+		p.toks[opener].kind = saved
+		head_hi = p.toks[opener].span.hi
+		p.pos = opener + 1
+	}
+	// Python's `range(n)` / `range(a, b)` is Zlang's `0..n` / `a..b`
+	ranged := false
+	if c, ok := iter.v.(Call_E); ok {
+		if id, isid := c.callee.v.(Ident_E); isid && id.name == "range" && (len(c.args) == 1 || len(c.args) == 2) {
+			lo := len(c.args) == 2 ? c.args[0] : new_expr(iter.span, Int_E{value = 0})
+			hi := c.args[len(c.args) - 1]
+			r := Call_E{callee = new_expr(iter.span, Ident_E{name = "Range"})}
+			append(&r.args, lo, hi)
+			src_of :: proc(p: ^Parser, x: ^Expr) -> string {return p.src[x.span.lo - p.base:x.span.hi - p.base]}
+			iter_text = len(c.args) == 2 ? fmt.tprintf("%s..%s", src_of(p, lo), src_of(p, hi)) : fmt.tprintf("0..%s", src_of(p, hi))
+			iter = new_expr(iter.span, r)
+			ranged = true
+		}
+	}
+	if c, ok := iter.v.(Call_E); ok {
+		if id, isid := c.callee.v.(Ident_E); isid && id.name == "Range" do ranged = true
+	}
+	x := text(p, name)
+	header := ranged ? fmt.tprintf("for(%s) do |%s|", iter_text, x) : fmt.tprintf("%s.each do |%s|", iter_text, x)
+	d := diag.error(p.sink, "Z0111", kw.span, "Zlang has no `for … in`: write `%s ... end`", header)
+	diag.with_help(d, "`for` is a library function over a range; a list, map or set is iterated with `.each do |x| ... end`")
+	fix := diag.Fix{title = fmt.tprintf("rewrite as `%s`", header), applicability = .Machine}
+	append(&fix.edits, diag.Edit{Span{kw.span.lo, head_hi}, header})
+	brace := opener >= 0 && saved == .LBrace
+	body := parse_block(p, brace ? {.RBrace} : {.End})
+	close_tok := peek(p)
+	if brace {
+		if at(p, .RBrace) {
+			advance(p)
+			append(&fix.edits, diag.Edit{close_tok.span, "end"})
+		} else {
+			expect(p, .RBrace, "to close the `for` body")
+		}
+	} else {
+		expect(p, .End, "to close the `for` body")
+	}
+	append(&d.fixes, fix)
+	lam := new_expr(body.span, Lambda_E{body = body, is_block = true})
+	l := &lam.v.(Lambda_E)
+	append(&l.params, Param{name = x, span = name.span})
+	callee := ranged ? new_expr(kw.span, Ident_E{name = "for"}) : new_expr(iter.span, Field_E{object = iter, name = "each", name_span = kw.span})
+	c := Call_E{callee = callee}
+	if ranged do append(&c.args, iter)
+	append(&c.args, lam)
+	return new_expr(diag.span_join(kw.span, prev_span(p)), c)
+}
+
+// Whether a token of this kind can begin an operand (after a foreign prefix like `await`).
+@(private)
+starts_operand :: proc(k: Tok) -> bool {
+	#partial switch k {
+	case .Ident, .Upper, .Int, .Float, .String, .LParen, .LBracket: return true
+	}
+	return false
+}
+
+// `i = a; i < b; i++` (or `<=`, `i += 1`, `++i`, with a `let`/`int`/`var` declaration) as
+// `for(a..b) do |i|`. ok is false for any other loop shape.
+@(private)
+c_for_header :: proc(h: string) -> (header: string, ok: bool) {
+	parts := strings.split(h, ";", context.temp_allocator)
+	if len(parts) != 3 do return "", false
+	init := strings.trim_space(parts[0])
+	for kw in ([]string{"let ", "var ", "int ", "auto ", "long ", "size_t ", "usize ", "mut "}) {
+		init = strings.trim_space(strings.trim_prefix(init, kw))
+	}
+	eq := strings.index_byte(init, '=')
+	if eq < 0 do return "", false
+	name := strings.trim_space(init[:eq])
+	if c := strings.index_byte(name, ':'); c >= 0 do name = strings.trim_space(name[:c]) // `i: Int`
+	lo := strings.trim_space(init[eq + 1:])
+	cond := strings.trim_space(parts[1])
+	op := ".."
+	hi := ""
+	if strings.has_prefix(cond, name) {
+		rest := strings.trim_space(cond[len(name):])
+		if strings.has_prefix(rest, "<=") {
+			op = "..="
+			hi = strings.trim_space(rest[2:])
+		} else if strings.has_prefix(rest, "<") {
+			hi = strings.trim_space(rest[1:])
+		}
+	}
+	step := strings.trim_space(parts[2])
+	step_ok := step == fmt.tprintf("%s++", name) || step == fmt.tprintf("++%s", name) || step == fmt.tprintf("%s += 1", name) || step == fmt.tprintf("%s = %s + 1", name, name)
+	if name == "" || lo == "" || hi == "" || !step_ok do return "", false
+	return fmt.tprintf("for(%s%s%s) do |%s|", lo, op, hi, name), true
 }
