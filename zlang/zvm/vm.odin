@@ -168,6 +168,9 @@ VM :: struct {
 	reload_hook: proc(vm: ^VM),  // called between fibers and periodically (hot reload)
 	rec_plans:   [dynamic]Rec_Plan, // record migrations so far, for values built by draining code
 	run_depth:   int,               // nested runs (instances, migrations) inside an outer run
+	replay:      [dynamic]Replay_Event, // `--replay`: recorded results of host-boundary inputs
+	replay_pos:  int,
+	replaying:   bool,
 	stream_out:  bool,           // write Console output straight to stdout (else buffer it)
 	trace:       ^os.File,       // JSON-lines log of every effect at the host boundary
 	regs:      []Val,
@@ -1124,12 +1127,20 @@ perform :: proc(vm: ^VM, caps: ^Caps, effect, op: string, args: []Val, dest: int
 	}
 	if inst.native && (effect == "Async" || effect == "Spawn") do return native_async(vm, op, args, dest, caps)
 	if inst.host != nil {
-		trace_effect(vm, effect, op, args)
-		hargs := make([]Host_Value, len(args), context.temp_allocator)
-		for a, i in args do hargs[i] = to_host(a)
-		r := inst.host(inst.host_ctx, strings.clone_to_cstring(op, context.temp_allocator), raw_data(hargs), i32(len(args)))
+		v: Val
+		if vm.replaying {
+			ok: bool
+			v, ok = replay_next(vm, effect, op, args)
+			if !ok do return false
+		} else {
+			hargs := make([]Host_Value, len(args), context.temp_allocator)
+			for a, i in args do hargs[i] = to_host(a)
+			r := inst.host(inst.host_ctx, strings.clone_to_cstring(op, context.temp_allocator), raw_data(hargs), i32(len(args)))
+			v = from_host(r)
+			trace_effect(vm, effect, op, args, &v)
+		}
 		f := &vm.frames[len(vm.frames) - 1]
-		vm.regs[f.base + dest] = from_host(r)
+		vm.regs[f.base + dest] = v
 		return true
 	}
 	if inst.native {
@@ -1460,8 +1471,10 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 }
 
 // One JSON line per host-boundary effect: replayable, diffable, readable by agents (§13.6).
-trace_effect :: proc(vm: ^VM, effect, op: string, args: []Val) {
+trace_effect :: proc(vm: ^VM, effect, op: string, args: []Val, result: ^Val = nil) {
 	if vm.trace == nil do return
+	// inputs from outside are logged with their result, after it is known (record/replay)
+	if result == nil && recorded(vm, effect) do return
 	b := strings.builder_make(context.temp_allocator)
 	fiber := vm.sched.current != nil ? vm.sched.current.id : 0
 	fmt.sbprintf(&b, `{{"t":%d,"fiber":%d,"effect":%q,"op":%q,"args":[`, vm.sched.clock, fiber, effect, op)
@@ -1469,13 +1482,25 @@ trace_effect :: proc(vm: ^VM, effect, op: string, args: []Val) {
 		if i > 0 do strings.write_byte(&b, ',')
 		fmt.sbprintf(&b, "%q", show(a))
 	}
-	strings.write_string(&b, "]}\n")
+	strings.write_byte(&b, ']')
+	if result != nil {
+		strings.write_string(&b, `,"result":`)
+		encode_val(&b, result^)
+	}
+	strings.write_string(&b, "}\n")
 	os.write_string(vm.trace, strings.to_string(b))
 }
 
 native_op :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 	trace_effect(vm, effect, op, args)
-	if effect == "Fs" || effect == "Env" || effect == "UiCells" do return native_io(vm, effect, op, args)
+	if effect == "Fs" || effect == "Env" {
+		// an input from outside: replayed from a recording, or performed and recorded
+		if vm.replaying do return replay_next(vm, effect, op, args)
+		v, ok := native_io(vm, effect, op, args)
+		if ok do trace_effect(vm, effect, op, args, &v)
+		return v, ok
+	}
+	if effect == "UiCells" do return native_io(vm, effect, op, args)
 	if effect == "Console" && op == "print" {
 		if vm.stream_out {
 			os.write_string(os.stdout, as_str(args[0]))

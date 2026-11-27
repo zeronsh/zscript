@@ -346,6 +346,10 @@ older code generation after a reload removed the implementation.`},
 	{"Z0918", "cleanup or instance waited (defect)", `An ensure cleanup, or a hand-written show/compare/eq, tried to wait (Async.sleep,
 join, receive). They run to completion inside whatever is happening (an unwind, a
 print), so they can't suspend. Do the waiting before or after.`},
+	{"Z0919", "replay diverged (defect)", `zl run --replay trace.jsonl feeds the program the inputs (Fs, Env, host effects)
+recorded by zl run --trace. This run asked for a different input than the recording
+has at that point: the code or its inputs changed. The message names the first
+divergent event; that is where the behaviour changed.`},
 	{"Z0911", "internal evaluator error", `This is a bug in the T0 evaluator; please report it with the program.`},
 }
 

@@ -1307,7 +1307,7 @@ Holes are how an agent asks the compiler "what goes here?". Generated stubs are 
 
 - `zl run --fuel N` **(bootstrap)** bounds execution by evaluation steps. Running a fragment an agent wrote can't hang the agent.
 - **Capability-scoped runs (bootstrap).** `zl run --allow Console,Http` grants exactly those root handlers, and the type checker rejects anything else before execution starts. Combined with deterministic execution (§6.6), agents can try code freely.
-- **Effect traces (bootstrap).** `zl run --trace` records every effect at the host boundary as JSON lines. **(Planned)** Replaying a trace exactly.
+- **Effect traces and replay (bootstrap).** `zl run --trace` records every effect at the host boundary as JSON lines, with the result of every input (`Fs`, `Env`, host effects). `zl run --replay trace.jsonl` feeds those results back instead of performing the effects, so a failure reproduces exactly with no files, environment or host. The first input that differs is reported as a divergence (Z0919).
 - Results are machine-readable: `zl run --json` returns `{output, steps, defect?, diagnostics?}`, and `zl test --json` returns per-test pass/fail with output and defect location **(bootstrap)**.
 
 ## 13.7 Locality and token economy

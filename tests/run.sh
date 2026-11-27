@@ -45,6 +45,12 @@ done
 for f in examples/*.zl; do
   if [[ "$($ZL run "$f" 2>&1)" == "$($ZL run "$f" --engine t0 2>&1)" ]]; then pass=$((pass+1)); echo "PASS $f (vm == t0)"; else fail=$((fail+1)); echo "FAIL $f (vm != t0)"; fi
 done
+# record/replay (spec §6.6): a run's host inputs are recorded with --trace and fed back with
+# --replay, which must reproduce the output exactly
+rp_args=$(grep -oP '^-- run-args: \K.*' tests/run/io.zl || true)
+rp_trace=$(mktemp --suffix=.jsonl)
+if $ZL run tests/run/io.zl --trace "$rp_trace" $rp_args >/dev/null 2>&1 && [[ "$($ZL run tests/run/io.zl --replay "$rp_trace" 2>&1)" == "$(cat tests/run/io.out)" ]]; then pass=$((pass+1)); echo "PASS record/replay (io.zl)"; else fail=$((fail+1)); echo "FAIL record/replay (io.zl)"; fi
+rm -f "$rp_trace"
 # embedding: the C host's output is golden
 if [[ -x bin/embed_host ]]; then
   if [[ "$(bin/embed_host)" == "$(cat examples/embed/host.out)" ]]; then pass=$((pass+1)); echo "PASS embed host (C ABI)"; else fail=$((fail+1)); echo "FAIL embed host"; diff <(bin/embed_host) examples/embed/host.out | head; fi

@@ -54,6 +54,8 @@ The toolchain is built to be driven by agents (spec §13):
 - `zl sig` shows every inferred signature, including effects, which are the code's exact authority.
 - `zl diff --git HEAD file.zl` reviews what new authority a change grants.
 - `zl run --allow Console --fuel N` runs untrusted code safely.
+- `zl run --trace t.jsonl` records every input; `zl run --replay t.jsonl` reproduces the run exactly.
+- `zl dis file.zl` shows the bytecode the VM runs.
 
 Agents can also call the toolchain as an MCP server:
 

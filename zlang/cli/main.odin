@@ -24,7 +24,7 @@ VERSION :: "0.2.0-bootstrap"
 USAGE :: `zl — the Zlang toolchain (bootstrap: front end + T0 reference evaluator)
 
 usage:
-  zl run   <file.zl> [--json] [--fuel N] [--engine vm|t0] [--allow Console,Async,Fs,Env] [--trace out.jsonl] [-- args…]
+  zl run   <file.zl> [--json] [--fuel N] [--engine vm|t0] [--allow Console,Async,Fs,Env] [--trace out.jsonl] [--replay trace.jsonl] [-- args…]
                                            type-check, then run fn main() (bytecode VM by default)
   zl dev   <file.zl>                       run with live reload: save the file to swap code in, state kept
   zl check <file.zl> [--json]              diagnostics only (holes are reported, not errors)
@@ -56,6 +56,7 @@ allow_set := false
 git_rev := ""
 out_path := ""
 trace_path := ""             // `--trace file.jsonl` (or `-` for stderr): every host-boundary effect
+replay_path := ""            // `--replay file.jsonl`: inputs come from a recorded trace
 reload_with := ""
 reload_at: i64 = -1
 reload_done := false
@@ -138,6 +139,12 @@ execute :: proc(s: ^Session, body: ^syntax.Expr, fuel: i64) -> Run_Result {
 			if terr == nil do vm.trace = fh
 		}
 	}
+	if replay_path != "" {
+		if msg := zvm.load_replay(vm, replay_path); msg != "" {
+			fmt.eprintf("error[Z0919]: %s\n", msg)
+			return Run_Result{ok = false}
+		}
+	}
 	if reload_with != "" do vm.reload_hook = reload_hook_timed
 	if dev_path != "" {
 		vm.reload_hook = reload_hook_watch
@@ -197,6 +204,11 @@ main :: proc() {
 		}
 		if a == "--trace" && i + 1 < len(args) {
 			trace_path = args[i + 1]
+			i += 1
+			continue
+		}
+		if a == "--replay" && i + 1 < len(args) {
+			replay_path = args[i + 1]
 			i += 1
 			continue
 		}
