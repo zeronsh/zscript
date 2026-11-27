@@ -111,6 +111,7 @@ Call_E :: struct {
 	effect: string, // for .Op
 	op:     string,
 	injected: bool, // (checker) receiver of `x.f(...)` was inserted as the first argument
+	inline_loop: bool, // (zvm) a prelude loop with a block argument, compiled to a jump loop
 }
 
 Param :: struct {

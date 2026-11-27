@@ -28,6 +28,12 @@ FnC :: struct {
 	self_name: string,
 	file:      int,
 	pseudo:    bool, // stands for a named handler's parameters; children analyse their own boxes
+	loops:     [dynamic]Loop_Ctx,
+}
+
+Loop_Ctx :: struct {
+	breaks:    [dynamic]int,
+	continues: [dynamic]int,
 }
 
 Var_Kind :: enum u8 {
@@ -217,6 +223,164 @@ compile_clause_proto :: proc(p: ^Program, chk: ^check.Checker, parent: ^FnC, cl:
 	return pr
 }
 
+// ---------------------------------------------------------------- loop specialization (§8.5)
+
+// A prelude loop called with a literal block, whose `break()`/`continue()` calls aimed at it
+// are all lexical (none inside a nested function, where they would be performed through the
+// loop's handler), is compiled to a jump loop. Anything else keeps the library semantics.
+LOOP_FNS :: []string{"for", "List.each", "while", "loop"}
+
+@(private)
+loop_block_arity :: proc(target: string) -> int {
+	switch target {
+	case "for", "List.each": return 1
+	}
+	return 0
+}
+
+@(private)
+is_inlinable_loop :: proc(v: ^syntax.Call_E) -> bool {
+	if v.kind != .Global || len(v.args) == 0 do return false
+	ok := false
+	for t in LOOP_FNS do if t == v.target do ok = true
+	if !ok do return false
+	lam, isl := v.args[len(v.args) - 1].v.(syntax.Lambda_E)
+	if !isl || len(lam.params) != loop_block_arity(v.target) do return false
+	if v.target == "while" {
+		cond, isc := v.args[0].v.(syntax.Lambda_E)
+		if !isc || len(cond.params) != 0 do return false
+		if ctl_escapes(cond.body, false) do return false
+	}
+	return !ctl_escapes(lam.body, false)
+}
+
+// Does `e` contain a break()/continue() that targets the enclosing loop from inside a
+// nested function? `nested` is true once inside one.
+@(private)
+ctl_escapes :: proc(e: ^syntax.Expr, nested: bool) -> bool {
+	if e == nil do return false
+	switch &v in e.v {
+	case syntax.Ident_E:
+		// `break`/`continue` passed as a value could be called from anywhere
+		if v.res == .Global_Fn && (v.name == "break" || v.name == "continue") do return true
+	case syntax.Int_E, syntax.Float_E, syntax.Str_E, syntax.Bool_E, syntax.Unit_E, syntax.Hole_E:
+	case syntax.Interp_E:
+		for x in v.parts do if ctl_escapes(x, nested) do return true
+	case syntax.List_E:
+		for x in v.elems do if ctl_escapes(x, nested) do return true
+	case syntax.Record_E:
+		if ctl_escapes(v.spread, nested) do return true
+		for f in v.fields do if ctl_escapes(f.value, nested) do return true
+	case syntax.Field_E:
+		return ctl_escapes(v.object, nested)
+	case syntax.Index_E:
+		return ctl_escapes(v.object, nested) || ctl_escapes(v.index, nested)
+	case syntax.Call_E:
+		if v.kind == .Global && (v.target == "break" || v.target == "continue") do return nested
+		if is_inlinable_loop(&v) {
+			// an inner inlined loop owns the break/continue in its own block
+			for a, i in v.args {
+				if i == len(v.args) - 1 do continue
+				if lam, isl := a.v.(syntax.Lambda_E); isl && v.target == "while" && i == 0 {
+					if ctl_escapes(lam.body, nested) do return true
+					continue
+				}
+				if ctl_escapes(a, nested) do return true
+			}
+			return false
+		}
+		if ctl_escapes(v.callee, nested) do return true
+		for a in v.args do if ctl_escapes(a, nested) do return true
+	case syntax.Lambda_E:
+		return ctl_escapes(v.body, true)
+	case syntax.Binary_E:
+		return ctl_escapes(v.lhs, nested) || ctl_escapes(v.rhs, nested)
+	case syntax.Unary_E:
+		return ctl_escapes(v.operand, nested)
+	case syntax.If_E:
+		return ctl_escapes(v.cond, nested) || ctl_escapes(v.then_b, nested) || ctl_escapes(v.else_b, nested)
+	case syntax.Match_E:
+		if ctl_escapes(v.scrutinee, nested) do return true
+		for a in v.arms do if ctl_escapes(a.body, nested) do return true
+	case syntax.Block_E:
+		for st in v.stmts {
+			switch s in st {
+			case ^syntax.Expr:    if ctl_escapes(s, nested) do return true
+			case ^syntax.Let_S:   if ctl_escapes(s.value, nested) do return true
+			case ^syntax.Fn_Decl: if ctl_escapes(s.body, true) do return true
+			}
+		}
+	case syntax.Handle_E:
+		if ctl_escapes(v.body, true) do return true
+		for item in v.items {
+			if cl, ok := item.(^syntax.Clause); ok && ctl_escapes(cl.body, true) do return true
+			if ref, isr := item.(syntax.Handler_Ref); isr do for a in ref.args do if ctl_escapes(a, nested) do return true
+		}
+	}
+	return false
+}
+
+// Marks every inlinable loop call in a body (including inside nested functions).
+@(private)
+mark_loops :: proc(e: ^syntax.Expr) {
+	if e == nil do return
+	switch &v in e.v {
+	case syntax.Ident_E, syntax.Int_E, syntax.Float_E, syntax.Str_E, syntax.Bool_E, syntax.Unit_E, syntax.Hole_E:
+	case syntax.Interp_E:
+		for x in v.parts do mark_loops(x)
+	case syntax.List_E:
+		for x in v.elems do mark_loops(x)
+	case syntax.Record_E:
+		mark_loops(v.spread)
+		for f in v.fields do mark_loops(f.value)
+	case syntax.Field_E:
+		mark_loops(v.object)
+	case syntax.Index_E:
+		mark_loops(v.object)
+		mark_loops(v.index)
+	case syntax.Call_E:
+		v.inline_loop = is_inlinable_loop(&v)
+		mark_loops(v.callee)
+		for a in v.args do mark_loops(a)
+	case syntax.Lambda_E:
+		mark_loops(v.body)
+	case syntax.Binary_E:
+		mark_loops(v.lhs)
+		mark_loops(v.rhs)
+	case syntax.Unary_E:
+		mark_loops(v.operand)
+	case syntax.If_E:
+		mark_loops(v.cond)
+		mark_loops(v.then_b)
+		mark_loops(v.else_b)
+	case syntax.Match_E:
+		mark_loops(v.scrutinee)
+		for a in v.arms do mark_loops(a.body)
+	case syntax.Block_E:
+		for st in v.stmts {
+			switch s in st {
+			case ^syntax.Expr:    mark_loops(s)
+			case ^syntax.Let_S:   mark_loops(s.value)
+			case ^syntax.Fn_Decl: mark_loops(s.body)
+			}
+		}
+	case syntax.Handle_E:
+		mark_loops(v.body)
+		for item in v.items {
+			if cl, ok := item.(^syntax.Clause); ok do mark_loops(cl.body)
+			if ref, isr := item.(syntax.Handler_Ref); isr do for a in ref.args do mark_loops(a)
+		}
+	}
+}
+
+// The blocks an inlined loop runs in the enclosing function (not as closures).
+@(private)
+inlined_blocks :: proc(v: ^syntax.Call_E) -> (body: ^syntax.Lambda_E, cond: ^syntax.Lambda_E) {
+	body = &v.args[len(v.args) - 1].v.(syntax.Lambda_E)
+	if v.target == "while" do cond = &v.args[0].v.(syntax.Lambda_E)
+	return
+}
+
 // ---------------------------------------------------------------- boxing analysis
 
 @(private)
@@ -227,6 +391,11 @@ Box_Info :: struct {
 
 @(private)
 box_walk :: proc(e: ^syntax.Expr, inside: ^[dynamic]map[string]bool, bi: ^Box_Info) {
+	if e == nil do return
+	if call, isc := &e.v.(syntax.Call_E); isc && call.inline_loop {
+		box_walk_loop(e, call, inside, bi)
+		return
+	}
 	if e == nil do return
 	note_ref :: proc(name: string, inside: ^[dynamic]map[string]bool, bi: ^Box_Info) {
 		// referenced in a nested function without being declared there → captured
@@ -322,6 +491,24 @@ pat_binders :: proc(p: ^syntax.Pattern, out: ^[dynamic]string) {
 	}
 }
 
+@(private)
+box_walk_loop :: proc(e: ^syntax.Expr, v: ^syntax.Call_E, inside: ^[dynamic]map[string]bool, bi: ^Box_Info) {
+	body, cond := inlined_blocks(v)
+	for a, i in v.args {
+		if i == len(v.args) - 1 || (cond != nil && i == 0) do continue
+		box_walk(a, inside, bi)
+	}
+	// the blocks run in this function: their names join the current scope
+	top := &inside[len(inside) - 1]
+	for prm in body.params do top[prm.name] = true
+	declared_in(body.body, top)
+	box_walk(body.body, inside, bi)
+	if cond != nil {
+		declared_in(cond.body, top)
+		box_walk(cond.body, inside, bi)
+	}
+}
+
 // Names declared directly in a function body (not inside nested functions).
 @(private)
 declared_in :: proc(e: ^syntax.Expr, out: ^map[string]bool) {
@@ -353,6 +540,12 @@ declared_in :: proc(e: ^syntax.Expr, out: ^map[string]bool) {
 		}
 	case syntax.Call_E:
 		declared_in(v.callee, out)
+		if v.inline_loop {
+			body, cond := inlined_blocks(&e.v.(syntax.Call_E))
+			for prm in body.params do out[prm.name] = true
+			declared_in(body.body, out)
+			if cond != nil do declared_in(cond.body, out)
+		}
 		for a in v.args do declared_in(a, out)
 	case syntax.Binary_E:
 		declared_in(v.lhs, out)
@@ -388,6 +581,7 @@ compile_fn_body :: proc(p: ^Program, chk: ^check.Checker, pr: ^Proto, parent: ^F
 	if parent != nil && !parent.pseudo {
 		f.boxed = parent.boxed
 	} else {
+		mark_loops(body)
 		bm := new(map[string]bool)
 		bi := Box_Info{}
 		inside := make([dynamic]map[string]bool, context.temp_allocator)
@@ -816,6 +1010,18 @@ compile_lambda :: proc(f: ^FnC, e: ^syntax.Expr, params: []syntax.Param, body: ^
 
 @(private)
 compile_call :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Call_E, dest: int, tail: bool) {
+	if v.inline_loop {
+		compile_loop(f, e, v, dest)
+		ret_or_move(f, dest, tail, e.span)
+		return
+	}
+	if v.kind == .Global && (v.target == "break" || v.target == "continue") && len(f.loops) > 0 {
+		lp := &f.loops[len(f.loops) - 1]
+		j := emit(f, .Jmp, 0, 0, 0, e.span)
+		if v.target == "break" do append(&lp.breaks, j)
+		else do append(&lp.continues, j)
+		return
+	}
 	mark := f.next
 	n := len(v.args)
 	switch v.kind {
@@ -862,6 +1068,87 @@ compile_call :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Call_E, dest: int, tai
 			emit(f, .CallV, dest, cb, n, e.span)
 		}
 	}
+	f.next = mark
+}
+
+@(private)
+bind_block_param :: proc(f: ^FnC, lam: ^syntax.Lambda_E, src: int) {
+	if len(lam.params) == 0 do return
+	prm := lam.params[0]
+	reg := alloc(f)
+	emit(f, .Move, reg, src, 0, prm.span)
+	boxed := f.boxed[prm.name]
+	if boxed do emit(f, .Box, reg, 0, 0, prm.span)
+	append(&f.locals, Slot{name = prm.name, reg = reg, boxed = boxed})
+}
+
+// Compiles `for`/`each`/`while`/`loop` with a block as a jump loop (spec §8.5).
+@(private)
+compile_loop :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Call_E, dest: int) {
+	mark := f.next
+	lmark := len(f.locals)
+	body, cond := inlined_blocks(v)
+	append(&f.loops, Loop_Ctx{})
+	i, hi, xs := -1, -1, -1
+	one := -1
+	switch v.target {
+	case "for":
+		i = alloc(f)
+		hi = alloc(f)
+		if rc, isc := v.args[0].v.(syntax.Call_E); isc && rc.kind == .Ctor && rc.target == "Range" && len(rc.args) == 2 {
+			compile_expr(f, rc.args[0], i, false)
+			compile_expr(f, rc.args[1], hi, false)
+		} else {
+			r := alloc(f)
+			compile_expr(f, v.args[0], r, false)
+			emit(f, .GetArg, i, r, 0, e.span)
+			emit(f, .GetArg, hi, r, 1, e.span)
+		}
+	case "List.each":
+		xs = alloc(f)
+		compile_expr(f, v.args[0], xs, false)
+		i = alloc(f)
+		hi = alloc(f)
+		emit(f, .LoadInt, i, 0, 0, e.span)
+		emit(f, .CallB, hi, f.p.builtin_ids["list_len"], xs, e.span)
+	}
+	if i >= 0 {
+		one = alloc(f)
+		emit(f, .LoadInt, one, 1, 0, e.span)
+	}
+	test := alloc(f)
+	top := len(f.proto.code)
+	exit_j := -1
+	switch v.target {
+	case "for", "List.each":
+		emit(f, .LtI, test, i, hi, e.span)
+		exit_j = emit(f, .JmpF, test, 0, 0, e.span)
+	case "while":
+		compile_expr(f, cond.body, test, false)
+		exit_j = emit(f, .JmpF, test, 0, 0, e.span)
+	}
+	bmark := f.next
+	blmark := len(f.locals)
+	switch v.target {
+	case "for":
+		bind_block_param(f, body, i)
+	case "List.each":
+		x := alloc(f)
+		emit(f, .Index, x, xs, i, e.span)
+		bind_block_param(f, body, x)
+	}
+	scratch := alloc(f)
+	compile_expr(f, body.body, scratch, false)
+	resize(&f.locals, blmark)
+	f.next = bmark
+	lp := pop(&f.loops)
+	for j in lp.continues do patch(f, j)
+	if i >= 0 do emit(f, .AddI, i, i, one, e.span)
+	emit(f, .Jmp, 0, top, 0, e.span)
+	if exit_j >= 0 do patch(f, exit_j)
+	for j in lp.breaks do patch(f, j)
+	emit(f, .LoadUnit, dest, 0, 0, e.span)
+	resize(&f.locals, lmark)
 	f.next = mark
 }
 
