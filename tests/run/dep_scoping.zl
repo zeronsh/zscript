@@ -1,0 +1,14 @@
+-- Regression: user globals named like prelude parameters (`step`) and record fields named
+-- like methods (`count`) must not create false dependency cycles that make library
+-- functions (List.fold) monomorphic.
+fn step(state)
+    { count: state.count + 1 }
+end
+
+fn main()
+    s = step({ count: 1 })
+    print(s.count)
+    print([1, 2, 3].fold(0, (a, b) => a + b))
+    print([1, 2, 3].reverse())
+    print(["a", "b"].count(x => x == "a"))
+end

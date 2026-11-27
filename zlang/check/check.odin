@@ -625,9 +625,19 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 		refs := make(map[string]bool, 16, context.temp_allocator)
 		switch n.kind {
 		case .Fn:
-			collect_expr(c.globals[n.key].fn_decl.body, &refs)
+			fd := c.globals[n.key].fn_decl
+			bound := make(map[string]int, 8, context.temp_allocator)
+			for p in fd.params do bound[p.name] = 1
+			collect_expr(fd.body, &refs, &bound)
 		case .Handler:
-			for cl in c.handlers[n.key].decl.clauses do collect_expr(cl.body, &refs)
+			hd := c.handlers[n.key].decl
+			for cl in hd.clauses {
+				bound := make(map[string]int, 8, context.temp_allocator)
+				for p in hd.params do bound[p.name] = 1
+				for p in cl.params do bound[p.name] = 1
+				if cl.resume != "" do bound[cl.resume] = 1
+				collect_expr(cl.body, &refs, &bound)
+			}
 		case .Val:
 			collect_expr(c.globals[n.key].val.value, &refs)
 		}
@@ -814,63 +824,127 @@ tarjan :: proc(nodes: []Dep_Node) -> [dynamic][dynamic]int {
 	return out
 }
 
+// Collects the global names an expression may refer to (for SCC ordering), respecting
+// scope: parameters, lets, pattern binders and lambda parameters shadow globals. Plain
+// field accesses are not method references; only `x.f(...)` callees are.
 @(private)
-collect_expr :: proc(e: ^syntax.Expr, refs: ^map[string]bool) {
+collect_expr :: proc(e: ^syntax.Expr, refs: ^map[string]bool, bound: ^map[string]int = nil) {
 	if e == nil do return
+	local: map[string]int
+	b := bound
+	if b == nil {
+		local = make(map[string]int, 8, context.temp_allocator)
+		b = &local
+	}
+	bind :: proc(b: ^map[string]int, name: string) {b[name] = b[name] + 1}
+	unbind :: proc(b: ^map[string]int, name: string) {
+		n := b[name] - 1
+		if n <= 0 do delete_key(b, name)
+		else do b[name] = n
+	}
+	pat_bind :: proc(p: ^syntax.Pattern, b: ^map[string]int, names: ^[dynamic]string) {
+		if p == nil do return
+		#partial switch v in p.v {
+		case syntax.Bind_P:
+			bind(b, v.name)
+			append(names, v.name)
+		case syntax.Ctor_P:
+			for a in v.args do pat_bind(a, b, names)
+		case syntax.Record_P:
+			for f in v.fields do pat_bind(f.pat, b, names)
+		case syntax.List_P:
+			for x in v.elems do pat_bind(x, b, names)
+			pat_bind(v.rest, b, names)
+		}
+	}
 	switch v in e.v {
 	case syntax.Ident_E:
-		refs[v.name] = true
+		if !(v.name in b^) do refs[v.name] = true
 	case syntax.Int_E, syntax.Float_E, syntax.Str_E, syntax.Bool_E, syntax.Unit_E, syntax.Hole_E:
 	case syntax.Interp_E:
-		for p in v.parts do collect_expr(p, refs)
+		for p in v.parts do collect_expr(p, refs, b)
 	case syntax.List_E:
-		for x in v.elems do collect_expr(x, refs)
+		for x in v.elems do collect_expr(x, refs, b)
 	case syntax.Record_E:
-		collect_expr(v.spread, refs)
-		for f in v.fields do collect_expr(f.value, refs)
+		collect_expr(v.spread, refs, b)
+		for f in v.fields do collect_expr(f.value, refs, b)
 	case syntax.Field_E:
-		collect_expr(v.object, refs)
-		refs[v.name] = true
+		collect_expr(v.object, refs, b)
+		// `Effect.op` / `module.fn` used as values still reference their target
+		if id, ok := v.object.v.(syntax.Ident_E); ok && !(id.name in b^) do refs[v.name] = true
 	case syntax.Index_E:
-		collect_expr(v.object, refs)
-		collect_expr(v.index, refs)
+		collect_expr(v.object, refs, b)
+		collect_expr(v.index, refs, b)
 	case syntax.Call_E:
-		collect_expr(v.callee, refs)
-		for a in v.args do collect_expr(a, refs)
+		if f, isf := v.callee.v.(syntax.Field_E); isf {
+			collect_expr(f.object, refs, b)
+			refs[f.name] = true // a method call may resolve to any `T.name`
+		} else {
+			collect_expr(v.callee, refs, b)
+		}
+		for a in v.args do collect_expr(a, refs, b)
 	case syntax.Lambda_E:
-		collect_expr(v.body, refs)
+		for p in v.params do bind(b, p.name)
+		collect_expr(v.body, refs, b)
+		for p in v.params do unbind(b, p.name)
 	case syntax.Binary_E:
-		collect_expr(v.lhs, refs)
-		collect_expr(v.rhs, refs)
+		collect_expr(v.lhs, refs, b)
+		collect_expr(v.rhs, refs, b)
 	case syntax.Unary_E:
-		collect_expr(v.operand, refs)
+		collect_expr(v.operand, refs, b)
 	case syntax.If_E:
-		collect_expr(v.cond, refs)
-		collect_expr(v.then_b, refs)
-		collect_expr(v.else_b, refs)
+		collect_expr(v.cond, refs, b)
+		collect_expr(v.then_b, refs, b)
+		collect_expr(v.else_b, refs, b)
 	case syntax.Match_E:
-		collect_expr(v.scrutinee, refs)
-		for a in v.arms do collect_expr(a.body, refs)
+		collect_expr(v.scrutinee, refs, b)
+		for a in v.arms {
+			names := make([dynamic]string, context.temp_allocator)
+			pat_bind(a.pat, b, &names)
+			collect_expr(a.body, refs, b)
+			for n in names do unbind(b, n)
+		}
 	case syntax.Block_E:
+		names := make([dynamic]string, context.temp_allocator)
 		for st in v.stmts {
 			switch s in st {
 			case ^syntax.Expr:
-				collect_expr(s, refs)
+				collect_expr(s, refs, b)
 			case ^syntax.Let_S:
-				collect_expr(s.value, refs)
+				collect_expr(s.value, refs, b)
+				if s.kind != .Assign {
+					bind(b, s.name)
+					append(&names, s.name)
+				}
 			case ^syntax.Fn_Decl:
-				collect_expr(s.body, refs)
+				bind(b, s.name)
+				append(&names, s.name)
+				for p in s.params do bind(b, p.name)
+				collect_expr(s.body, refs, b)
+				for p in s.params do unbind(b, p.name)
 			}
 		}
+		for n in names do unbind(b, n)
 	case syntax.Handle_E:
-		collect_expr(v.body, refs)
+		collect_expr(v.body, refs, b)
 		for item in v.items {
 			switch it in item {
 			case syntax.Handler_Ref:
 				refs[it.name] = true
-				for a in it.args do collect_expr(a, refs)
+				for a in it.args do collect_expr(a, refs, b)
 			case ^syntax.Clause:
-				collect_expr(it.body, refs)
+				names := make([dynamic]string, context.temp_allocator)
+				for p in it.params {
+					bind(b, p.name)
+					append(&names, p.name)
+				}
+				for pt in it.pats do pat_bind(pt, b, &names)
+				if it.resume != "" {
+					bind(b, it.resume)
+					append(&names, it.resume)
+				}
+				collect_expr(it.body, refs, b)
+				for n in names do unbind(b, n)
 			}
 		}
 	}
