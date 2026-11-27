@@ -45,6 +45,8 @@ done
 for f in examples/*.zl; do
   if [[ "$($ZL run "$f" 2>&1)" == "$($ZL run "$f" --engine t0 2>&1)" ]]; then pass=$((pass+1)); echo "PASS $f (vm == t0)"; else fail=$((fail+1)); echo "FAIL $f (vm != t0)"; fi
 done
+# the language server answers a scripted session (spec §13.7)
+if python3 tests/lsp_session.py >/dev/null 2>&1; then pass=$((pass+1)); echo "PASS zl lsp session"; else fail=$((fail+1)); echo "FAIL zl lsp session"; fi
 # record/replay (spec §6.6): a run's host inputs are recorded with --trace and fed back with
 # --replay, which must reproduce the output exactly
 rp_args=$(grep -oP '^-- run-args: \K.*' tests/run/io.zl || true)

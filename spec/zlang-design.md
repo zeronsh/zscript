@@ -1317,7 +1317,7 @@ Holes are how an agent asks the compiler "what goes here?". Generated stubs are 
 
 - **Edits stay local.** Incremental checking works per declaration (§7.2). An agent edit that keeps a declaration's interface hash re-checks only that declaration (target: < 1 ms), and its diagnostics can't spread to other declarations. **(Planned)** `zl check` will also say when an interface *did* change and list the dependents that need attention.
 - **The syntax is economical.** It has little punctuation, no ceremony and no imports needed for the prelude. The idiom guide, the diagnostic catalog and the doc comments all ship in the binary.
-- **Protocol.** `zl mcp` **(bootstrap)** and `zl lsp` **(planned)** expose check, sig, type, holes, explain, run and test as tools over the same incremental compiler session (§7.1). Agents talk to the compiler directly instead of shelling out and parsing text.
+- **Protocol.** `zl mcp` and `zl lsp` **(bootstrap)** expose check, sig, type, holes, explain, run and test as tools over the same incremental compiler session (§7.1). Agents talk to the compiler directly instead of shelling out and parsing text.
 
 ---
 
@@ -1443,7 +1443,7 @@ Each milestone ends with a measurable exit criterion. Benchmarking starts at M2,
 - **Tooling.** `zl fmt`/`fix`/`diff`/`mcp`/`dev`, and the §19 application running with its test.
 - **Verification.** About 200 regression checks, differential fuzzing of the VM against T0, collector stress under AddressSanitizer, and ZBC corruption fuzzing.
 
-Not yet built: Perceus (§10), the generated T1, T2 and T3 tiers (§8.4), typed ZBC verification, general `Row.map` (§5.6, staged), sized numerics and `Bytes` (§3.2, staged), linearity qualifiers with affine resources (§5.5), plugin isolates (§12.4; budgets exist), GumTree site IDs (§11.2), Upgrade of suspended frames (§11.5), `zl lsp`, and the Lean mechanization (§15).
+Not yet built: Perceus (§10), the generated T1, T2 and T3 tiers (§8.4), typed ZBC verification, general `Row.map` (§5.6, staged), sized numerics and `Bytes` (§3.2, staged), linearity qualifiers with affine resources (§5.5), plugin isolates (§12.4; budgets exist), GumTree site IDs (§11.2), Upgrade of suspended frames (§11.5), and the Lean mechanization (§15).
 
 | M | Deliverable | Exit criterion |
 |---|---|---|

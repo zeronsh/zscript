@@ -57,6 +57,8 @@ The toolchain is built to be driven by agents (spec §13):
 - `zl run --trace t.jsonl` records every input; `zl run --replay t.jsonl` reproduces the run exactly.
 - `zl dis file.zl` shows the bytecode the VM runs.
 
+Editors (and agents with LSP support) can use `zl lsp`: diagnostics, hover types, go-to-definition and symbols.
+
 Agents can also call the toolchain as an MCP server:
 
 ```

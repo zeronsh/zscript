@@ -37,6 +37,7 @@ usage:
   zl fix   <file.zl> [--json]              apply every machine-safe fix (foreign idioms, lints), then format
   zl build <file.zl> [-o out.zbc]          compile to a verified bytecode image; "zl run out.zbc" runs it
   zl dis   <file.zl>                       show the bytecode of the file's functions
+  zl lsp                                   Language Server Protocol over stdio (editors)
   zl mcp                                   Model Context Protocol server on stdio (tools for agents)
   zl explain <CODE>                        explanation and idiomatic fix for a diagnostic code
   zl codes [--json]                        list every diagnostic code
@@ -284,6 +285,8 @@ main :: proc() {
 		os.exit(cmd_diff(positional[:], json))
 	case "mcp":
 		os.exit(cmd_mcp())
+	case "lsp":
+		os.exit(cmd_lsp())
 	case "fix":
 		os.exit(cmd_fix(positional[:], json))
 	case "build":
