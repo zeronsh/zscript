@@ -1985,6 +1985,36 @@ report_holes :: proc(c: ^Checker) {
 				append(&calls, fmt.aprintf("%s : %s", k, type_string(&c.s, g.ty)))
 			}
 		}
+		// a function of a record (`xs.maxBy(?)`): its fields' accessors, `.age`, each a fix
+		if fn := node(&c.s, h.ty); fn.kind == .Fun && len(fn.args) == 1 {
+			arg := node(&c.s, fn.args[0])
+			fields: [dynamic]string
+			ctor_types: map[string]string // a named constructor's field types, as declared
+			if arg.kind == .Record {
+				for l in row_labels(&c.s, arg.a) do if !is_tuple_field(l) do append(&fields, l)
+			} else if arg.kind == .Con {
+				if ti, ok := c.types[arg.name]; ok && ti.decl != nil && len(ti.decl.ctors) == 1 {
+					cd := ti.decl.ctors[0]
+					src := c.sink.sources[ti.file].text
+					for nm, i in cd.names {
+						append(&fields, nm)
+						if i < len(cd.fields) && int(cd.fields[i].span.hi) <= len(src) do ctor_types[nm] = src[cd.fields[i].span.lo:cd.fields[i].span.hi]
+					}
+				}
+			}
+			ret := node(&c.s, fn.a)
+			shown := make([dynamic]string, context.temp_allocator)
+			for fname in fields {
+				ft, found := Type_Id(0), false
+				if arg.kind == .Record do ft, found = row_find(&c.s, arg.a, fname)
+				// only accessors whose type fits the result the hole needs
+				if found && ret.kind != .Var && !compatible(&c.s, ft, fn.a) do continue
+				fts := found ? type_string(&c.s, ft, &n) : ctor_types[fname] if fname in ctor_types else "?"
+				append(&shown, fmt.tprintf(".%s: %s", fname, fts))
+				diag.with_fix(d, fmt.tprintf("use `.%s`", fname), h.span, fmt.tprintf(".%s", fname), .Review)
+			}
+			if len(shown) > 0 do diag.with_note(d, "field accessors that fit: %s", strings.join(shown[:], ", ", context.temp_allocator))
+		}
 		if len(fits) > 0 do diag.with_note(d, "values in scope that fit: %s", strings.join(fits[:], ", ", context.temp_allocator))
 		if len(calls) > 0 do diag.with_note(d, "functions returning a fitting type: %s", strings.join(calls[:], "; ", context.temp_allocator))
 		if len(others) > 0 do diag.with_note(d, "other values in scope: %s", strings.join(others[:], ", ", context.temp_allocator))

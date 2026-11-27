@@ -1,0 +1,9 @@
+-- expect-codes: Z0501
+-- A hole whose type is a function of a record (`maxBy(?)`) lists the record's field accessors
+-- that fit, each offered as a fix (`.age`).
+type User = { name: String, age: Int }
+
+fn main()
+    users = [{ name: "a", age: 3 }]
+    print(users.maxBy(?))
+end
