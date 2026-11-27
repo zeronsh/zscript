@@ -429,6 +429,15 @@ end
 
 -- ------------------------------------------------------------------ Ref
 
+--- Runs `body`, then `cleanup`, however `body` ends: normally, with an error, by an early
+--- exit (`escape`, `break()`), or because its fiber was cancelled (spec §6.5):
+--- `ensure(=> conn.close()) do ... end`. A cleanup may not wait (`Async`).
+fn ensure(cleanup: () -> Unit, body: () -> a) -> a
+    cleanup_push(cleanup)
+    result = body()
+    result
+end
+
 --- A mutable cell, for state shared by closures that outlive their scope:
 --- `count = Ref.new(0)` … `count.set(count.get() + 1)`. Prefer plain variables otherwise.
 fn Ref.new(value: a) -> Ref<a>

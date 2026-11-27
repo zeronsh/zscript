@@ -143,6 +143,7 @@ Frame :: struct {
 	wait:       int, // register receiving a perform's result (relative)
 	stop:       bool, // returning from this frame ends the current `run`
 	fiber_root: bool, // the bottom frame of a fiber
+	cleanup:    ^Clo_O, // `ensure`: runs when this frame is left (return, unwind, cancel)
 }
 
 Cont_O :: struct {
@@ -392,6 +393,25 @@ run_fn :: proc(vm: ^VM, key: string) -> (Val, bool) {
 		return UNIT, false
 	}
 	return run_main_fiber(vm, resolve_fn(vm, vm.p.fns[id]), vm.root_caps)
+}
+
+// Runs an `ensure` cleanup now, to completion (it may not wait).
+run_cleanup :: proc(vm: ^VM, cl: ^Clo_O) {
+	if !push_frame(vm, cl.proto, cl, nil, -1, closure_caps(cl, cl.caps)) do return
+	vm.frames[len(vm.frames) - 1].stop = true
+	run(vm)
+}
+
+// Runs the cleanups of frames[from..] (innermost first): they are being discarded.
+run_cleanups_above :: proc(vm: ^VM, from: int) {
+	for i := len(vm.frames) - 1; i >= from; i -= 1 {
+		if i >= len(vm.frames) do continue
+		if cl := vm.frames[i].cleanup; cl != nil {
+			vm.frames[i].cleanup = nil
+			run_cleanup(vm, cl)
+			if vm.defect != nil do return
+		}
+	}
 }
 
 run_proto_args :: proc(vm: ^VM, proto: ^Proto, args: []Val, caps: ^Caps) -> (Val, bool) {
@@ -797,7 +817,7 @@ run :: proc(vm: ^VM) -> Val {
 				if vm.defect != nil do return UNIT
 			case .Ret:
 				v := regs[a]
-				if fi > 0 && f.prompt == nil && !f.fiber_root && !f.stop && f.dest >= 0 {
+				if fi > 0 && f.prompt == nil && !f.fiber_root && !f.stop && f.dest >= 0 && f.cleanup == nil {
 					// fast path: an ordinary frame returning to its caller
 					dest := f.dest
 					pop(&vm.frames)
@@ -950,6 +970,22 @@ call_value :: proc(vm: ^VM, fi: int, b: int, n: int, dest: int, tail: bool) -> (
 // Returns `v` from the top frame. Reports `done` when a stop frame returned.
 @(private)
 return_from :: proc(vm: ^VM, v: Val) -> (done: bool, result: Val) {
+	v := v
+	if cl := vm.frames[len(vm.frames) - 1].cleanup; cl != nil {
+		// `ensure`: the value goes to the caller's register first (a GC root), then the
+		// cleanup runs, then the frame is gone
+		top := &vm.frames[len(vm.frames) - 1]
+		top.cleanup = nil
+		if top.dest >= 0 && len(vm.frames) > 1 {
+			caller := &vm.frames[len(vm.frames) - 2]
+			vm.regs[caller.base + top.dest] = v
+		}
+		run_cleanup(vm, cl)
+		if vm.defect != nil do return true, UNIT
+		if top := &vm.frames[len(vm.frames) - 1]; top.dest >= 0 && len(vm.frames) > 1 {
+			v = vm.regs[vm.frames[len(vm.frames) - 2].base + top.dest]
+		}
+	}
 	f := pop(&vm.frames)
 	if f.fiber_root do return fiber_finished(vm, v)
 	if f.prompt != nil && f.value_clo != nil {
@@ -1131,6 +1167,11 @@ perform :: proc(vm: ^VM, caps: ^Caps, effect, op: string, args: []Val, dest: int
 			return false
 		}
 		scopes_unwound(vm, pi)
+		// frames above the prompt are left for good by an abort (a control clause keeps them
+		// in its continuation, so they are not left yet)
+		// (the prompt frame itself is discarded too, and may be running `ensure` by tail calls)
+		if cl.kind == .Abort do run_cleanups_above(vm, pi)
+		if vm.defect != nil do return false
 		prompt_dest := vm.frames[pi].dest
 		prompt_stop := vm.frames[pi].stop
 		full := args
@@ -1231,7 +1272,7 @@ builtin_arity :: proc(name: string) -> int {
 	switch name {
 	case "compare":
 		return 2
-	case "show", "panic", "assert", "list_len", "str_len", "str_chars", "str_trim", "to_float", "to_int", "sqrt", "floor", "str_to_upper", "str_to_lower", "ref_new", "ref_get":
+	case "show", "panic", "assert", "list_len", "str_len", "str_chars", "str_trim", "to_float", "to_int", "sqrt", "floor", "str_to_upper", "str_to_lower", "ref_new", "ref_get", "cleanup_push":
 		return 1
 	case "list_get", "list_push", "str_split", "str_join", "str_contains", "ref_set", "str_index_of", "str_starts_with", "str_ends_with":
 		return 2
@@ -1408,6 +1449,10 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		return (^Ref_O)(args[0].p).v, true
 	case "ref_set":
 		(^Ref_O)(args[0].p).v = args[1]
+		return UNIT, true
+	case "cleanup_push":
+		// the calling frame (`ensure`'s) runs this when it is left, however that happens
+		vm.frames[len(vm.frames) - 1].cleanup = as_clo(args[0])
 		return UNIT, true
 	}
 	fail(vm, "Z0911", "internal: unknown builtin `%s`", vm.p.builtins[id])

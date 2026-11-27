@@ -303,6 +303,7 @@ Async.sleep(100)   Async.now()   Async.yield()   f.cancel()   f.status()
 - A fiber that **cannot** fail may be spawned anywhere. One that may fail needs a scope (Z0431): put `Async.scope do ... end` around the code that spawns it, or handle the failure inside the fiber.
 - A helper that spawns fibers shows it in its signature: `fn startAll() -> Unit ! {Spawn<HttpError>}`. Call it inside a scope.
 - Leaving a scope early (`escape`, or a failure) cancels its fibers. Nothing outlives its scope.
+- Release resources with `ensure(=> conn.close()) do ... end`: the cleanup runs on every exit (return, error, early exit, cancellation).
 - Channels: `ch = Channel.new()`, `ch.send(x)` (never blocks), `ch.receive()` (waits).
 
 Scheduling is deterministic. `sleep` uses a virtual clock (pass `zl run --real-time` to really sleep), so concurrent tests are reproducible. When every fiber is blocked, the program stops with a deadlock defect (Z0915) that points at a waiting fiber.

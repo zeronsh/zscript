@@ -151,6 +151,7 @@ mark_frame :: proc(f: ^Frame) {
 	if len(f.prompt) > 0 do mark_ptr(raw_data(f.prompt))
 	mark_ptr(f.value_clo)
 	mark_ptr(f.value_caps)
+	mark_ptr(f.cleanup)
 }
 
 @(private)

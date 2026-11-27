@@ -340,6 +340,12 @@ or open a longer-lived scope around both.`},
 	{"Z0915", "deadlock (defect)", `Every fiber is waiting (join, receive, or a scope) and nothing can wake any of
 them. The report points at one waiting fiber. Typical causes: receiving from a
 channel nobody sends to, or two fibers joining each other.`},
+	{"Z0917", "no ability implementation (defect)", `An ability method was called on a value whose type has no implementation. The
+checker prevents this for well-typed programs; it can happen with a value from an
+older code generation after a reload removed the implementation.`},
+	{"Z0918", "cleanup or instance waited (defect)", `An ensure cleanup, or a hand-written show/compare/eq, tried to wait (Async.sleep,
+join, receive). They run to completion inside whatever is happening (an unwind, a
+print), so they can't suspend. Do the waiting before or after.`},
 	{"Z0911", "internal evaluator error", `This is a bug in the T0 evaluator; please report it with the program.`},
 }
 

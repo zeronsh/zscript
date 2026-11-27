@@ -1,0 +1,13 @@
+a ok
+failed b
+left early
+in both
+open a
+close a
+open b
+close b
+close c
+close d
+close inner
+close outer
+close fiber

@@ -28,6 +28,7 @@ Frame_Kind :: enum u8 {
 	Handle_Args, // evaluating named handler arguments
 	Handle_Init, // evaluating a named handler's initialization (spec §4.3)
 	Guard,       // evaluating a match arm's guard (`Pattern if cond then`)
+	Cleanup,     // `ensure`: `val` (a closure) runs when this frame is left (spec §6.5)
 	Prompt,      // installed handler
 	Return_Global, // value of a top-level constant being computed
 	Fiber_Root,    // bottom frame of a fiber
@@ -60,6 +61,7 @@ Defect :: struct {
 }
 
 Machine :: struct {
+	run_depth: int, // nested runs (cleanups, instances) inside the outer one
 	fns:        map[string]^syntax.Fn_Decl,
 	handlers:   map[string]^syntax.Handler_Decl,
 	vals:       map[string]^syntax.Let_S,
@@ -273,6 +275,8 @@ State :: struct {
 
 run :: proc(m: ^Machine, e: ^syntax.Expr, env: ^Env, k: ^Frame) -> (Value, bool) {
 	st := State{eval = true, expr = e, env = env, k = k}
+	m.run_depth += 1
+	defer m.run_depth -= 1
 	for {
 		if m.defect != nil do return nil, false
 		m.steps += 1
@@ -604,6 +608,12 @@ apply_frame :: proc(m: ^Machine, st: ^State, f: ^Frame) {
 		}
 	case .Match:
 		try_arms(m, st, e, v, 0, f.env, k)
+	case .Cleanup:
+		// the body finished normally: clean up, then deliver its value
+		run_cleanup_value(m, f.val)
+		if m.defect != nil do return
+		st.k = k
+		ret(st, v)
 	case .Guard:
 		// a guard returned: take the arm, or try the arms after it
 		if b, ok := v.(bool); ok && b {
@@ -713,6 +723,11 @@ build_record :: proc(spread: ^Record_V, fields: []syntax.Field_Init, vals: []Val
 
 @(private)
 dispatch_call :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, ce: ^syntax.Call_E, args: []Value, callee: Value, env: ^Env, k: ^Frame) {
+	if ce.kind == .Global && ce.target == "ensure" && len(args) == 2 {
+		// `ensure(cleanup, body)`: the body runs above a Cleanup frame
+		apply_value(m, st, e, args[1], nil, env, push(k, Frame{kind = .Cleanup, env = env, expr = e, val = args[0]}))
+		return
+	}
 	switch ce.kind {
 	case .Ability:
 		// dispatch on the receiver's type (spec §3.8)
@@ -796,6 +811,30 @@ apply_value :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, f: Value, args: []
 }
 
 // ---------------------------------------------------------------- effects
+
+// Runs an `ensure` cleanup to completion (a nested run; it may not wait).
+run_cleanup_value :: proc(m: ^Machine, cl: Value) {
+	fv, ok := cl.(^Closure_V)
+	if !ok do return
+	#partial switch fv.kind {
+	case .Lambda:
+		run(m, fv.lambda.body, new_env(m, fv.env, fv.caps, 0), nil)
+	case .Global:
+		run(m, fv.decl.body, new_env(m, m.globals, fv.caps, 0), nil)
+	}
+}
+
+// Runs the cleanups of Cleanup frames from `k` up to (not including) `stop`, innermost first.
+run_cleanups_between :: proc(m: ^Machine, k: ^Frame, stop: ^Frame) {
+	for f := k; f != nil && f != stop; f = f.next {
+		if f.kind == .Cleanup && f.val != nil {
+			cl := f.val
+			f.val = nil
+			run_cleanup_value(m, cl)
+			if m.defect != nil do return
+		}
+	}
+}
 
 // Tries match arms from `from` on: the first whose pattern matches (and guard holds) runs.
 @(private)
@@ -1039,6 +1078,9 @@ perform_caps :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, effect, op: strin
 	}
 	scopes_unwound(m, k, prompt)
 	if cl.abortive {
+		// the frames above the prompt are left for good: their cleanups run, innermost first
+		run_cleanups_between(m, k, prompt)
+		if m.defect != nil do return
 		go(st, cl.body, cenv, prompt.next)
 		return
 	}

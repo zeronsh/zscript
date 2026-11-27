@@ -1,0 +1,60 @@
+-- `ensure(cleanup) do ... end` runs the cleanup however the block ends (spec §6.5).
+
+type Oops
+    Oops(String)
+end
+
+fn open(name, log: Ref<List<String>>)
+    log.set(log.get().push("open {name}"))
+    name
+end
+
+fn closeIt(name, log: Ref<List<String>>)
+    log.set(log.get().push("close {name}"))
+end
+
+fn work(name, log, mode)
+    r = open(name, log)
+    ensure(=> closeIt(r, log)) do
+        if mode == "fail" then fail(Oops(name)) end
+        "{name} ok"
+    end
+end
+
+fn main()
+    log = Ref.new([])
+    ["a", "b"].each do |name|
+        print(handle work(name, log, if name == "b" then "fail" else "ok" end) with
+            fn Fail.raise(Oops(n)) "failed {n}" end
+        end)
+    end
+    -- an early exit leaves through the cleanup too
+    print(escape do |out|
+        ensure(=> closeIt("c", log)) do
+            out("left early")
+        end
+    end)
+    -- loops: break() inside the block
+    loop do
+        ensure(=> closeIt("d", log)) do
+            break()
+        end
+    end
+    -- nested: innermost first
+    ensure(=> closeIt("outer", log)) do
+        ensure(=> closeIt("inner", log)) do
+            print("in both")
+        end
+    end
+    -- a cancelled fiber runs its cleanups
+    Async.scope do
+        f = Async.spawn do
+            ensure(=> closeIt("fiber", log)) do
+                Async.sleep(100)
+            end
+        end
+        Async.sleep(10)
+        f.cancel()
+    end
+    log.get().each(print)
+end

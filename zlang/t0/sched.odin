@@ -140,6 +140,16 @@ cancel_fiber :: proc(m: ^Machine, fb: ^Fiber_T, state: Fiber_State = .Cancelled)
 	fb.state = state
 	fb.interrupt = nil
 	why := state == .Failed ? "failed (its scope re-raised the failure)" : "was cancelled"
+	// its `ensure` cleanups run: the fiber's frames are left for good
+	if c := fb.cont; c != nil {
+		for &f in c.frames {
+			if f.kind == .Cleanup && f.val != nil {
+				cl := f.val
+				f.val = nil
+				run_cleanup_value(m, cl)
+			}
+		}
+	}
 	for w in fb.waiters {
 		w.pending = fmt.aprintf("joined fiber %d, which %s", fb.id, why)
 		make_ready(m, w, Unit_V{})
@@ -327,6 +337,10 @@ start_fiber :: proc(m: ^Machine, st: ^State, fb: ^Fiber_T) {
 @(private)
 suspend :: proc(m: ^Machine, st: ^State, k: ^Frame, state: Fiber_State, span: diag.Span) {
 	fb := m.sched.current
+	if m.run_depth > 1 {
+		fail(m, "Z0918", span, "a cleanup or an instance tried to wait (`Async`); they must run to completion")
+		return
+	}
 	root := k
 	for root != nil && root.kind != .Fiber_Root do root = root.next
 	if root == nil {
@@ -400,6 +414,7 @@ native_async :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, op: string, args:
 			done(st, k, Unit_V{})
 			return
 		}
+		if fb == s.current do run_cleanups_between(m, k, nil) // self-cancellation leaves these frames
 		cancel_fiber(m, fb)
 		if fb == s.current {
 			dispatch(m, st)
@@ -472,6 +487,7 @@ native_async :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, op: string, args:
 			cancel_scope(m, sc, cur)
 			interrupt_owner(m, sc)
 		}
+		run_cleanups_between(m, k, nil)
 		cancel_fiber(m, cur, .Failed)
 		dispatch(m, st)
 	case "fault":

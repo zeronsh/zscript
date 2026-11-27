@@ -136,6 +136,11 @@ suspend :: proc(vm: ^VM, state: Fiber_State) -> bool {
 		fb.blocked_at = top.proto.spans[pc]
 		fb.blocked_in = top.proto.file
 	}
+	if vm.run_depth > 1 {
+		// a nested run (a cleanup, an instance, a migration) can't be frozen mid-way
+		fail(vm, "Z0918", "a cleanup or an instance tried to wait (`Async`); they must run to completion")
+		return false
+	}
 	k := capture(vm, r)
 	k.serial = max(u64) // one-shot: resuming a fiber moves its boxes, never copies them
 	fb.cont = k
@@ -298,6 +303,15 @@ cancel_fiber :: proc(vm: ^VM, fb: ^Fiber, state: Fiber_State = .Cancelled) {
 	fb.state = state
 	fb.interrupt = nil
 	why := state == .Failed ? "failed (its scope re-raised the failure)" : "was cancelled"
+	// its `ensure` cleanups run: the fiber's frames are left for good
+	if k := fb.cont; k != nil {
+		for i := len(k.frames) - 1; i >= 0; i -= 1 {
+			if cl := k.frames[i].cleanup; cl != nil {
+				k.frames[i].cleanup = nil
+				run_cleanup(vm, cl)
+			}
+		}
+	}
 	for w in fb.waiters {
 		w.pending = fmt.aprintf("joined fiber %d, which %s", fb.id, why)
 		make_ready(vm, w, UNIT)
@@ -465,6 +479,7 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 		if ended(fb) do return set(vm, dest, UNIT)
 		if fb == s.current {
 			// self-cancellation ends the fiber now
+			run_cleanups_above(vm, root_index(vm))
 			resize(&vm.frames, root_index(vm))
 			cancel_fiber(vm, fb)
 			done, _ := dispatch(vm)
@@ -537,6 +552,7 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 			cancel_scope(vm, sc, cur)
 			interrupt_owner(vm, sc)
 		}
+		run_cleanups_above(vm, root_index(vm))
 		resize(&vm.frames, root_index(vm))
 		cancel_fiber(vm, cur, .Failed)
 		done, _ := dispatch(vm)
@@ -569,6 +585,10 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 @(private)
 suspend_then :: proc(vm: ^VM, fb: ^Fiber) -> bool {
 	s := &vm.sched
+	if vm.run_depth > 1 {
+		fail(vm, "Z0918", "a cleanup or an instance tried to wait (`Async`); they must run to completion")
+		return false
+	}
 	r := root_index(vm)
 	k := capture(vm, r)
 	k.serial = max(u64)

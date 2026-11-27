@@ -655,6 +655,8 @@ register_builtins :: proc(c: ^Checker) {
 	builtin(c, "ref_get", {con(s, "Ref", r2)}, r2)
 	r3 := gv(c)
 	builtin(c, "ref_set", {con(s, "Ref", r3), r3}, U)
+	// `ensure`'s primitive: the cleanup runs when the calling frame is left (spec §6.5)
+	builtin(c, "cleanup_push", {fun(s, {}, U, new_var(s, c.level, true))}, U)
 	builtin(c, "str_len", {S}, I)
 	builtin(c, "str_slice", {S, I, I}, S)
 	builtin(c, "str_split", {S, S}, list_of(s, S))

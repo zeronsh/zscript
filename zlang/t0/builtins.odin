@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 
 builtin_arity :: proc(name: string) -> int {
 	switch name {
-	case "ref_new", "ref_get":
+	case "ref_new", "ref_get", "cleanup_push":
 		return 1
 	case "ref_set", "compare":
 		return 2
@@ -55,6 +55,8 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 	case "ref_set":
 		args[0].(^Ref_V).value = args[1]
 		return Unit_V{}, true
+	case "cleanup_push":
+		return Unit_V{}, true // T0 implements `ensure` itself (a Cleanup frame)
 	case "list_len":
 		return i64(len(args[0].(^List_V).items)), true
 	case "list_get":
