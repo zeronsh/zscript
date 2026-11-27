@@ -59,3 +59,41 @@ The spec (`spec/zlang-design.md`) describes the design. This file describes the 
 - **Frontier-append lists.** `push` onto a list whose view ends at the block's used frontier appends in place, with amortised doubling; otherwise it copies. Building a list is now linear, and the higher-order benchmark went from about 0.2 s to 0.09 s.
 
 These are bootstrap numbers for the portable switch-dispatch interpreter, not the targets in §14.
+
+## The scripting surface (spec §20)
+
+What a standalone or embedded script can use today, against §20. Every row not marked implemented is planned work (milestone MS, §18), not a decision left open.
+
+| §20 entry | Status |
+|---|---|
+| Bitwise and shift operators (§2.1) | Not yet. |
+| Shebang lines (§2.1) | Not yet: `#!` on line 1 is a syntax error today. |
+| Hex, binary and octal literals, `_` separators, exponents (§2.1) | Not yet (decimal integers and `1.5` floats only). |
+| String escapes `\u{…}`, `\{`, errors for unknown escapes (§2.1) | Partial: common escapes work; `\u{…}` and Z0126 are not implemented. |
+| Format specifications in interpolation (§2.8) | Not yet. |
+| Operators as abilities (§3.8) | Not yet: arithmetic is defined for `Int` and `Float` only. |
+| `main` exit status, raising `main`, exit codes, `Process.exit`, signals (§20.1) | Not yet: `main` must handle every `Fail` (Z0401), a defect exits with status 3, and an `Int` result is ignored. |
+| `Console`, `Stderr`, `Stdin` (§20.2) | Partial: `Console.print` only. |
+| `Process` (§20.2) | Not yet. |
+| `Fs` and `Path` (§20.2) | Partial: `readFile`, `writeFile`, `listDir`, `Fs.exists`, and `File` handles (`open`, `create`, `append`, `readLine`, `write`, `close`) as resources. Not yet: `stat`, `mkdir`, `remove`, `rename`, `copy`, `glob`, `cwd`, temporary files, `Bytes` I/O, symlinks, `watch`, `Path`. |
+| `Clock`, `Time`, `Duration` (§20.2) | Partial: the scheduler's virtual clock (`Async.sleep(ms)`). No wall clock, `Time` or `Duration` types. |
+| `Random` (§20.2) | Not yet. |
+| `Net`, `Http`, TLS (§20.2) | Not yet. |
+| Asynchronous host I/O on the poller (§20.2) | Not yet: host operations are synchronous. |
+| Math methods and constants (§20.3) | Partial: `sqrt`, `floor`, `ceil`, `round`, `abs`, `clamp`, `pow`. |
+| `Regex` (§20.3) | Not yet. |
+| `Set`, `Deque`, list ergonomics (§20.3) | Partial: `List` and `Map`; some list methods. |
+| Frontier append for strings and lists (§20.3) | Not yet: `++` copies. |
+| `Bytes` (§20.3) | Not yet (register 62). |
+| `Json`, `Base64`, `Hex`, `Url`, `Csv`, `Crypto` (§20.3) | Not yet. |
+| `Args.parse` (§20.3) | Not yet: `Env.args()` gives the raw list. |
+| Shared host handles, retained callbacks, rich `ZVal` (§20.4) | Not yet: scalars and strings cross the C ABI. |
+| `Eval` and `zl repl` (§20.4) | Not yet. |
+| Native extensions for `zl run` (§20.4) | Not yet. |
+| Stack traces across fibers and handlers (§20.5) | Partial: defects show the failing span, without a stack. |
+| `dbg`, `pretty` (§20.5) | Not yet. |
+| Profiling (§20.5) | Not yet. |
+| Package manifest, lockfile, resolution (§20.6) | Not yet: relative `import` only. |
+| Module-qualified type names (§20.6) | Not yet (constructors are namespaced, register 65). |
+| Single-file images and executables (§20.6) | Partial: `.zbc` images exist; no bundling of dependencies or `--exe`. |
+| `libzlrt` size target (§14) | Not measured: no runtime-only build exists yet. |

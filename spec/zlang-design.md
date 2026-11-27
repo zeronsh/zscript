@@ -36,7 +36,8 @@ Luau is out of scope entirely: there is no Luau backend and no design constraint
 - §17 Regret audit
 - §18 Build order
 - §19 A complete application
-- §20 References
+- §20 The scripting surface (entry and exit, host capabilities, standard library, interop, observability, packages)
+- §21 References
 
 ---
 
@@ -112,6 +113,16 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 64 | Parallel workers share immutable values through refcounts that turn atomic when shared (§6.4) | **Bootstrap deviation** | Under the tracing collector, each worker has its own heap and VM, and values cross by deep copy (in, and back in order). Each object records its heap and a collector marks only its own, so threads never race on the heap. Send is checked as specified (no effects; no `Ref`, `Channel`, `Fiber` or function captured). Copying costs O(input + output) per call. Under Perceus (§10) the specified design (shared immutable values with atomic refcounts) replaces the copies. Until then, the copy cost is measurable and `Parallel.map` is for CPU-bound blocks. |
 | 65 | Constructor names are global (implicit in §3.4) | **Changed** | A constructor belongs to its type, and its identity is `Type.Ctor`. A bare name resolves by uniqueness, then the expected type, then the current file; otherwise it is ambiguous (Z0211) and the fix qualifies it. Prior art: OCaml's type-directed disambiguation of constructors, Swift's `.case` against a contextual type, Rust's `Enum::Variant`. Global names would let one module break another by declaring a common name like `Timeout`, and qualification only on collision would make a constructor's identity depend on which modules exist, which hot reload cannot afford. Type names remain global across modules (see the regret table). |
 | 66 | Affine resources, unspecified in mechanism (§5.5, §6.5) | **Specified / stage 1** | Ownership follows Hylo's parameter conventions and Rust's moves, both inferred. A parameter is *lent* unless the function moves it on some path, in which case it is a *sink*; sinks are inferred per SCC to a fixpoint, so signatures stay unannotated. Returning, storing, binding to another name and passing to a sink move a value; everything else lends it. An owned resource not moved on every path closes where its scope ends, through the same frame cleanup as `ensure` (register 60), with a drop flag only when some paths move it (Rust's drop elaboration). Generic code is checked by a hidden ability constraint `$Unrestricted` on any type variable the code copies or drops, so `twice(file)` is rejected at the call with the reason, and no kind annotations are needed (Linear Haskell and Austral need them). Stage 1 omits partial moves (out of fields or borrowed patterns), resources owned by handlers, and the `E¹` qualifiers; trigger for the next stage: the first resource-owning handler (`Postgres`) or the first multi-shot handler applied to resource code. |
+| 67 | The scripting surface was unspecified (no stdin, processes, paths, time, randomness, network, regex, formats, packaging) | **Specified (§20)** | A language for both standalone scripts and embedding needs a complete, small standard capability surface. Every host interaction stays an effect (no ambient authority), so `--allow`, traces and replay cover all of it. Each entry in §20 states its decision, prior art and fallback. |
+| 68 | No bitwise operators; literal and escape syntax unstated (§2.1) | **Changed** | `&`, `\|`, `^`, `~`, `<<`, `>>` and `>>>` on integers, binding more tightly than comparisons (Rust, Go and Swift precedence, not C's). Hex, binary and octal literals, `_` separators, exponents; a fixed escape set with `\u{…}` and `\{`; shebang lines. |
+| 69 | Interpolation only calls `Show` (§2.8) | **Changed** | Format specifications in holes (`{x:.2}`, `{n:08x}`), checked at compile time against the value's type. Python and Rust share the mini-language, so agents already know it. |
+| 70 | Arithmetic closed to built-in numbers (§3.8) | **Changed** | Operators are abilities (`Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`) taking and returning `Self`. Static at known types, constraints in generic code, `Int` by default. Split abilities rather than one `Num` (Rust's `std::ops`). |
+| 71 | `main` unspecified; errors at the top had to be handled | **Changed (§20.1)** | `main` returns `Unit` or an exit status and may raise: the root handler prints the error with its trace and exits 1 (Rust's `main -> Result`). `Process.exit` unwinds and runs cleanups. `SIGINT`/`SIGTERM` cancel the root scope. |
+| 72 | One `Console` effect for all terminal I/O | **Split (§20.2)** | `Console` (stdout), `Stderr` and `Stdin` are separate capabilities: output-only code can't read input, and a trace records stdin exactly. |
+| 73 | Builders needed for O(1) appends before Perceus | **Replaced (§20.3)** | Frontier append: a string or list appends in place when no other value has appended past its length, which keeps value semantics without a uniqueness check (the BEAM's writable binaries, Go's `append`). No `StringBuilder` type. Fallback: a library `Rope`. |
+| 74 | TLS strategy unstated | **Specified (§20.2)** | The platform's TLS (SChannel, Network.framework, OpenSSL or LibreSSL via `dlopen`): no binary cost, the OS certificate store, OS security updates. BearSSL by build flag where no system library exists. |
+| 75 | `Json.decode` waited on general `Row.map` (§5.6) | **Specified (§20.3)** | Typed JSON and argument parsing are derived by type-directed elaboration from the expected type, for records, variants, primitives, lists, string-keyed maps and options. No annotations (unlike `serde`'s derive). |
+| 76 | Packages: manifest and resolution unstated (§12.1) | **Specified (§20.6)** | A `package.zl` manifest that is a pure Zlang record; dependencies pinned by content hash with no version solver (Zig, Nix); a lockfile; module-qualified type identity; single-file images and executables (`zl build --exe`). |
 
 ---
 
@@ -182,6 +193,12 @@ Every feature has a defined cost when it is unused, when it is statically resolv
 
 **Comments:** `--` to end of line. `---` is a doc comment that attaches to the next declaration.
 
+**Shebang.** If a file begins with `#!`, the first line is ignored, so `#!/usr/bin/env zl` makes a script executable. This applies only at byte 0, so it can't be confused with an attribute (`#name` always starts a later line).
+
+**Number literals.** Decimal `42`, hexadecimal `0xff`, binary `0b1010` and octal `0o755`, with `_` between digits as a separator (`1_000_000`, `0xffff_0000`). A float has digits on both sides of the point and an optional exponent: `1.5`, `2.0e-3`, `6e23`. `.5` and `5.` are not literals, because `5.abs()` is a method call. A literal outside the range of `Int` is a compile-time error (Z0106), never a silent wrap.
+
+**String literals.** `"…"` with the escapes `\n \t \r \0 \\ \" \{ \}` and `\u{1F600}` (one to six hex digits naming a Unicode scalar). `\{` writes a literal brace, since `{` starts an interpolation. Any other escape is an error (Z0126) whose fix names the intended escape. `'''…'''` raw strings have no escapes and no interpolation (§2.8).
+
 **Attributes:** `#name` or `#name(args)` before a declaration, for example `#inline_blocks`, `#fip` or `#tail`. Attributes never change a program's meaning. They request guarantees, which the compiler either proves or reports as errors.
 
 **Operators** (from loosest to tightest binding):
@@ -193,11 +210,17 @@ not                        (prefix)
 == != < <= > >=            non-associative
 ++                         concatenation (strings, lists)
 ..  ..=                    ranges (half-open, closed)
+|                          bitwise or
+^                          bitwise xor
+&                          bitwise and
+<< >> >>>                  shifts (>> arithmetic, >>> logical)
 + - +% -%                  (+% -% wrap)
 * / % *%
-- (prefix)
+- ~                        (prefix: negation, bitwise not)
 . ( ) [ ]                  field/method, call, index
 ```
+
+The bitwise operators work on `Int` (and on the sized integers, §3.2). They bind more tightly than comparisons, so `x & mask == 0` means `(x & mask) == 0`. C's ordering, which makes it `x & (mask == 0)`, is a well-known trap; Rust, Go and Swift avoid it the same way. A shift by a negative amount or by at least the bit width is a defect (§3.2); `n.rotateLeft(k)` rotates. `|` keeps its other meanings where an operator can't appear: or-patterns (`A | B then`), block parameters (`do |x|`) and error unions in types (`Fail<A | B>`).
 
 **Newlines.** The language is free-form except for one rule: *a newline ends an expression unless the next line begins with a token that cannot start an expression* (a binary operator, `.`, `then`, `else`, `end`, `with`, `)`, `]`, `}`). A `(` or `[` that begins a line therefore never continues the previous expression as a call or index. That removes Lua's `f\n(g)` ambiguity. Starting a line with `.` continues a method chain:
 
@@ -298,11 +321,11 @@ label = if n > 0 then "pos" else if n < 0 then "neg" else "zero" end
 ```
 fn area(shape)
     match shape with
-        Circle(r) then math.pi * r * r
+        Circle(r) then Float.pi * r * r
         Rectangle(w, h) then w * h
         Triangle(a, b, c) then
             s = (a + b + c) / 2
-            math.sqrt(s * (s - a) * (s - b) * (s - c))
+            (s * (s - a) * (s - b) * (s - c)).sqrt()
     end
 end
 ```
@@ -356,7 +379,9 @@ The lookup is type-directed. When the type of `x` isn't known yet, the constrain
 
 ## 2.8 Strings
 
-UTF-8 and immutable. `"Hello, {expr}"` interpolates any expression whose type has `Show`. `'''…'''` delimits multi-line raw strings. Lengths, indexes and slices count Unicode scalars (code points), so a slice never splits a character, and iteration is over scalars (grapheme clusters through the library).
+UTF-8 and immutable. `"Hello, {expr}"` interpolates any expression whose type has `Show`.
+
+**Format specifications.** A hole may end with `:spec`, as in Python's and Rust's format strings: `"{price:.2}"`, `"{n:>8}"`, `"{id:08x}"`, `"{ratio:+.1e}"`. A spec is `[[fill]align][sign]['0'][width]['.' precision][kind]`, where align is `<`, `>` or `^`, sign is `+`, and kind is `x`, `X`, `b`, `o` (integers), `e` (floats) or `?` (the debug form, with strings quoted). The first `:` at the top level of the hole starts the spec. A record literal or a named argument inside the hole is inside braces or parentheses, so it is never confused with one. Specs are checked at compile time against the value's type: `.2` needs a `Float` or a `String`, and `x` an integer (Z0127). `value.format(spec)` applies a spec computed at run time. `'''…'''` delimits multi-line raw strings. Lengths, indexes and slices count Unicode scalars (code points), so a slice never splits a character, and iteration is over scalars (grapheme clusters through the library).
 
 ## 2.9 Grammar sketch
 
@@ -404,7 +429,7 @@ Unit  Never  Bool  Int  Float  String  Bytes  Char
 I8 I16 I32 I64  U8 U16 U32 U64  F32 F64
 ```
 
-`Int` is `I64` and `Float` is `F64`. Integer overflow, division by zero and shifts by at least the bit width are **defects** (§5.4). `+% -% *%` wrap. `Float` follows IEEE-754 binary64, has no implicit FMA contraction, and canonicalizes NaNs at observation points (`==`, hashing, serialization), so results are bit-identical on every backend.
+`Int` is `I64` and `Float` is `F64`. Integer overflow, division by zero, and shifts by a negative amount or by at least the bit width are **defects** (§5.4). The bitwise operators (§2.1) treat `Int` as 64-bit two's complement. `+% -% *%` wrap. `Float` follows IEEE-754 binary64, has no implicit FMA contraction, and canonicalizes NaNs at observation points (`==`, hashing, serialization), so results are bit-identical on every backend.
 
 SIMD types `F32x4`, `I32x8` and so on are first-class values with lane-wise operators. They are not a separate dialect.
 
@@ -490,6 +515,7 @@ Rules, chosen for coherence and inference speed:
 - An instance for `T` is the set of correspondingly named functions with `self: T`. It must be declared in `T`'s module or in the ability's module (the orphan rule), so it is globally unique and coherent.
 - `Eq`, `Ord`, `Hash` and `Show` are **derived structurally** for every type unless an instance is written by hand. Functions and capabilities have none of them.
 - Numeric literals are polymorphic over the built-in `Num` ability and default to `Int` or `Float` at generalization.
+- **Operators are abilities.** `+ - * / %` and prefix `-` call the prelude abilities `Add`, `Sub`, `Mul`, `Div`, `Rem` and `Neg`, whose methods take and return `Self` (`fn add(self, other: Self) -> Self`). `Int` and `Float` implement them as primitives, and any variant type may too: `type Vec2 V(Float, Float) end` with `fn Vec2.add(a, b) ... end`. At a known type the call resolves statically and costs nothing extra. In generic code it is an ordinary ability constraint, so `fn sum(a, b) a + b end` has type `(a, a) -> a where a: Add`, and an unconstrained use defaults to `Int`, as literals do. Comparison and equality stay structural unless a type writes `compare` or `eq` by hand (above). `distinct` types over numbers keep their base type's arithmetic (`Meters + Meters`), but mixing them with the base type needs an explicit conversion (§3.7). Wrapping, bitwise and shift operators are not overloadable; they are defined only for integers. Prior art: Rust's `std::ops` and Swift's operator protocols. Haskell's single `Num` class is too coarse: a `Duration` can be added to another but not multiplied by one.
 - Abilities compile to dictionary passing, which the specializer removes for known types (§8.3).
 
 Abilities resolve by *type*. Effects resolve by *scope*. A set needs one global ordering per type, which is why the two mechanisms are kept separate.
@@ -1186,7 +1212,7 @@ export({ describe })
 - **Top-level bindings must be pure.** Their effect row must be empty, so module loading can't perform effects. The rule is enforced by types.
 - **Build-time evaluation.** Pure top-level values are evaluated at compile time with a fuel limit, and their heap is serialized into the image (Smalltalk images, V8 and Dart snapshots). Startup is an mmap.
 - **No global mutable state.** A top-level binding must have an Immutable-kind type (§6.4), so a top-level `Ref` is a kind error. This needs no extra effect, so it adds nothing to anyone's signatures. Long-lived state lives in handlers (`State` services) that `main` or the host installs. This single rule makes hot reload, capability security and determinism all simpler.
-- **Packages** are content-addressed. Resolution is deterministic, and builds are reproducible bit for bit. A dependency cycle is reported with the full cycle path.
+- **Packages** are content-addressed. Resolution is deterministic, and builds are reproducible bit for bit. A dependency cycle is reported with the full cycle path. The manifest, lockfile, import paths, type namespaces and single-file builds are specified in §20.6.
 
 ## 12.2 Native bindings
 
@@ -1222,7 +1248,7 @@ zvm_reload(Zvm*, ZPatch*)               -> ZReloadResult
 
 **The host drives the VM.** The VM never blocks and starts no threads unless `workers > 1`. A host such as Zeron's renderer folds `zvm_wait_handle` and `zvm_next_deadline` into its own damage-driven loop. Nothing wakes up periodically, ever.
 
-Bindings for Odin, C, Rust and Zig are thin wrappers over this ABI.
+Bindings for Odin, C, Rust and Zig are thin wrappers over this ABI. Values of every type cross it as `ZVal`, hosts retain script callbacks as `ZRef`, and shared host objects are reference-counted handles with a release callback (§20.4).
 
 ## 12.4 Security
 
@@ -1340,6 +1366,8 @@ These are **targets**, not measurements. Each will be evaluated on named referen
 | Body-only edit to running code | p50 < 1 ms, p99 < 5 ms (including UI invalidation) |
 | Interface-changing edit | proportional to dependents, not to the project |
 | VM create (no modules) | < 32 KB private memory, < 50 µs |
+| Runtime-only library (`libzlrt`: VM, collector, loader, verifier, builtins) | ≤ 300 KB stripped, x86-64 |
+| Full toolchain (`zl`: compiler, runtime, language server) | ≤ 4 MB stripped, x86-64 |
 | Image load | mmap with no relocation; verification ≥ 1 GB/s |
 | Suspended fiber (one frame, four live words) | ≤ 128 B |
 | Idle | 0 wakeups, 0 instructions retired |
@@ -1403,6 +1431,13 @@ These are **targets**, not measurements. Each will be evaluated on named referen
 | Determinism | All nondeterminism goes through handlers; record/replay; simulation testing |
 | Modules | Pure top-level, build-time evaluation, image snapshots, content-addressed packages |
 | Embedding | C ABI; host-driven; one wait handle |
+| Entry and exit | `main` returns `Unit` or a status and may raise (status 1); defects exit 70; `Process.exit` unwinds with cleanups; signals cancel the root scope |
+| Host capabilities | `Console`, `Stderr`, `Stdin`, `Fs` (+ pure `Path`), `Process`, `Signal`, `Clock`, `Random`, `Net`, `Http`, `Debug`, `Eval`, `Native`; all effects, all traced; blocking operations suspend fibers on the VM's poller |
+| TLS | Platform library loaded on demand; BearSSL by build flag as the fallback |
+| Operators | Bitwise operators with Rust precedence; arithmetic through `Add`/`Sub`/`Mul`/`Div`/`Rem`/`Neg` abilities |
+| Strings | Interpolation with compile-time-checked format specifications; frontier append instead of builders |
+| Standard formats | `Json` (dynamic value plus derived typed codecs), `Base64`, `Hex`, `Url`, `Csv`, `Crypto` (SHA-2, HMAC), RE2-semantics `Regex`, derived `Args` |
+| Packages | Manifest as a pure Zlang record; content-hash pinning, no solver; lockfile; module-qualified types; single-file images and executables |
 | Security | Object capabilities by construction; isolates; process tier for hostile code |
 | Verification | Lean 4 mechanized core plus differential and translation-validation testing |
 | Agent experience | JSON diagnostics with stable codes and span-edit fixes, foreign-idiom recovery, idiom lints and `zl fix`, typed holes, `sig`/`type`/`explain`/`idioms` views, `zl fmt`, fuel-bounded and `--allow`-scoped runs, effect traces, capability diffs (`zl diff`), and an MCP server (`zl mcp`) |
@@ -1430,7 +1465,10 @@ The standard is "nothing left you wish you'd done differently". This section lis
 | The foreign-idiom table misses what agents actually write | Hand-written table covering the most common constructs from about ten languages | Unrecognized-construct parse errors are more than 5% of first-attempt agent diagnostics in transcript sampling | A data-driven table regenerated from transcripts, with each entry tested by a check test |
 | Re-inference for deferred methods costs compile time | Up to three passes per SCC, only when an ambiguity was learned | More than 5% of SCCs in the reference corpus need a second pass, or the pass count shows up in the compile-time profile | Constraint-based deferral: suspend the call's constraints in a worklist instead of re-running the SCC |
 | The interim tracing collector is mistaken for the design | Precise mark-sweep at safepoints | Pause times above 1 ms at the reference heap size, or any production use before Perceus | Perceus RC with borrowing and reuse on a Core IR (§10). Keep the collector only for the cycle-capable types of §10.4. |
-| Type names are global across modules (constructors are namespaced by their type, register 65) | One namespace for types, effects and handlers | Two packages in one program declare the same type name, or an agent hits Z0206 on a type it did not write | Module-qualified type identity (`net.Error`) with the same resolution order as constructors: unique, then expected, then current file |
+| Type names are global across modules in the bootstrap (§20.6 specifies module-qualified identity) | One namespace for types, effects and handlers until §20.6 lands | Two packages in one program declare the same type name, or an agent hits Z0206 on a type it did not write | Implement §20.6 (the same resolution order as constructors) before the package manager ships |
+| Platform TLS is missing or too old on a deployment target | `dlopen` of the platform library | A supported target has no usable system TLS | BearSSL linked by build flag (§20.2) |
+| Frontier append keeps large buffers alive through small old values | Shared buffers with a frontier | Retained memory from buffers kept alive only by short prefixes exceeds 10% in a profile | Copy on append when the value uses less than half its buffer (the BEAM's rule) |
+| Derived JSON and argument codecs slow down compiles | Elaboration at each use site | Derived code is more than 5% of compile time for the reference corpus | Memoize one codec per type in the module that declares it |
 | Escape analysis treats calls through function values as blocks | A dynamic Z0907 check covers that boundary | A Z0907 defect in real code that static modes would have caught | Mode polymorphism in function types |
 | Abilities dispatch on the run-time type, so records can't implement them | Bootstrap dispatch for variants and built-ins; constraints are fully typed | A real program wants an ability on a record type, or ability dispatch shows up in profiles | Dictionary passing with specialization (§8.3), which also serves records |
 | Error sets close when a handled body's remainder is forwarded | Row-encoded sets, final at the `handle` | A correct program inside a recursive component is rejected with a set conflict | Flix-style Boolean unification over constructor sets |
@@ -1470,6 +1508,7 @@ Not yet built: Perceus (§10), the generated T1, T2 and T3 tiers (§8.4), typed 
 | **M6** | Opcode DSL, generated T1, copy-and-patch T2 (x86-64, ARM64) | T1 ≥ 1.5× T1p and comparable to the LuaJIT interpreter. T2 compile cost below the tiering budget. |
 | **M7** | T3: SSA, ægraphs, inlining, escape analysis, regalloc, vectorization; AOT; deoptimization | Numeric kernels within 20% of Odin. Translation validation in CI. |
 | **M8** | Parallel workers, isolates, fuel, budgets; Wasm backend | Data-race-freedom tests, plugin sandbox red-team. |
+| **MS** | The scripting surface (§20): syntax completions, host capabilities with asynchronous I/O, the standard library, interop, traces and profiling, packages and single-file builds | Each §20 entry has a run test in both engines. A suite of glue scripts (process pipelines, file trees, JSON over HTTP, CSV reports) runs unchanged under `zl run`, `--trace` and `--replay`. `libzlrt` meets its size target. |
 
 ---
 
@@ -1608,7 +1647,258 @@ What the compiler knows and uses:
 
 ---
 
-# §20 References
+# §20 The scripting surface
+
+Zlang has two jobs that Lua-family languages have shown belong together: **standalone scripts** (CLI tools, glue, build steps, data munging) and **embedded scripting** inside a host application. This section specifies everything such a language needs beyond the core calculus: the standard host capabilities, the standard library, host interop, observability and packaging. Each entry states the decision, the prior art, and, where the choice is uncertain, the fallback and what would trigger it. `docs/status.md` tracks which entries are implemented.
+
+Three rules apply throughout:
+
+- **Every host interaction is an effect.** Scripts get no ambient authority. A capability that a script doesn't hold appears in its signature as a requirement, `zl run --allow` grants it, and `--trace`/`--replay` (§6.6) record its inputs.
+- **One obvious way** (§13.1). Each job has one API. Where two are offered, they differ in kind (a one-shot `Process.run` against a streamed `Process.spawn`), not in style.
+- **The standard library is small and versioned with the toolchain.** It covers what a script needs to talk to the operating system, the network and common formats. Everything else is a package (§20.6).
+
+## 20.1 Program entry and exit
+
+`zl run file.zl` (or a file starting with `#!/usr/bin/env zl`, §2.1) calls `main`.
+
+- `main()` returns `Unit` or `Int`. An `Int` is the exit status and must be in 0–255 (otherwise defect Z0922). `Unit` means 0.
+- **`main` may raise.** Its row may contain `Fail<E>` for any `E`. An error that reaches the top is printed to stderr as `error: <show of E>` with the raise-site trace (§20.5), and the exit status is 1. This is Rust's `fn main() -> Result<(), E>`, without the wrapper type: Zlang errors are effects, so the runtime's root handler plays the role of `Termination`.
+- A **defect** prints its code, message and trace and exits with status 70 (`EX_SOFTWARE`).
+- `Process.exit(code) -> Never` is an abortive root operation: it unwinds every fiber, running `ensure` cleanups and closing resources (§6.5), and then exits. Nothing is skipped, unlike C's `exit`.
+- **Signals.** By default `SIGINT` and `SIGTERM` cancel the root scope. Cancellation runs cleanups innermost first (§6.2), then the process exits with status 130 or 143, the shell conventions. A script that wants to react differently waits for signals as ordinary events: `Signal.next([Sigint, Sigterm])` suspends a fiber until one arrives (Trio's `open_signal_receiver`, Go's `signal.Notify`). A script that does so takes over the default for those signals.
+- Command-line arguments are `Env.args()`. The typed parser is `Args.parse` (§20.3).
+
+Embedded code has no `main`. The host calls exported functions (§12.3), and `Process`, `Signal` and `Env` are absent unless the host grants them.
+
+## 20.2 Host capabilities
+
+Root effects implemented by the runtime. `zl run` grants `Console`, `Stderr`, `Fs`, `Env`, `Clock`, `Random` and `Debug` unless `--allow` narrows the set; `Stdin`, `Process`, `Signal` and `Net` must be granted by name. An embedding host grants exactly the effects it implements or enables.
+
+**Console, Stderr, Stdin.** Three effects, not one, so that output-only code can't read input, and so that a trace records stdin exactly.
+
+```
+effect Console    print(text: String) -> Unit;  write(text: String) -> Unit
+effect Stderr     print(text: String) -> Unit;  write(text: String) -> Unit
+effect Stdin      readLine() -> Option<String>; readAll() -> String; isTty() -> Bool
+```
+
+`print` appends a newline and `write` doesn't. Both flush at line ends when the stream is a terminal and on exit otherwise (C stdio's policy). `eprint(x)` is the prelude shorthand for `Stderr.print(show(x))`.
+
+**Process.** Subprocesses, never through a shell:
+
+```
+Process.run(cmd: String, args: List<String>, opts: RunOptions) -> Output
+    ! {Process, Fail<ProcessError>}
+type Output = { code: Int, stdout: String, stderr: String }
+type RunOptions = { stdin: String = "", cwd: String = ".",
+                    env: Map<String, String> = Map.new(), timeout: Option<Duration> }
+-- every option has a default, so callers name only what they change (named arguments, §3.3):
+-- Process.run("git", ["log", "-1"], cwd: repo)
+Process.spawn(cmd, args, opts) -> Child              -- a resource (§6.5), same options
+child.writeStdin(text); child.closeStdin(); child.readLine() -> Option<String>
+child.readErrLine() -> Option<String>; child.wait() -> Int; child.kill()
+Process.exit(code: Int) -> Never
+Process.pid() -> Int
+```
+
+Arguments are passed as a list, so there is no quoting and no injection. A script that wants a shell says so: `Process.run("sh", ["-c", line])`. A `Child` is a resource: if its owner's scope ends while it still runs, it is killed and reaped, so a script can't leak zombies. Reading and waiting suspend the fiber, not the thread (§20.2, asynchronous I/O). A nonzero exit status is data (`Output.code`), not an error. `ProcessError` covers failing to start the program (`NotFound`, `AccessDenied`) and timeouts. Prior art: Python's `subprocess.run`, Rust's `std::process::Command`, Deno's `Deno.Command`.
+
+**Fs and Path.** `Fs` is the filesystem; `Path` is pure string manipulation and needs no capability.
+
+```
+-- whole files
+readFile(path) -> String           writeFile(path, text)       appendFile(path, text)
+readBytes(path) -> Bytes           writeBytes(path, bytes)
+-- streaming: File is a resource (§6.5)
+File.open(path) / File.create(path) / File.append(path) -> File
+f.readLine() -> Option<String>     f.read(n) -> Bytes          f.readAll() -> String
+f.write(text)                      f.writeBytes(bytes)          f.close()
+-- metadata and directory operations
+Fs.exists(path) -> Bool            Fs.stat(path) -> Stat        listDir(dir) -> List<String>
+Fs.mkdir(path)  Fs.mkdirAll(path)  Fs.remove(path)              Fs.removeAll(path)
+Fs.rename(from, to)                Fs.copy(from, to)            Fs.glob(pattern) -> List<String>
+Fs.cwd() -> String                 Fs.tempDir() -> TempDir      Fs.tempFile() -> TempFile
+Fs.symlink(target, link)           Fs.readLink(path) -> String  Fs.watch(path) -> Watcher
+type Stat = { size: Int, kind: FileKind, modified: Time, mode: Int }
+type FileKind  File | Dir | Symlink | Other  end
+-- Path (pure)
+Path.join(a, b)  Path.dir(p)  Path.base(p)  Path.ext(p)  Path.stem(p)
+Path.normalize(p)  Path.isAbsolute(p)  Path.relative(from, to)  Path.split(p)
+```
+
+Every fallible operation raises `Fail<IoError>` (`FileNotFound`, `AccessDenied`, `AlreadyExists`, `NotADirectory`, `IoFailed`). `TempDir` and `TempFile` are resources that delete themselves when their scope ends. There is no `chdir`: the working directory is process-global state, which would break both determinism and embedding, so scripts build paths instead (`Path.join(root, "x")`), and `Process.run` takes `cwd`. `Fs.watch` returns a resource whose `next()` suspends until a change (inotify, kqueue, `ReadDirectoryChangesW`). Paths are `String`s in every API (Go's `path/filepath`, Node's `path`), which avoids conversion noise for the common case.
+
+**Clock and time.**
+
+```
+effect Clock      now() -> Time; monotonic() -> Instant
+type Duration = distinct Int              -- nanoseconds
+Duration.ns/us/ms/seconds/minutes/hours(n)  d.toMs()  d.toSeconds() -> Float
+type Time = distinct Int                  -- UTC, nanoseconds since the Unix epoch
+t.format("%Y-%m-%d %H:%M:%S")  t.toIso() -> String  Time.parseIso(s) -> Time ! {Fail<TimeError>}
+t.year/month/day/hour/minute/second/weekday   t.add(d)   t.since(u) -> Duration
+type Instant = distinct Int               -- monotonic; only differences are meaningful
+```
+
+`Async.sleep` and `Async.timeout` take a `Duration`. `Time` is a UTC instant with the calendar computed in UTC (proleptic Gregorian, RFC 3339 and ISO 8601 for text). Local time uses the host's current UTC offset only (`t.toLocal()`); a full IANA time-zone database is a package, not std, because it costs hundreds of kilobytes (Go embeds one optionally, as `time/tzdata`, for the same reason). Under the deterministic scheduler, `Clock` reads virtual time in tests and simulations (§6.6), and `--trace` records it in real runs.
+
+**Random.**
+
+```
+effect Random     int(lo: Int, hi: Int) -> Int; float() -> Float; bool() -> Bool; bytes(n: Int) -> Bytes
+xs.shuffle() -> List<a> ! {Random}    xs.choose() -> Option<a> ! {Random}
+Random.seeded(seed: Int) do ... end      -- a handler: deterministic for its body
+```
+
+The default handler is xoshiro256** seeded from the OS once per run, and the seed is recorded in the trace, so `--replay` reproduces every random choice. `Random.seeded` gives reproducible streams in tests. `Random` is not suitable for secrets; `Crypto.randomBytes` (§20.3) reads the OS CSPRNG. Prior art: Rust's `rand` split between `SmallRng` and `OsRng`.
+
+**Net and Http.**
+
+```
+Net.connect(host, port) -> Socket        Net.listen(host, port) -> Listener
+listener.accept() -> Socket              socket.read(n) -> Bytes   socket.readLine() -> Option<String>
+socket.write(bytes)  socket.writeText(s)  socket.close()
+Net.udp(host, port) -> UdpSocket         Net.unix(path) -> Socket
+Http.get(url) -> Response                Http.request(req: Request) -> Response
+type Request = { method: String = "GET", url: String, headers: Map<String, String> = Map.new(),
+                 body: Bytes = Bytes.empty, timeout: Option<Duration> }
+type Response = { status: Int, headers: Map<String, String>, body: Bytes }
+resp.text() -> String   resp.json() -> Json
+Http.serve(host, port, handle: (Request) -> Response ! {e}) ! {Net, e}
+```
+
+Sockets and listeners are resources. Every read, write, connect and accept suspends the fiber, so a server is a loop that spawns one fiber per connection in a scope (§6.2). A non-2xx status is data, not an error; DNS, connection, TLS and timeout failures raise `Fail<NetError>`. `Http.serve` is a small HTTP/1.1 server for tools, tests and local services, not a production web stack.
+
+**TLS.** `https` and `Net.connectTls` use the platform's TLS library: SChannel on Windows, Network.framework on macOS and iOS, and OpenSSL 3 or LibreSSL on Linux and the BSDs, loaded with `dlopen` on first use. That adds nothing to the binary, uses the operating system's certificate store, and receives security updates from the OS vendor. This is the approach of Rust's `native-tls` and of .NET. *Fallback:* when no system library is available (static containers, embedded Linux), a build flag links BearSSL, which is designed for small code size and no dynamic allocation. *Trigger:* a supported deployment target without a system TLS library. The build never vendors a large TLS stack by default.
+
+**Asynchronous host I/O.** Host operations that can block (reads and writes on sockets, pipes and terminals, `accept`, `connect`, `Process.wait`, `Signal.next`, `Fs.watch`) never block the scheduler thread. The operation registers interest with the VM's poller (epoll on Linux, kqueue on macOS and the BSDs, IOCP on Windows; io_uring is a later optimization) and the fiber suspends. When the descriptor is ready, the fiber is runnable again. Operations the OS can't make non-blocking (regular-file I/O on most systems, DNS through `getaddrinfo`) run on a small helper pool, two threads by default, whose completions are posted to the same poller. This is libuv's division and Go's netpoller. The poller's descriptor is exactly the `zvm_wait_handle` of §12.3: an embedding host folds it into its own loop, and an idle VM still makes no wakeups (§10.5). `zl run` simply waits on that handle when every fiber is suspended.
+
+## 20.3 Standard library
+
+The library is written in Zlang over a small set of builtins. Values have value semantics (§2.3), and every function's effects are inferred like any other.
+
+**Numbers and math.** Methods on `Int` and `Float`, plus constants on the types, rather than a separate `Math` module, so there is one place to look:
+
+```
+x.abs() x.min(y) x.max(y) x.clamp(lo, hi) x.pow(n) x.sqrt() x.cbrt() x.exp() x.ln() x.log2()
+x.log10() x.sin() x.cos() x.tan() x.asin() x.acos() x.atan() x.sinh() x.cosh() x.tanh()
+x.floor() x.ceil() x.round() x.trunc() x.isNan() x.isInfinite() x.isFinite() x.hypot(y)
+Float.atan2(y, x)   Float.pi  Float.e  Float.inf  Float.nan  Int.max  Int.min
+n.popCount() n.leadingZeros() n.trailingZeros() n.rotateLeft(k) n.rotateRight(k)
+n.toString(radix)   Int.parse(s, radix) -> Option<Int>
+```
+
+**Text.** `String` methods (`split`, `trim`, `replace`, `startsWith`, `padStart`, `lines`, `chars`, `codes`, `find`, `upper`, `lower`, `repeat`, `toInt`, `toFloat`), interpolation with format specifications (§2.8), and `x.format(spec)` for a specification computed at run time.
+
+**Regular expressions.** `Regex` uses RE2 syntax and semantics: matching in time linear in the input, no backreferences or lookaround. The engine is a Pike VM with captures, with a lazy DFA added when profiles call for it (Russ Cox's design, as in RE2, Go's `regexp` and Rust's `regex`). Linear time matters because scripts match untrusted input.
+
+```
+re = Regex.new("(?P<key>\\w+)=(?P<val>\\d+)")  -- a literal pattern is compiled and checked at compile time
+re.matches(s) -> Bool   re.find(s) -> Option<Match>   re.findAll(s) -> List<Match>
+m.text  m.start  m.end  m.group(1) -> Option<String>  m.named("key") -> Option<String>
+re.replace(s, "$key")   re.replaceWith(s, m => ...)   re.split(s) -> List<String>
+Regex.parse(pattern) -> Regex ! {Fail<RegexError>}  -- for patterns computed at run time
+```
+
+An invalid literal pattern is a compile-time error (Z0216) with the position inside the pattern.
+
+**Collections.** `List<T>`, `Map<K, V>` and `Set<T>` (persistent and sorted, with structural key order, §16), `Deque<T>` (Okasaki's banker's deque: amortized O(1) at both ends) and `Bytes`. The list surface includes `sortBy(cmp)`, `sortOn(key)`, `groupBy(key) -> Map`, `chunks(n)`, `windows(n)`, `zip`, `enumerate`, `partition`, `unique`, `flatMap`, `sum`, `minBy`, `maxBy` and `find`.
+
+**Appending without builders.** `s ++ t` on strings and `xs.push(x)` on lists append in place when the value is at its buffer's *frontier*, that is, when no other value has appended past it. The value keeps its own length, so older values sharing the buffer still see their prefix, and value semantics hold without a uniqueness check. Building a string or list by repeated appending is therefore amortized O(1) per append even under the interim collector. This is the BEAM's writable-binary optimization and the mechanism behind Go's `append`. There is no separate `StringBuilder` or `Buffer` type. *Fallback:* a `Rope` type in the library, if appends to non-frontier values show up in real profiles (the pattern of keeping many versions of one growing string).
+
+**Bytes.** An immutable byte string. Indexing gives an `Int` in 0–255, slices share storage, `b.toString()` validates UTF-8 (raising `Fail<Utf8Error>`) and `s.toBytes()` encodes. Binary layouts are read and written with typed accessors, `b.u16le(offset)`, `b.i32be(offset)`, `b.f64le(offset)`, and built with `Bytes.build do |w| w.u32le(n); w.bytes(payload) end`. This is the API register 62 staged.
+
+**Data formats.**
+
+- `Json`. The dynamic value is a variant: `type Json Null | Bool(Bool) | Num(Float) | Str(String) | Arr(List<Json>) | Obj(Map<String, Json>) end`. `Json.parse(text) -> Json ! {Fail<JsonError>}`, `j.stringify()` and `j.pretty()`. **Typed conversion** is derived by the compiler for every type built from records, variants, primitives, `List`, `Map<String, _>` and `Option`: `Json.encode(value)`, and `Json.decode(text)` whose target is the expected type (`user: User = Json.decode(body)`). Records map to objects by field name, `Option` to the value or `null`, nullary constructors to strings, and other constructors to `{"Ctor": [args…]}`. A missing field that has a default takes the default (§3.3). The derivation is type-directed elaboration, the first consumer of row mapping (§5.6), in the spirit of Rust's `serde` derive but needing no annotation.
+- `Base64` (standard and URL-safe alphabets, RFC 4648), `Hex`, `Url` (`Url.parse`, `Url.encode`/`decode` for components, `Url.query(map)`), and `Csv` (RFC 4180: `Csv.parse(text) -> List<List<String>>`, `Csv.records(text)` using the header row, `Csv.write(rows)`).
+- `Crypto`: `sha256`, `sha512`, `hmacSha256`, `randomBytes`, and a constant-time `equal`, built on Odin's `core:crypto` with no third-party code. Digests return `Bytes`; `.hex()` formats them.
+- TOML is not in std. *Trigger to add it:* a real script needs to read a TOML configuration file and the package version proves widely used.
+
+**Command-line arguments.** `Args.parse()` fills the expected record type from the command line:
+
+```
+--- Copies files, skipping ones that are newer at the destination.
+type Opts = {
+    --- Show each file as it is copied.
+    verbose: Bool = false,
+    --- Maximum files to copy.
+    limit: Option<Int>,
+    paths: List<String>,      -- positional arguments
+}
+opts: Opts = Args.parse()     -- ! {Env, Fail<ArgsError>}
+```
+
+`Bool` fields are flags (`--verbose`), other fields take a value (`--limit 10` or `--limit=10`), `Option` fields are optional, fields with defaults take the default, and a `List<String>` field named `paths` or `rest` collects positional arguments. Field names in camelCase become kebab-case flags. `--help` prints usage generated from the type's doc comments. An `ArgsError` that reaches `main` prints the usage too. The derivation is the same as `Json`'s. Prior art: Rust's `clap` derive, Swift ArgumentParser, Python's Typer.
+
+## 20.4 Host interop and extensibility
+
+**Native bindings and resources.** §12.2 descriptors declare each host type as **affine** (a resource such as a file, closed exactly once, §6.5) or **shared**. A shared handle is the counterpart of Lua's full userdata: a reference-counted host object (a window, an entity, a texture) that scripts may copy, store and pass freely. The host supplies a release callback that runs when the last script reference is gone: promptly under Perceus (§10), at the next collection under the interim collector. The runtime calls release on the thread that owns the VM.
+
+**Calling from the host back into scripts.** A host stores a script closure (an `onClick` handler, an event listener) as a *retained reference*:
+
+```
+ZRef zl_retain(Zvm*, ZVal closure);          // a GC root until released
+ZStatus zl_call_ref(Zvm*, ZRef, const ZVal* args, int n, ZVal* out);
+void zl_release(Zvm*, ZRef);
+```
+
+A closure can be retained only if it is first-class (§2.4) and its effects are among those the host provides. The host operation that receives it declares that type, so the checker enforces it. Under hot reload, a retained closure keeps running the code it was created with; the host re-registers callbacks on a reload notification if it wants new code (`zl_on_reload`).
+
+**Values across the boundary.** `ZVal` is a tagged value with constructors and accessors for every Zlang value:
+
+```
+zl_int(i64) zl_float(f64) zl_bool zl_str(ptr, len) zl_bytes(ptr, len) zl_unit
+zl_list_new(n) zl_list_push(list, v)        zl_list_len zl_list_get
+zl_record_new(names[], vals[], n)           zl_record_get(v, name)
+zl_variant(ctor_key, args[], n)             zl_variant_ctor(v) -> "Type.Ctor"  zl_variant_arg(v, i)
+zl_some(v) zl_none                          zl_map_new zl_map_set zl_map_get zl_map_iter
+zl_kind(v) -> ZL_INT | ZL_FLOAT | … | ZL_VARIANT | ZL_HANDLE
+```
+
+`zl_call` checks the arguments against the function's inferred type (Z0940). A `Fail` that escapes returns `ZL_FAILED`, with the error value in `out`. Strings and bytes passed in are copied; those passed out stay valid until the next call into the VM, or longer under `zl_retain`. `zl_call_json` remains as a convenience for hosts that would rather exchange JSON.
+
+**Evaluating code at run time.** `Eval.compile(source, name) -> Module ! {Eval, Fail<CompileError>}` compiles a module, and `module.call("f", args)` calls it through the same typed boundary as the C ABI. The compiled code receives *only* the capabilities passed to it explicitly: `module.run(main, { Console: console })` (object capabilities, §12.4). It can't reach anything the caller didn't hand over. This serves configuration scripts, plugin consoles and `zl repl`. The REPL is a session module that grows one declaration or expression at a time, checked incrementally and published through hot reload (§11), so a redefined function takes effect in place. Prior art: Lua's `load` with an explicit environment, and Swift's and GHCi's incremental REPLs.
+
+**Native extensions for standalone scripts.** A script that needs a native library imports a binding module: `sqlite = import("native/sqlite")`. The module consists of a descriptor (§12.2) and a shared library built by a binding generator. Loading it is the `Native` capability, which `zl run` grants only by name and path: `--allow Native:./libsqlite_zl.so`. The library's operations are typed by the descriptor, and their effects are declared there, so a native call can't do anything its signature hides. A native library runs in-process; a plugin that is not trusted runs in an isolate or the process tier (§12.4).
+
+## 20.5 Debugging and observability
+
+**Stack traces.** A defect and an unhandled `Fail` print the stack at the point where the error arose. The frames come from the bytecode's span tables (§8.7): function, `file:line:col`, and inlined frames marked as such. The trace *crosses fibers*: below the fiber's own frames it shows `spawned at` and the spawning fiber's frames, recursively. Async stack traces work this way in .NET and Zig. Handler frames appear as `handled by Cache at app.zl:12` between the operation and the clause that ran it. Capturing costs nothing until it is needed: an unhandled error reaches the root handler *before* unwinding (handlers run on top of the stack that raised), so the root handler reads the live stack. `--json` gives the same trace as structured data.
+
+**Debug printing.** `dbg(expr)` prints `file:line: expr = <value>` to stderr and returns the value, like Rust's `dbg!`. It is a compiler intrinsic, because it prints the source text of its argument. It performs the `Debug` effect, which `zl run` grants by default and an embedding host may route anywhere; idiom lint Z0607 flags a `dbg` left in code. `x.pretty()` renders a value over several lines with indentation (Wadler's pretty printer, 80 columns), for nested records, lists and maps that `show` would put on one line.
+
+**Profiling.** `zl run --profile out.folded` samples the running fiber's stack at safepoints, every 1 ms of VM time by default, and writes collapsed stacks for flame graphs (Brendan Gregg's format). Allocation sampling records a stack every N bytes allocated (`--profile-alloc 512K`). An embedding host gets the same through `zl_set_sampler(vm, period_ns, callback, ctx)`, which receives a stack of frame descriptors per sample, attributed per VM, so a host profiles each plugin separately. Sampling at safepoints adds no cost to code that is not being sampled, because it piggybacks on the fuel counter's existing check.
+
+## 20.6 Packages and distribution
+
+**Manifest.** A package is a directory with a `package.zl`, which is a Zlang module whose only content is a pure record:
+
+```
+export({
+    name: "csvtool",
+    version: "1.2.0",
+    deps: {
+        http_extra: { url: "https://example.org/http_extra-0.4.tar.gz",
+                      hash: "sha256-3f1c…" },
+        shared: { path: "../shared" },
+    },
+})
+```
+
+A manifest in the language itself needs no second parser, gets the checker's diagnostics, and is data, because top-level bindings must be pure (§12.1). Zig's `build.zig.zon` makes the same choice.
+
+**Resolution.** Dependencies are pinned by **content hash**, not by version ranges: `zl add <url>` fetches the archive, computes its hash and writes it to the manifest. There is no version solver. A program may contain two versions of a package when two dependencies pin different hashes; their types are distinct, because type identity includes the module path (below). `zl.lock` records the complete transitive set of hashes, and a build with a lockfile never touches the network. Prior art: Zig's package manager, Nix, Go's checksum database. Imports resolve as `import("std/json")` (shipped with the toolchain and versioned with it), `import("http_extra/client")` (a dependency named in the manifest), or `import("./lib/x")` (relative to the importing file).
+
+**Module-level type namespaces.** A type's identity is its module path plus its name, as functions' already are (§11.2). A bare type name resolves the way a bare constructor does (§3.4): to the only type with that name, then to the one the expected type determines, then to the one declared in the current file. Otherwise it is ambiguous (Z0212), and the fix qualifies it through the module alias: `net.Error`. This resolves the regret-audit risk for type names (§17).
+
+**Single-file distribution.** `zl build app.zl -o app.zbc` produces one image containing the program, its dependencies and the parts of std it uses (tree-shaken by reachability), together with embedded assets (`embed("logo.png")` gives `Bytes` at compile time). `zl build --exe -o app` appends that image to a copy of the runtime binary, giving one self-contained executable. This is how Deno's `compile`, Bun's `--compile` and Node's single-executable applications work. A `.zbc` file with a `#!/usr/bin/env zl` line runs directly.
+
+**Runtime size.** The runtime alone (VM, collector, ZBC loader and verifier, standard builtins, without the compiler) is a separate artifact, `libzlrt`, for hosts that ship precompiled images. Target: **≤ 300 KB** stripped on x86-64 (§14). Lua 5.4's interpreter library is the reference point: a complete runtime of the same order of size. The full toolchain (`zl`, including the compiler and language server) has its own target of ≤ 4 MB.
+
+---
+
+# §21 References
 
 **Effects and handlers**
 - Leijen. *Koka: Programming with Row Polymorphic Effect Types.* MSFP 2014. arXiv:1406.2061
