@@ -130,6 +130,13 @@ s = Settings({ theme: "dark" })   -- or Settings(theme: "dark"): the defaults ar
 o.unwrapOr(default)   o.map(f)   o.isSome()     -- Option<T>: Some(x) / None
 ```
 
+Printing, `==`, `<` and sorting are derived for every type. To change them for a variant type, write its instance; it then applies everywhere:
+
+```
+fn Card.show(c) "{c.rank}{c.suit}" end           -- print, interpolation, show
+fn Card.compare(a, b) a.rank - b.rank end         -- <, compare, sort, map keys (and ==)
+```
+
 ## Tuples, named arguments, aliases
 
 ```

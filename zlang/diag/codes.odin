@@ -237,6 +237,24 @@ be stored and outlive the place it was made; control flow can't.
 	{"Z0433", "not a handler value", `A lowercase name in 'handle ... with' must hold a handler value made from a
 service handler (db = Postgres(url)). List a handler by its capitalized name:
 'handle app() with LiveUsers end'.`},
+	{"Z0434", "instance with the wrong type", `fn T.show(self) -> String, fn T.compare(a, b) -> Int and fn T.eq(a, b) -> Bool on
+a variant type are its Show, Ord and Eq instances: print, interpolation, ==, <,
+compare and sorting call them implicitly, so they must have exactly these types and
+perform no effects.
+
+    fn Coin.show(c)
+        match c with
+            Penny then "1c"
+            Dime then "10c"
+        end
+    end`},
+	{"Z0435", "instance on a structural record", `Record types are structural: a record value carries no type at run time, so print,
+== and < can't know it is a Money and use the derived behaviour. Call the function
+explicitly (m.show()), or make the type nominal so the instance applies everywhere:
+
+    type Money
+        Money(cents: Int)
+    end`},
 	{"Z0940", "host call refused (embedding)", `zl_call checks arguments against the function's inferred parameter types before
 running anything: the host boundary is typed (spec §12.2). Pass the right zl_value tag,
 or check the signature with zl sig.`},

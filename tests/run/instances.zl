@@ -1,0 +1,49 @@
+-- Hand-written instances (spec §3.8): `show`, `compare` and `eq` on a variant type replace
+-- the derived behaviour everywhere, including generic code and maps.
+
+type Suit
+    Hearts
+    Spades
+end
+
+type Card
+    Card(rank: Int, suit: Suit)
+end
+
+fn Suit.show(s)
+    match s with
+        Hearts then "♥"
+        Spades then "♠"
+    end
+end
+
+fn Card.show(c)
+    match c with
+        Card(11, s) then "J{s}"
+        Card(r, s) then "{r}{s}"
+    end
+end
+
+--- Cards order by rank only; equal ranks are equal cards (so `==` follows `compare`).
+fn Card.compare(a, b)
+    match (a, b) with
+        (Card(x, _), Card(y, _)) then x - y
+    end
+end
+
+fn largest(xs)
+    xs.fold(xs[0], (m, x) => if x > m then x else m end)
+end
+
+fn main()
+    hand = [Card(9, Hearts), Card(11, Spades), Card(2, Hearts)]
+    print(hand)
+    print("best: {largest(hand)}")
+    print(hand.sort())
+    print(Card(5, Hearts) == Card(5, Spades))
+    print(Card(5, Hearts) < Card(6, Spades))
+    print(compare(Card(7, Spades), Card(3, Hearts)) > 0)
+    counts = Map.new().set(Card(3, Hearts), 1).set(Card(3, Spades), 2)
+    print(counts.len())
+    print(Some(Card(10, Spades)))
+end

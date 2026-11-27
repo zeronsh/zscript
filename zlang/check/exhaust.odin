@@ -48,14 +48,15 @@ lower_pat :: proc(c: ^Checker, p: ^syntax.Pattern) -> ^SPat {
 		}
 		out^ = SPat{kind = .Ctor, name = v.name, group = ci.type_name, args = args}
 	case syntax.Record_P:
-		// A record has one constructor; refutable sub-patterns make it a literal-like
-		// (incomplete) pattern for this analysis.
-		refutable := false
-		for f in v.fields {
-			if lp := lower_pat(c, f.pat); lp.kind != .Wild do refutable = true
+		// A record type has exactly one constructor. Its fields are aligned to the field
+		// universe of the match (every field any record pattern in it names); a field this
+		// pattern leaves out is a wildcard, which is what omitting it means.
+		args := make([]^SPat, len(c.rec_fields), context.temp_allocator)
+		for name, i in c.rec_fields {
+			args[i] = &WILD
+			for f in v.fields do if f.name == name do args[i] = lower_pat(c, f.pat)
 		}
-		out.kind = refutable ? .Lit : .Wild
-		if refutable do out.name = "{...}"
+		out^ = SPat{kind = .Ctor, name = "{}", group = "$record", args = args}
 	case syntax.List_P:
 		tail: ^SPat = v.rest != nil ? lower_pat(c, v.rest) : nil
 		if tail == nil {
@@ -76,6 +77,35 @@ lower_pat :: proc(c: ^Checker, p: ^syntax.Pattern) -> ^SPat {
 }
 
 BOOL_CTORS := [2]string{"false", "true"}
+REC_CTOR := [1]string{"{}"}
+
+// The field universe of a match: every field named by a record pattern in `pats`, sorted.
+set_record_universe :: proc(c: ^Checker, pats: []^syntax.Pattern) {
+	clear(&c.rec_fields)
+	walk :: proc(c: ^Checker, p: ^syntax.Pattern) {
+		if p == nil do return
+		#partial switch v in p.v {
+		case syntax.Record_P:
+			for f in v.fields {
+				found := false
+				for n in c.rec_fields do if n == f.name do found = true
+				if !found do append(&c.rec_fields, f.name)
+				walk(c, f.pat)
+			}
+		case syntax.Ctor_P:
+			for a in v.args do walk(c, a)
+		case syntax.List_P:
+			for x in v.elems do walk(c, x)
+			walk(c, v.rest)
+		}
+	}
+	for p in pats do walk(c, p)
+	for i in 1 ..< len(c.rec_fields) {
+		for j := i; j > 0 && c.rec_fields[j] < c.rec_fields[j - 1]; j -= 1 {
+			c.rec_fields[j], c.rec_fields[j - 1] = c.rec_fields[j - 1], c.rec_fields[j]
+		}
+	}
+}
 LIST_CTORS := [2]string{"[]", "::"}
 ARITY_00 := [2]int{0, 0}
 ARITY_02 := [2]int{0, 2}
@@ -87,6 +117,10 @@ group_ctors :: proc(c: ^Checker, group: string) -> (names: []string, arities: []
 		return BOOL_CTORS[:], ARITY_00[:]
 	case "List":
 		return LIST_CTORS[:], ARITY_02[:]
+	case "$record":
+		ar := make([]int, 1, context.temp_allocator)
+		ar[0] = len(c.rec_fields)
+		return REC_CTOR[:], ar
 	}
 	ti := c.types[group]
 	names = ti.ctors[:]
@@ -179,6 +213,9 @@ missing :: proc(c: ^Checker, rows: [dynamic]Row, n: int) -> (witness: []^SPat, f
 	return out, true
 }
 
+// field names for printing record witnesses (the universe of the match being reported)
+c_rec_fields_for_print: []string
+
 @(private)
 spat_string :: proc(b: ^strings.Builder, p: ^SPat) {
 	switch p.kind {
@@ -207,6 +244,19 @@ spat_string :: proc(b: ^strings.Builder, p: ^SPat) {
 			strings.write_byte(b, ']')
 			return
 		}
+		if p.group == "$record" {
+			// a tuple `(a, b)` when the fields are `_0, _1, …`, else `{ f: …, … }`
+			tuple := len(p.args) > 0
+			for name, i in c_rec_fields_for_print do if name != fmt.tprintf("_%d", i) do tuple = false
+			strings.write_string(b, tuple ? "(" : "{ ")
+			for a, i in p.args {
+				if i > 0 do strings.write_string(b, ", ")
+				if !tuple do fmt.sbprintf(b, "%s: ", c_rec_fields_for_print[i])
+				spat_string(b, a)
+			}
+			strings.write_string(b, tuple ? ")" : " }")
+			return
+		}
 		strings.write_string(b, p.name)
 		if len(p.args) > 0 {
 			strings.write_byte(b, '(')
@@ -222,6 +272,10 @@ spat_string :: proc(b: ^strings.Builder, p: ^SPat) {
 check_exhaustive :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Match_E, scrut: Type_Id) {
 	rows: [dynamic]Row
 	rows.allocator = context.temp_allocator
+	pats := make([dynamic]^syntax.Pattern, context.temp_allocator)
+	for arm in v.arms do append(&pats, arm.pat)
+	set_record_universe(c, pats[:])
+	c_rec_fields_for_print = c.rec_fields[:]
 	for arm in v.arms {
 		r := make([]^SPat, 1, context.temp_allocator)
 		r[0] = lower_pat(c, arm.pat)

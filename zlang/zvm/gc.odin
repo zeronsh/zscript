@@ -294,7 +294,9 @@ gc_collect :: proc(current: ^VM) {
 	heap.allocated = 0
 	heap.threshold = heap.threshold == 1 ? 1 : max(8 << 20, live * 2)
 	heap.collections += 1
-	free_all(context.temp_allocator)
+	// temporaries belong to the outermost run; a collection inside a nested run (an
+	// instance called while a value is being printed) must leave the caller's alone
+	if cur_vm == nil || cur_vm.run_depth <= 1 do free_all(context.temp_allocator)
 }
 
 @(private)

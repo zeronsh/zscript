@@ -131,7 +131,18 @@ write_float :: proc(b: ^strings.Builder, f: f64) {
 	if !strings.contains_any(s, ".eEn") do strings.write_string(b, ".0")
 }
 
+// Hand-written instances of variant types (spec §3.8), set by the machine (see zvm/value.odin).
+t0_show_hook:    proc(v: Value) -> (string, bool)
+t0_compare_hook: proc(a, b: Value) -> (int, bool)
+t0_eq_hook:      proc(a, b: Value) -> (bool, bool)
+
 write_value :: proc(b: ^strings.Builder, v: Value, top: bool) {
+	if _, isc := v.(^Ctor_V); isc && t0_show_hook != nil {
+		if s, ok := t0_show_hook(v); ok {
+			strings.write_string(b, s)
+			return
+		}
+	}
 	switch x in v {
 	case Unit_V:
 		strings.write_string(b, "()")
@@ -247,6 +258,9 @@ values_equal :: proc(a, b: Value) -> bool {
 		return true
 	case ^Ctor_V:
 		if is_map(x) && is_map(b) do return compare_entries(map_entries(x), map_entries(b)) == 0
+		if t0_eq_hook != nil {
+			if r, ok := t0_eq_hook(a, b); ok do return r
+		}
 		y, ok := b.(^Ctor_V)
 		if !ok || x.name != y.name || len(x.args) != len(y.args) do return false
 		for i in 0 ..< len(x.args) do if !values_equal(x.args[i], y.args[i]) do return false
@@ -304,6 +318,9 @@ compare :: proc(a, b: Value) -> int {
 		}
 		return len(x.vals) < len(y.vals) ? -1 : (len(x.vals) > len(y.vals) ? 1 : 0)
 	case ^Ctor_V:
+		if t0_compare_hook != nil {
+			if r, ok := t0_compare_hook(a, b); ok do return r
+		}
 		y := b.(^Ctor_V)
 		tx, ty := ctor_tags[x.name], ctor_tags[y.name]
 		if tx != ty do return tx < ty ? -1 : 1

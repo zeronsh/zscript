@@ -1,0 +1,24 @@
+-- expect-codes: Z0434 Z0435
+type Coin
+    Penny
+    Dime
+end
+
+type Money
+    cents: Int
+end
+
+--- an instance runs implicitly (inside print), so it may not print itself
+fn Coin.show(c)
+    print("showing")
+    "coin"
+end
+
+fn Money.show(m: Money)
+    "${m.cents}"
+end
+
+fn main()
+    print(Penny)
+    print(Money.show({ cents: 5 }))
+end

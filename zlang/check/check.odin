@@ -107,6 +107,7 @@ Hole_Info :: struct {
 
 Checker :: struct {
 	in_default:   string, // inferring the default of this record field (`Settings.fontSize`)
+	rec_fields:   [dynamic]string, // exhaustiveness: the field universe of the current match
 	modules:      []^syntax.Module,
 	s:            Store,
 	sink:         ^diag.Sink,
@@ -697,7 +698,17 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 		case .Val:
 			collect_expr(c.globals[n.key].val.value, &refs)
 		}
-		for r in refs {
+		for r0 in refs {
+			r := r0
+			is_method := len(r) > 1 && r[0] == '.'
+			if is_method do r = r[1:]
+			if is_method {
+				if owners, ok := c.methods[r]; ok {
+					for o in owners {
+						if j, ok2 := index[fmt.tprintf("%s.%s", o, r)]; ok2 do append(&n.edges, j)
+					}
+				}
+			}
 			if j, ok := index[fmt.tprintf("%s%s", c.file_prefix[n.file], r)]; ok do append(&n.edges, j)
 			for _, prefix in c.aliases[n.file] {
 				if j, ok := index[fmt.tprintf("%s%s", prefix, r)]; ok do append(&n.edges, j)
@@ -709,15 +720,11 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 					if j, ok2 := index[default_key(r, f.name)]; ok2 do append(&n.edges, j)
 				}
 			}
-			if owners, ok := c.methods[r]; ok {
-				for o in owners {
-					if j, ok2 := index[fmt.tprintf("%s.%s", o, r)]; ok2 do append(&n.edges, j)
-				}
-			}
 		}
 	}
 	sccs := tarjan(nodes[:])
 	for scc in sccs do infer_scc(c, nodes[:], scc[:])
+	check_instances(c)
 
 	// tests
 	for t in c.tests {
@@ -952,15 +959,21 @@ collect_expr :: proc(e: ^syntax.Expr, refs: ^map[string]bool, bound: ^map[string
 		for f in v.fields do collect_expr(f.value, refs, b)
 	case syntax.Field_E:
 		collect_expr(v.object, refs, b)
-		// `Effect.op` / `module.fn` used as values still reference their target
-		if id, ok := v.object.v.(syntax.Ident_E); ok && !(id.name in b^) do refs[v.name] = true
+		// `Effect.op` / `module.fn` used as values still reference their target; `Type.fn`
+		// references that method exactly
+		if id, ok := v.object.v.(syntax.Ident_E); ok && !(id.name in b^) {
+			refs[v.name] = true
+			if len(id.name) > 0 && id.name[0] >= 'A' && id.name[0] <= 'Z' do refs[fmt.tprintf("%s.%s", id.name, v.name)] = true
+		}
 	case syntax.Index_E:
 		collect_expr(v.object, refs, b)
 		collect_expr(v.index, refs, b)
 	case syntax.Call_E:
 		if f, isf := v.callee.v.(syntax.Field_E); isf {
 			collect_expr(f.object, refs, b)
-			refs[f.name] = true // a method call may resolve to any `T.name`
+			// a method call may resolve to any `T.name` (or to the global `name`, UFCS); a
+			// plain call `name(x)` never reaches a method, so it gets no such edges
+			refs[fmt.tprintf(".%s", f.name)] = true
 		} else {
 			collect_expr(v.callee, refs, b)
 		}
@@ -1290,6 +1303,60 @@ report_holes :: proc(c: ^Checker) {
 		if len(fits) > 0 do diag.with_note(d, "values in scope that fit: %s", strings.join(fits[:], ", ", context.temp_allocator))
 		if len(calls) > 0 do diag.with_note(d, "functions returning a fitting type: %s", strings.join(calls[:], "; ", context.temp_allocator))
 		if len(others) > 0 do diag.with_note(d, "other values in scope: %s", strings.join(others[:], ", ", context.temp_allocator))
+	}
+}
+
+// ---------------------------------------------------------------- hand-written instances
+
+// `fn Coin.show(self)`, `compare` and `eq` on a variant type replace the derived Show, Ord
+// and Eq (spec §3.8): printing, interpolation, `==`, `<`, `compare` and sorting use them,
+// generic code included, since a variant value carries its type. They run implicitly, so
+// they must have exactly the instance's type and no effects.
+@(private)
+check_instances :: proc(c: ^Checker) {
+	s := &c.s
+	saved := c.level
+	c.level = 1
+	defer c.level = saved
+	for name, ti in c.types {
+		if ti.decl == nil || ti.is_alias do continue
+		for which in ([]string{"show", "compare", "eq"}) {
+			key := fmt.tprintf("%s.%s", name, which)
+			g, ok := c.globals[key]
+			if !ok || g.kind != .Fn || g.fn_decl == nil do continue
+			c.cur_file = g.file
+			c.sink.current = g.file
+			if ti.is_record {
+				d := diag.warning(c.sink, "Z0435", g.fn_decl.name_span, "`%s` is a structural record type, so its values don't know they are `%s`: `print`, `==` and `<` won't use `%s.%s`", name, name, name, which)
+				diag.with_help(d, "call it explicitly (`x.%s()`), or make `%s` nominal, a variant with one constructor (`%s(cents: Int)` in its body), so the instance applies everywhere", which, name, name)
+				continue
+			}
+			self := owner_type(c, name)
+			want: Type_Id
+			sig: string
+			// the node keeps its argument slice: allocate it, never a stack literal
+			one := make([]Type_Id, 1)
+			one[0] = self
+			two := make([]Type_Id, 2)
+			two[0], two[1] = self, self
+			switch which {
+			case "show":
+				want = fun(s, one, s.t_string, s.t_empty_row)
+				sig = fmt.tprintf("fn %s.show(self) -> String", name)
+			case "compare":
+				want = fun(s, two, s.t_int, s.t_empty_row)
+				sig = fmt.tprintf("fn %s.compare(a, b) -> Int", name)
+			case "eq":
+				want = fun(s, two, s.t_bool, s.t_empty_row)
+				sig = fmt.tprintf("fn %s.eq(a, b) -> Bool", name)
+			}
+			got := instantiate(s, g.ty, c.level)
+			if !unify(s, got, want) {
+				n: Namer
+				d := err(c, "Z0434", g.fn_decl.name_span, "`%s` is the instance used implicitly by %s, so it must be `%s` with no effects; it is `%s`", key, which == "show" ? "`print`, interpolation and `show`" : (which == "eq" ? "`==` and `!=`" : "`<`, `compare` and sorting"), sig, type_string(s, g.ty, &n))
+				diag.with_help(d, "rename it if it is not meant as the instance")
+			}
+		}
 	}
 }
 

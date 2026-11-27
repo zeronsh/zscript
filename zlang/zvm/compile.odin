@@ -130,6 +130,15 @@ compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_pre
 			if hd, ok := item.(^syntax.Handler_Decl); ok do compile_named_handler(p, chk, hd, m.file)
 		}
 	}
+	// hand-written instances of variant types: `print`, `==`, `<` and `compare` use them
+	for name, tm in p.types {
+		if tm.is_record do continue
+		inst := Instance_Fns{show = -1, compare = -1, eq = -1}
+		if id, ok := p.fn_ids[fmt.tprintf("%s.show", name)]; ok do inst.show = id
+		if id, ok := p.fn_ids[fmt.tprintf("%s.compare", name)]; ok do inst.compare = id
+		if id, ok := p.fn_ids[fmt.tprintf("%s.eq", name)]; ok do inst.eq = id
+		if inst.show >= 0 || inst.compare >= 0 || inst.eq >= 0 do p.instances[name] = inst
+	}
 	for t in todo {
 		if t.decl != nil {
 			pr := p.fns[p.fn_ids[t.key]]

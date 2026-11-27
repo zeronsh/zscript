@@ -174,6 +174,9 @@ check_fail_clauses :: proc(c: ^Checker, clauses: []^syntax.Clause, eargs: Type_I
 	s := &c.s
 	cov := Fail_Coverage{heads = make(map[string]bool), types = make(map[string]Type_Id)}
 	rows := make(map[string][dynamic]Row, 4, context.temp_allocator)
+	all_pats := make([dynamic]^syntax.Pattern, context.temp_allocator)
+	for cl in clauses do for pt in cl.pats do append(&all_pats, pt)
+	set_record_universe(c, all_pats[:])
 	for cl in clauses {
 		clear(&cl.heads)
 		if cl.op != "raise" {
@@ -271,6 +274,9 @@ forward_fail :: proc(c: ^Checker, members: []Member, cov: Fail_Coverage, outer: 
 clauses_exhaustive :: proc(c: ^Checker, clauses: []^syntax.Clause) -> bool {
 	if len(clauses) == 0 do return false
 	n := len(clauses[0].params)
+	all_pats := make([dynamic]^syntax.Pattern, context.temp_allocator)
+	for cl in clauses do for pt in cl.pats do append(&all_pats, pt)
+	set_record_universe(c, all_pats[:])
 	rows: [dynamic]Row
 	rows.allocator = context.temp_allocator
 	for cl in clauses {

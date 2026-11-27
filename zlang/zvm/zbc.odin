@@ -17,7 +17,7 @@ import "core:strings"
 // in range; code cannot run off its end). The typed-register verification of §8.7, which
 // would make untrusted ZBC memory-safe, is not implemented yet: load only ZBC you built.
 
-ZBC_MAGIC :: "ZBC1"
+ZBC_MAGIC :: "ZBC2" // 2: hand-written instances table
 
 Source_File :: struct {
 	path, text: string,
@@ -214,6 +214,18 @@ serialize :: proc(p: ^Program, sources: []Source_File) -> []u8 {
 				w_clause(&w, cd.src)
 			}
 		}
+	}
+	// hand-written instances of variant types (§3.8), sorted for a deterministic image
+	inst_names := make([dynamic]string, context.temp_allocator)
+	for name in p.instances do append(&inst_names, name)
+	slice_sort_strings(inst_names[:])
+	w_u32(&w, u32(len(inst_names)))
+	for name in inst_names {
+		inst := p.instances[name]
+		w_str(&w, name)
+		w_i64(&w, i64(inst.show))
+		w_i64(&w, i64(inst.compare))
+		w_i64(&w, i64(inst.eq))
 	}
 	return w.buf[:]
 }
@@ -500,6 +512,16 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 			append(&d.insts, id)
 		}
 		append(&p.handles, d)
+	}
+	n_inst := r_count(&r)
+	for _ in 0 ..< n_inst {
+		name := r_str(&r)
+		inst := Instance_Fns{show = int(r_i64(&r)), compare = int(r_i64(&r)), eq = int(r_i64(&r))}
+		want := [3]int{1, 2, 2} // show(self), compare(a, b), eq(a, b)
+		for id, k in ([3]int{inst.show, inst.compare, inst.eq}) {
+			if id < -1 || id >= len(p.fns) || (id >= 0 && p.fns[id].nparams != want[k]) do r.bad = true
+		}
+		p.instances[name] = inst
 	}
 	if r.bad do return nil, nil, fmt.aprintf("malformed ZBC (truncated or corrupt at byte %d)", r.pos)
 	if r.pos != len(data) do return nil, nil, "malformed ZBC (trailing bytes)"

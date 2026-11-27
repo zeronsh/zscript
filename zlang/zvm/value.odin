@@ -142,7 +142,20 @@ is_tuple :: proc(r: ^Rec_O) -> bool {
 	return true
 }
 
+// Hand-written instances (spec §3.8): `fn Coin.show(self)`, `compare` and `eq` on a variant
+// type replace the derived behaviour everywhere, generic code included, because a variant
+// value carries its type. Set by the VM; they run the user's function.
+user_show_hook:    proc(v: Val) -> (string, bool)
+user_compare_hook: proc(a, b: Val) -> (int, bool)
+user_eq_hook:      proc(a, b: Val) -> (bool, bool)
+
 write_val :: proc(b: ^strings.Builder, v: Val, top: bool) {
+	if v.tag == .Ctor && user_show_hook != nil {
+		if s, ok := user_show_hook(v); ok {
+			strings.write_string(b, s)
+			return
+		}
+	}
 	switch v.tag {
 	case .Unit:
 		strings.write_string(b, "()")
@@ -251,6 +264,9 @@ equal :: proc(a, b: Val) -> bool {
 		return true
 	case .Ctor:
 		if is_map(a) && is_map(b) do return compare_entries(map_entries(a), map_entries(b)) == 0
+		if user_eq_hook != nil {
+			if r, ok := user_eq_hook(a, b); ok do return r
+		}
 		x, y := as_ctor(a), as_ctor(b)
 		if x.ctor != y.ctor || len(x.args) != len(y.args) do return false
 		for i in 0 ..< len(x.args) do if !equal(x.args[i], y.args[i]) do return false
@@ -288,6 +304,9 @@ compare :: proc(a, b: Val) -> int {
 		}
 		return len(x.vals) < len(y.vals) ? -1 : (len(x.vals) > len(y.vals) ? 1 : 0)
 	case .Ctor:
+		if user_compare_hook != nil {
+			if r, ok := user_compare_hook(a, b); ok do return r
+		}
 		x, y := as_ctor(a), as_ctor(b)
 		if x.ctor.tag != y.ctor.tag do return x.ctor.tag < y.ctor.tag ? -1 : 1
 		for i in 0 ..< min(len(x.args), len(y.args)) do if c := compare(x.args[i], y.args[i]); c != 0 do return c

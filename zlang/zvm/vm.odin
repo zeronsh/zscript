@@ -166,6 +166,7 @@ VM :: struct {
 	snapshot_gen: int,            // code from generations before this one never upgrades
 	reload_hook: proc(vm: ^VM),  // called between fibers and periodically (hot reload)
 	rec_plans:   [dynamic]Rec_Plan, // record migrations so far, for values built by draining code
+	run_depth:   int,               // nested runs (instances, migrations) inside an outer run
 	stream_out:  bool,           // write Console output straight to stdout (else buffer it)
 	trace:       ^os.File,       // JSON-lines log of every effect at the host boundary
 	regs:      []Val,
@@ -290,6 +291,9 @@ STACK_REGS :: 1 << 20 // 16 MiB of registers; exceeding it is a defect, never co
 
 vm_init :: proc(vm: ^VM, p: ^Program) {
 	vm.p = p
+	user_show_hook = instance_show
+	user_compare_hook = instance_compare
+	user_eq_hook = instance_eq
 	load_slots(vm, p)
 	append(&live_vms, vm)
 	vm.regs = make([]Val, STACK_REGS)
@@ -407,13 +411,64 @@ run_proto :: proc(vm: ^VM, proto: ^Proto, caps: ^Caps) -> (Val, bool) {
 // ---------------------------------------------------------------- the interpreter
 
 @(private)
+// The VM running now (instances are called from inside value printing and comparison).
+cur_vm: ^VM
+
+// Runs a hand-written instance function of the value's type, if it has one.
+@(private)
+run_instance :: proc(a: Val, b: Val, which: int, nargs: int) -> (Val, bool) {
+	vm := cur_vm
+	if vm == nil || a.tag != .Ctor do return UNIT, false
+	inst, ok := vm.p.instances[as_ctor(a).ctor.type_name]
+	if !ok do return UNIT, false
+	id := which == 0 ? inst.show : (which == 1 ? inst.compare : inst.eq)
+	if id < 0 do return UNIT, false
+	if nargs == 2 && (b.tag != .Ctor || as_ctor(b).ctor.type_name != as_ctor(a).ctor.type_name) do return UNIT, false
+	args := [2]Val{a, b}
+	depth := len(vm.frames)
+	r, ran := run_proto_args(vm, resolve_fn(vm, vm.p.fns[id]), args[:nargs], vm.root_caps)
+	if !ran do resize(&vm.frames, depth) // a defect: the caller stops at its next check
+	return r, ran
+}
+
+@(private)
+instance_show :: proc(v: Val) -> (string, bool) {
+	r, ok := run_instance(v, UNIT, 0, 1)
+	if !ok do return "", cur_vm != nil && cur_vm.defect != nil
+	return r.tag == .Str ? as_str(r) : "", true
+}
+
+@(private)
+instance_compare :: proc(a, b: Val) -> (int, bool) {
+	r, ok := run_instance(a, b, 1, 2)
+	if !ok do return 0, false
+	return int(r.i), true
+}
+
+@(private)
+instance_eq :: proc(a, b: Val) -> (bool, bool) {
+	if r, ok := run_instance(a, b, 2, 2); ok do return r.b, true
+	// with only `compare` written, equality follows it
+	if c, ok := instance_compare(a, b); ok do return c == 0, true
+	return false, false
+}
+
 run :: proc(vm: ^VM) -> Val {
 	regs := vm.regs
+	saved_vm := cur_vm
+	cur_vm = vm
+	vm.run_depth += 1
+	defer {
+		cur_vm = saved_vm
+		vm.run_depth -= 1
+	}
 	for {
 		if vm.defect != nil do return UNIT
 		gc_safepoint(vm)
 		vm.safepoints += 1
-		if vm.safepoints & 4095 == 0 {
+		if vm.safepoints & 4095 == 0 && vm.run_depth == 1 {
+			// only the outermost run owns the temporaries: a nested run (a hand-written
+			// instance called from inside printing) must not free its caller's
 			free_all(context.temp_allocator)
 			if vm.reload_hook != nil do vm.reload_hook(vm)
 		}
@@ -552,10 +607,16 @@ run :: proc(vm: ^VM) -> Val {
 				regs[a] = vfloat(math.mod(regs[base + int(ins.b)].f, regs[base + int(ins.c)].f))
 			case .NegF:
 				regs[a] = vfloat(-regs[base + int(ins.b)].f)
+			// Eq, Ne, LtV, LeV, Interp and CallB may run a hand-written instance (a nested run
+			// that can grow vm.frames): they refresh `f`
 			case .Eq:
 				regs[a] = vbool(equal(regs[base + int(ins.b)], regs[base + int(ins.c)]))
+				f = &vm.frames[fi]
+				if vm.defect != nil do return UNIT
 			case .Ne:
 				regs[a] = vbool(!equal(regs[base + int(ins.b)], regs[base + int(ins.c)]))
+				f = &vm.frames[fi]
+				if vm.defect != nil do return UNIT
 			case .LtI:
 				regs[a] = vbool(regs[base + int(ins.b)].i < regs[base + int(ins.c)].i)
 			case .LeI:
@@ -566,8 +627,12 @@ run :: proc(vm: ^VM) -> Val {
 				regs[a] = vbool(regs[base + int(ins.b)].f <= regs[base + int(ins.c)].f)
 			case .LtV:
 				regs[a] = vbool(compare(regs[base + int(ins.b)], regs[base + int(ins.c)]) < 0)
+				f = &vm.frames[fi]
+				if vm.defect != nil do return UNIT
 			case .LeV:
 				regs[a] = vbool(compare(regs[base + int(ins.b)], regs[base + int(ins.c)]) <= 0)
+				f = &vm.frames[fi]
+				if vm.defect != nil do return UNIT
 			case .LtS:
 				regs[a] = vbool(strings.compare(as_str(regs[base + int(ins.b)]), as_str(regs[base + int(ins.c)])) < 0)
 			case .LeS:
@@ -648,6 +713,8 @@ run :: proc(vm: ^VM) -> Val {
 				sb := strings.builder_make(context.temp_allocator)
 				for i in 0 ..< int(ins.c) do write_val(&sb, regs[base + int(ins.b) + i], true)
 				regs[a] = vstr(strings.to_string(sb))
+				f = &vm.frames[fi]
+				if vm.defect != nil do return UNIT
 			case .Call:
 				callee := resolve_fn(vm, p.fns[ins.b])
 				nb := base + int(ins.c)
@@ -691,6 +758,8 @@ run :: proc(vm: ^VM) -> Val {
 				v, ok := call_builtin(vm, id, regs[base + int(ins.c):][:n])
 				if !ok do return UNIT
 				regs[a] = v
+				f = &vm.frames[fi]
+				if vm.defect != nil do return UNIT
 			case .Ret:
 				v := regs[a]
 				if fi > 0 && f.prompt == nil && !f.fiber_root && !f.stop && f.dest >= 0 {

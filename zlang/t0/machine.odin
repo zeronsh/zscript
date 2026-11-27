@@ -77,7 +77,59 @@ Machine :: struct {
 	cur_file:   int,
 }
 
+// The machine running now (hand-written instances run from inside printing and comparison).
+cur_machine: ^Machine
+
+@(private)
+t0_instance :: proc(a, b: Value, which: string, nargs: int) -> (Value, bool) {
+	m := cur_machine
+	if m == nil do return nil, false
+	ca, ok := a.(^Ctor_V)
+	if !ok do return nil, false
+	tn := m.ctor_types[ca.name]
+	if nargs == 2 {
+		cb, okb := b.(^Ctor_V)
+		if !okb || m.ctor_types[cb.name] != tn do return nil, false
+	}
+	decl, has := m.fns[fmt.tprintf("%s.%s", tn, which)]
+	if !has || len(decl.params) != nargs do return nil, false
+	env := new_env(m, m.globals, m.root_caps)
+	env_define(env, decl.params[0].name, a)
+	if nargs == 2 do env_define(env, decl.params[1].name, b)
+	return run(m, decl.body, env, nil)
+}
+
+@(private)
+t0_show :: proc(v: Value) -> (string, bool) {
+	r, ok := t0_instance(v, nil, "show", 1)
+	if !ok do return "", cur_machine != nil && cur_machine.defect != nil
+	s, _ := r.(string)
+	return s, true
+}
+
+@(private)
+t0_compare :: proc(a, b: Value) -> (int, bool) {
+	r, ok := t0_instance(a, b, "compare", 2)
+	if !ok do return 0, false
+	n, _ := r.(i64)
+	return int(n), true
+}
+
+@(private)
+t0_eq :: proc(a, b: Value) -> (bool, bool) {
+	if r, ok := t0_instance(a, b, "eq", 2); ok {
+		x, _ := r.(bool)
+		return x, true
+	}
+	if c, ok := t0_compare(a, b); ok do return c == 0, true
+	return false, false
+}
+
 machine_init :: proc(m: ^Machine, modules: []^syntax.Module, ctor_arity: map[string]int, file_prefix: map[int]string = nil) {
+	cur_machine = m
+	t0_show_hook = t0_show
+	t0_compare_hook = t0_compare
+	t0_eq_hook = t0_eq
 	m.out = strings.builder_make()
 	m.fuel = -1
 	m.ctors = ctor_arity

@@ -153,4 +153,9 @@ Program :: struct {
 	shapes:   Shapes,
 	strings:  map[string]Val, // interned string constants
 	types:    map[string]Type_Meta, // declared types, for state migration on reload (§11.4)
+	instances: map[string]Instance_Fns, // hand-written show/compare/eq of variant types (§3.8)
+}
+
+Instance_Fns :: struct {
+	show, compare, eq: int, // function ids, or -1
 }
