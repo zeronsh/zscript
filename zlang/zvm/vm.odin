@@ -1353,6 +1353,12 @@ builtin_arity :: proc(name: string) -> int {
 		return 3
 	case "json_parse", "json_encode", "json_quote", "json_num":
 		return 1
+	case "url_encode", "url_parse", "csv_parse":
+		return 1
+	case "digest", "ct_equal", "url_decode":
+		return 2
+	case "hmac_digest":
+		return 3
 	case "bytes_len", "bytes_to_list", "utf8_valid", "bytes_hex", "bytes_unhex", "bytes_of_list":
 		return 1
 	case "bytes_get", "base64_enc", "base64_dec", "f64_to_bytes":
@@ -1608,6 +1614,32 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		return vfloat(x), true
 	case "f64_to_bytes":
 		return vstr(native.f64_to_bytes(args[0].f, args[1].b, context.temp_allocator)), true
+	case "digest":
+		return vstr(native.digest(as_str(args[0]), args[1].i, context.temp_allocator)), true
+	case "hmac_digest":
+		return vstr(native.hmac_digest(as_str(args[0]), as_str(args[1]), args[2].i, context.temp_allocator)), true
+	case "ct_equal":
+		return vbool(native.equal_constant_time(as_str(args[0]), as_str(args[1]))), true
+	case "url_encode":
+		return vstr(native.url_encode(as_str(args[0]), context.temp_allocator)), true
+	case "url_decode":
+		r, ok := native.url_decode(as_str(args[0]), args[1].b, context.temp_allocator)
+		if !ok do return ctor_val(vm, "Option.None"), true
+		return ctor_val(vm, "Option.Some", vstr(r)), true
+	case "url_parse":
+		u, ok := native.url_parse(as_str(args[0]))
+		if !ok do return ctor_val(vm, "Option.None"), true
+		return ctor_val(vm, "Option.Some", ctor_val(vm, "UrlData.UrlData", vstr(u.scheme), vstr(u.user), vstr(u.host), vint(u.port), vstr(u.path), vstr(u.query), vstr(u.fragment))), true
+	case "csv_parse":
+		rows, ok, at := native.csv_parse(as_str(args[0]), context.temp_allocator)
+		if !ok do return ctor_val(vm, "Result.Err", ctor_val(vm, "CsvError.UnterminatedQuote", vint(i64(at)))), true
+		out := gc_vals(len(rows))
+		for r, i in rows {
+			fs := gc_vals(len(r))
+			for f, j in r do fs[j] = vstr(f)
+			out[i] = new_list(fs)
+		}
+		return ctor_val(vm, "Result.Ok", new_list(out)), true
 	case "json_parse":
 		node, msg, at := native.json_parse(as_str(args[0]), context.temp_allocator)
 		if msg != "" do return ctor_val(vm, "Result.Err", ctor_val(vm, "JsonError.JsonSyntax", vstr(msg), vint(i64(at)))), true

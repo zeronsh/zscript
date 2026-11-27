@@ -170,6 +170,7 @@ native_io :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 		switch op {
 		case "int":   return vint(native.random_int(args[0].i, args[1].i)), true
 		case "float": return vfloat(native.random_float()), true
+		case "secureBytes": return ctor_val(vm, "Bytes.BytesData", vstr(native.secure_bytes(args[0].i, context.temp_allocator))), true
 		}
 	case "Clock":
 		switch op {

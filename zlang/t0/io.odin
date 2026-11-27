@@ -171,6 +171,7 @@ native_io :: proc(effect, op: string, args: []Value) -> (Value, bool) {
 		switch op {
 		case "int":   return native.random_int(args[0].(i64), args[1].(i64)), true
 		case "float": return native.random_float(), true
+		case "secureBytes": return ctor("Bytes.BytesData", native.secure_bytes(args[0].(i64))), true
 		}
 	case "Clock":
 		switch op {

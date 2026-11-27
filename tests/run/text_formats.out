@@ -1,0 +1,22 @@
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+a9993e364706816aba3e25717850c26c9cd0d89d
+cf83e1357eefb8bd
+f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8
+true
+16
+true
+Some({ fragment: "frag", host: "example.org", path: "/a/b", port: Some(8443), query: "q=1&r=two", scheme: "https", user: "ada" })
+Some({ fragment: "", host: "[::1]", path: "/", port: Some(80), query: "", scheme: "http", user: "" })
+None
+a%20b%26c%2F%C3%A9
+Some("a b&c")
+None
+page=2&q=zl%20lang
+Map { "a" => "1", "b" => "two words", "c" => "&", "d" => "" }
+[["name", "note"], ["ada", "hello, \"world\""], ["bob", "two\nlines"]]
+[Map { "id" => "1", "name" => "ada" }, Map { "id" => "2", "name" => "bob" }]
+a,"b,c"
+"q""x","line
+break"
+
+unterminated quote at 2

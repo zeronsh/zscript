@@ -22,6 +22,12 @@ builtin_arity :: proc(name: string) -> int {
 		return 3
 	case "json_parse", "json_encode", "json_quote", "json_num":
 		return 1
+	case "url_encode", "url_parse", "csv_parse":
+		return 1
+	case "digest", "ct_equal", "url_decode":
+		return 2
+	case "hmac_digest":
+		return 3
 	case "bytes_len", "bytes_to_list", "utf8_valid", "bytes_hex", "bytes_unhex", "bytes_of_list":
 		return 1
 	case "bytes_get", "base64_enc", "base64_dec", "f64_to_bytes":
@@ -123,6 +129,36 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 		return x, true
 	case "f64_to_bytes":
 		return native.f64_to_bytes(args[0].(f64), args[1].(bool)), true
+	case "digest":
+		return native.digest(args[0].(string), args[1].(i64)), true
+	case "hmac_digest":
+		return native.hmac_digest(args[0].(string), args[1].(string), args[2].(i64)), true
+	case "ct_equal":
+		return native.equal_constant_time(args[0].(string), args[1].(string)), true
+	case "url_encode":
+		return native.url_encode(args[0].(string)), true
+	case "url_decode":
+		r, ok := native.url_decode(args[0].(string), args[1].(bool))
+		if !ok do return ctor("Option.None"), true
+		return ctor("Option.Some", r), true
+	case "url_parse":
+		u, ok := native.url_parse(args[0].(string))
+		if !ok do return ctor("Option.None"), true
+		return ctor("Option.Some", ctor("UrlData.UrlData", u.scheme, u.user, u.host, u.port, u.path, u.query, u.fragment)), true
+	case "csv_parse":
+		rows, ok, at := native.csv_parse(args[0].(string))
+		if !ok do return ctor("Result.Err", ctor("CsvError.UnterminatedQuote", i64(at))), true
+		out := new(List_V)
+		items := make([]Value, len(rows))
+		for r, i in rows {
+			l := new(List_V)
+			fs := make([]Value, len(r))
+			for f, j in r do fs[j] = f
+			l.items = fs
+			items[i] = l
+		}
+		out.items = items
+		return ctor("Result.Ok", out), true
 	case "json_parse":
 		node, msg, at := native.json_parse(args[0].(string))
 		if msg != "" do return ctor("Result.Err", ctor("JsonError.JsonSyntax", msg, i64(at))), true

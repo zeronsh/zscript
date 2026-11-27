@@ -1,0 +1,24 @@
+-- Crypto (published test vectors), Url and Csv (spec §20.3), identical in both engines.
+fn main()
+    print(Crypto.sha256("abc".toBytes()).toHex())
+    print(Crypto.sha1("abc".toBytes()).toHex())
+    print(Crypto.sha512("".toBytes()).toHex().slice(0, 16))
+    print(Crypto.hmacSha256("key".toBytes(), "The quick brown fox jumps over the lazy dog".toBytes()).toHex())
+    print(Crypto.equal("a".toBytes(), "a".toBytes()))
+    print(Crypto.randomBytes(16).len())
+    print(Random.seeded(3) do Crypto.randomBytes(4) end == Random.seeded(3) do Crypto.randomBytes(4) end)
+    print(Url.parse("https://ada@example.org:8443/a/b?q=1&r=two#frag"))
+    print(Url.parse("http://[::1]:80/"))
+    print(Url.parse("not a url"))
+    print(Url.encode("a b&c/é"))
+    print(Url.decode("a%20b%26c"))
+    print(Url.decode("%zz"))
+    print(Url.query(Map.new().set("q", "zl lang").set("page", "2")))
+    print(Url.parseQuery("a=1&b=two+words&c=%26&d"))
+    print(Csv.parse("name,note\nada,\"hello, \"\"world\"\"\"\r\nbob,\"two\nlines\"\n"))
+    print(Csv.records("id,name\n1,ada\n2,bob\n"))
+    print(Csv.write([["a", "b,c"], ["q\"x", "line\nbreak"]]))
+    handle print(Csv.parse("a,\"open")) with
+        fn Fail.raise(UnterminatedQuote(at)) print("unterminated quote at {at}") end
+    end
+end

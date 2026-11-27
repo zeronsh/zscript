@@ -152,6 +152,7 @@ end
 effect Random
     int(lo: Int, hi: Int) -> Int
     float() -> Float
+    secureBytes(n: Int) -> Bytes
 end
 
 --- A uniformly random `Bool`.
@@ -172,6 +173,9 @@ handler Seeded(seed: Int): Random
     end
     fn float()
         (splitmixNext(state) >>> 11).toFloat() / 9007199254740992.0
+    end
+    fn secureBytes(n)
+        Bytes.fromList((0..n).toList().map(_ => splitmixNext(state) & 0xff)) -- deterministic: for tests only
     end
 end
 
@@ -468,6 +472,113 @@ fn Json.isNull(j) -> Bool
     match j with
         Null then true
         _ then false
+    end
+end
+
+-- ------------------------------------------------------------------ digests (spec §20.3)
+
+--- SHA-256 of the bytes: `Crypto.sha256("abc".toBytes()).toHex()`.
+fn Crypto.sha256(data: Bytes) -> Bytes BytesData(digest(_raw(data), 1)) end
+
+fn Crypto.sha512(data: Bytes) -> Bytes BytesData(digest(_raw(data), 2)) end
+--- SHA-1, for protocols that require it (Git object names); never for security.
+fn Crypto.sha1(data: Bytes) -> Bytes BytesData(digest(_raw(data), 3)) end
+--- HMAC-SHA-256 of `message` under `key`.
+fn Crypto.hmacSha256(key: Bytes, message: Bytes) -> Bytes BytesData(hmac_digest(_raw(key), _raw(message), 1)) end
+--- Compares in time that doesn't depend on where the bytes differ (for MACs and tokens).
+fn Crypto.equal(a: Bytes, b: Bytes) -> Bool ct_equal(_raw(a), _raw(b)) end
+--- `n` bytes from the operating system's secure generator, for keys and tokens.
+fn Crypto.randomBytes(n: Int) -> Bytes ! {Random} Random.secureBytes(n) end
+
+-- ------------------------------------------------------------------ URLs (spec §20.3)
+
+--- The parts of `scheme://user@host:port/path?query#fragment`; absent parts are `""`.
+type Url = { scheme: String, user: String, host: String, port: Option<Int>, path: String, query: String, fragment: String }
+
+type UrlData
+    UrlData(String, String, String, Int, String, String, String)
+end
+
+--- Splits a URL into its parts, or `None` without a `scheme://`.
+fn Url.parse(s: String) -> Option<Url>
+    url_parse(s).map(d => _url(d))
+end
+
+fn _url(d: UrlData) -> Url
+    match d with
+        UrlData(scheme, user, host, port, path, query, fragment) then
+            p = if port < 0 then None else Some(port) end
+            { scheme: scheme, user: user, host: host, port: p, path: path, query: query, fragment: fragment }
+    end
+end
+
+--- Percent-encodes everything except letters, digits and `-._~`, for a path segment or a
+--- query value: `Url.encode("a b&c")` is `"a%20b%26c"`.
+fn Url.encode(s: String) -> String url_encode(s) end
+--- Decodes `%XX` escapes, or `None` for a malformed one.
+fn Url.decode(s: String) -> Option<String> url_decode(s, false) end
+
+--- A query string from a map: `Url.query(Map.new().set("q", "zl lang"))` is `"q=zl%20lang"`.
+fn Url.query(params: Map<String, String>) -> String
+    params.entries().map(e => url_encode(e._0) ++ "=" ++ url_encode(e._1)).join("&")
+end
+
+--- The pairs of a query string (`+` is a space); a malformed pair is skipped.
+fn Url.parseQuery(q: String) -> Map<String, String>
+    q.split("&").filter(p => p != "").fold(Map.new(), (m, p) => _queryPair(m, p))
+end
+
+fn _queryPair(m: Map<String, String>, p: String) -> Map<String, String>
+    kv = match p.indexOf("=") with
+        Some(i) then (p.slice(0, i), p.slice(i + 1, p.len()))
+        None then (p, "")
+    end
+    k = kv._0
+    v = kv._1
+    match url_decode(k, true) with
+        Some(dk) then
+            match url_decode(v, true) with
+                Some(dv) then m.set(dk, dv)
+                None then m
+            end
+        None then m
+    end
+end
+
+-- ------------------------------------------------------------------ CSV (spec §20.3)
+
+--- Why text isn't CSV: an unterminated quote at a byte offset.
+type CsvError
+    UnterminatedQuote(Int)
+end
+
+--- Rows of fields (RFC 4180): quoted fields may hold commas, `""` quotes and line breaks.
+fn Csv.parse(text: String) -> List<List<String>> ! {Fail<CsvError>}
+    match csv_parse(text) with
+        Ok(rows) then rows
+        Err(e) then fail(e)
+    end
+end
+
+--- One map per row after the header, keyed by the header's fields.
+fn Csv.records(text: String) -> List<Map<String, String>> ! {Fail<CsvError>}
+    rows = Csv.parse(text)
+    match rows with
+        [] then []
+        [header, ...body] then body.map(r => Map.fromList(header.zip(r)))
+    end
+end
+
+--- CSV text for rows, quoting fields that need it, with `\n` line endings.
+fn Csv.write(rows: List<List<String>>) -> String
+    rows.map(r => r.map(f => _csvField(f)).join(",") ++ "\n").join("")
+end
+
+fn _csvField(f: String) -> String
+    if f.contains(",") or f.contains("\"") or f.contains("\n") or f.contains("\r") then
+        "\"" ++ f.replace("\"", "\"\"") ++ "\""
+    else
+        f
     end
 end
 
