@@ -1,0 +1,19 @@
+-- Random (spec §20.2): seeded streams are identical on every run and both engines; hex literals are 64-bit patterns.
+fn sample()
+    [Random.int(0, 100), Random.int(0, 100), Random.int(-5, 5)]
+end
+
+fn main()
+    print(0xffff_ffff_ffff_ffff)
+    a = Random.seeded(42) do sample() end
+    b = Random.seeded(42) do sample() end
+    print(a == b)
+    print(a)
+    print(Random.seeded(7) do [1, 2, 3, 4, 5].shuffle() end)
+    print(Random.seeded(7) do "{Random.float():.6} {Random.bool()}" end)
+    r = Random.int(10, 20)
+    print(r >= 10 and r < 20)
+    print([1, 2, 3].choose().isSome())
+    print([].choose())
+    Random.seeded(1) do print("other effects pass through: {Random.int(0, 10)}") end
+end

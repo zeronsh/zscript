@@ -156,6 +156,11 @@ native_io :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 			case .Failed:        return ctor_val(vm, "Result.Err", ctor_val(vm, "ProcessError.SpawnFailed", vstr(strings.concatenate({cmd, ": ", r.msg}, context.temp_allocator)))), true
 			}
 		}
+	case "Random":
+		switch op {
+		case "int":   return vint(native.random_int(args[0].i, args[1].i)), true
+		case "float": return vfloat(native.random_float()), true
+		}
 	case "Clock":
 		switch op {
 		case "now":       return ctor_val(vm, "Time.Time", vint(time.to_unix_nanoseconds(time.now()))), true

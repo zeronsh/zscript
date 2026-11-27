@@ -1219,6 +1219,14 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 		advance(p)
 		s, _ := strings.replace_all(text(p, t), "_", "", context.temp_allocator)
 		v, ok := strconv.parse_i64(s)
+		if !ok && len(s) > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'b' || s[1] == 'o') {
+			// a hex, binary or octal literal is a 64-bit pattern: 0xffff_ffff_ffff_ffff is -1,
+			// as in Java (spec §2.1); a decimal literal must fit in `Int`
+			if u, uok := strconv.parse_u64(s); uok {
+				v = i64(u)
+				ok = true
+			}
+		}
 		if !ok do diag.error(p.sink, "Z0106", t.span, "integer literal does not fit in 64 bits")
 		return new_expr(t.span, Int_E{value = v})
 	case .Float:

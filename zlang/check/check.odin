@@ -195,7 +195,7 @@ Checker :: struct {
 
 SPAWN_EFFECT :: "Spawn"
 
-ROOT_EFFECTS := []string{"Console", "Stderr", "Stdin", "Clock", "Async", "Spawn", "Fs", "Env", "UiCells", "Process"}
+ROOT_EFFECTS := []string{"Console", "Stderr", "Stdin", "Clock", "Async", "Spawn", "Fs", "Env", "UiCells", "Process", "Random"}
 
 // Root effects that `zl run` grants only when named in `--allow` (spec §20.2): new authority
 // over the machine, not over the program's own streams and files.

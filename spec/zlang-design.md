@@ -198,7 +198,7 @@ Every feature has a defined cost when it is unused, when it is statically resolv
 
 **Shebang.** If a file begins with `#!`, the first line is ignored, so `#!/usr/bin/env zl` makes a script executable. This applies only at byte 0, so it can't be confused with an attribute (`#name` always starts a later line).
 
-**Number literals.** Decimal `42`, hexadecimal `0xff`, binary `0b1010` and octal `0o755`, with `_` between digits as a separator (`1_000_000`, `0xffff_0000`). A float has digits on both sides of the point and an optional exponent: `1.5`, `2.0e-3`, `6e23`. `.5` and `5.` are not literals, because `5.abs()` is a method call. A literal outside the range of `Int` is a compile-time error (Z0106), never a silent wrap.
+**Number literals.** Decimal `42`, hexadecimal `0xff`, binary `0b1010` and octal `0o755`, with `_` between digits as a separator (`1_000_000`, `0xffff_0000`). A float has digits on both sides of the point and an optional exponent: `1.5`, `2.0e-3`, `6e23`. `.5` and `5.` are not literals, because `5.abs()` is a method call. A hexadecimal, binary or octal literal denotes a 64-bit pattern, so `0xffff_ffff_ffff_ffff` is `-1` and hash constants such as `0x9e37_79b9_7f4a_7c15` are written as published (Java's rule); a decimal literal outside the range of `Int` is a compile-time error (Z0106), never a silent wrap.
 
 **String literals.** `"…"` with the escapes `\n \t \r \0 \\ \" \{ \}` and `\u{1F600}` (one to six hex digits naming a Unicode scalar). `\{` writes a literal brace, since `{` starts an interpolation. Any other escape is an error (Z0126) whose fix names the intended escape. `'''…'''` raw strings have no escapes and no interpolation (§2.8).
 

@@ -326,7 +326,7 @@ vm_init :: proc(vm: ^VM, p: ^Program, slots_of: ^VM = nil) {
 	async := gc_new(Inst, .Inst)
 	async^ = Inst{effect = "Async", native = true}
 	vm.root_caps = push_cap(push_cap(nil, "Console", console), "Async", async)
-	for name in ([]string{"Spawn", "Fs", "Env", "UiCells", "Stderr", "Stdin", "Clock", "Process"}) {
+	for name in ([]string{"Spawn", "Fs", "Env", "UiCells", "Stderr", "Stdin", "Clock", "Process", "Random"}) {
 		inst := gc_new(Inst, .Inst)
 		inst^ = Inst{effect = name, native = true}
 		vm.root_caps = push_cap(vm.root_caps, name, inst)
@@ -1619,7 +1619,7 @@ native_op :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 		fail(vm, EXIT, "%d", args[0].i)
 		return UNIT, false
 	}
-	if effect == "Fs" || effect == "Env" || effect == "Stdin" || effect == "Clock" || effect == "Process" {
+	if effect == "Fs" || effect == "Env" || effect == "Stdin" || effect == "Clock" || effect == "Process" || effect == "Random" {
 		// an input from outside: replayed from a recording, or performed and recorded
 		if vm.replaying do return replay_next(vm, effect, op, args)
 		v, ok := native_io(vm, effect, op, args)

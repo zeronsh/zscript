@@ -144,6 +144,60 @@ type RunData
     RunData(Int, String, String)
 end
 
+--- Randomness (spec §20.2). The runtime's handler is xoshiro256** seeded from the OS, and
+--- every result is recorded by `--trace`; `Random.seeded(n) do ... end` is reproducible.
+--- Not for secrets.
+effect Random
+    int(lo: Int, hi: Int) -> Int
+    float() -> Float
+end
+
+--- A uniformly random `Bool`.
+fn Random.bool() -> Bool ! {Random}
+    Random.int(0, 2) == 1
+end
+
+--- Runs `body` with a deterministic generator (SplitMix64) seeded with `seed`, so tests and
+--- simulations see the same numbers on every run and on both engines.
+fn Random.seeded(seed: Int, body: () -> a ! {Random}) -> a
+    handle body() with Seeded(seed) end
+end
+
+handler Seeded(seed: Int): Random
+    state = Ref.new(seed)
+    fn int(lo, hi)
+        if hi <= lo then lo else lo + uniformBelow(state, hi - lo) end
+    end
+    fn float()
+        (splitmixNext(state) >>> 11).toFloat() / 9007199254740992.0
+    end
+end
+
+-- A uniform value in [0, n) from 63-bit draws, rejecting the biased tail.
+fn uniformBelow(state: Ref<Int>, n: Int) -> Int
+    r = splitmixNext(state) >>> 1
+    limit = Int.maxValue - Int.maxValue % n
+    if r < limit then r % n else uniformBelow(state, n) end
+end
+
+fn splitmixNext(state: Ref<Int>) -> Int
+    s = state.get() +% 0x9e37_79b9_7f4a_7c15
+    state.set(s)
+    z = (s ^ (s >>> 30)) *% 0xbf58_476d_1ce4_e5b9
+    z2 = (z ^ (z >>> 27)) *% 0x94d0_49bb_1331_11eb
+    z2 ^ (z2 >>> 31)
+end
+
+--- The list in a random order.
+fn List.shuffle(xs: List<a>) -> List<a> ! {Random}
+    xs.map(x => (Random.float(), x)).sortBy(p => p._0).map(p => p._1)
+end
+
+--- A random element, or `None` for an empty list.
+fn List.choose(xs: List<a>) -> Option<a> ! {Random}
+    if xs.isEmpty() then None else Some(xs[Random.int(0, xs.len())]) end
+end
+
 --- What a path names.
 type FileKind
     RegularFile
