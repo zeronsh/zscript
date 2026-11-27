@@ -10,4 +10,4 @@ true
 16
 true
 tab:	| brace: {x} | smile: 😀 | quote: "q" | slash: \
-Map { "a" => [4] }
+["a": [4]]

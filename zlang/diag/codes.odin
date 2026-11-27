@@ -184,6 +184,9 @@ must be followed by code in the same block:
         f.readLine()
     end
 With nothing after it, call the function directly: withFile(path) do |f| ... end.`},
+	{"Z0129", "map literal in braces", `A map literal is written with brackets: ["ann": 3, "bob": 9], and [:] is the
+empty map. Braces hold a record, whose field names are unquoted: { name: "Ada", age: 36 }.
+A key may be any expression: [user.id: user].`},
 	{"Z0453", "main returns a value", `main returns Unit, or an Int that becomes the process's exit status (spec
 §20.1). It may also raise: an error that reaches the top is printed to stderr
 and the exit status is 1.

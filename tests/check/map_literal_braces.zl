@@ -1,0 +1,6 @@
+-- expect-codes: Z0129
+-- A braced map (Python's dict, a JSON object) is Z0129 with a fix to the bracket literal.
+fn main()
+    scores = {"ann": 3, "bob": 9}
+    print(scores)
+end

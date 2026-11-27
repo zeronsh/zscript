@@ -897,10 +897,18 @@ foreign_statement :: proc(p: ^Parser) -> bool {
 			k += 1
 		}
 		if last >= 0 {
-			eol := int(p.toks[last].span.hi - p.base)
-			for eol < len(p.src) && p.src[eol] != '\n' do eol += 1
-			body_indent := indent_text(p, p.toks[as_at + 3 + 1 < len(p.toks) ? first_body_tok(p, as_at + 3) : last])
-			append(&f.edits, diag.Edit{Span{u32(eol) + p.base, u32(eol) + p.base}, fmt.tprintf("\n%s%s.close()", body_indent, text(p, name))})
+			body_indent := indent_text(p, p.toks[first_body_tok(p, as_at + 3)])
+			if k < len(p.toks) && p.toks[k].kind != .EOF {
+				// at the start of the line after the body: after any `end` a nested Python block
+				// gets there (`zl fix` applies that edit and this one in separate passes)
+				ls := int(p.toks[k].span.lo - p.base)
+				for ls > 0 && p.src[ls - 1] != '\n' do ls -= 1
+				append(&f.edits, diag.Edit{Span{u32(ls) + p.base, u32(ls) + p.base}, fmt.tprintf("%s%s.close()\n", body_indent, text(p, name))})
+			} else {
+				eol := int(p.toks[last].span.hi - p.base)
+				for eol < len(p.src) && p.src[eol] != '\n' do eol += 1
+				append(&f.edits, diag.Edit{Span{u32(eol) + p.base, u32(eol) + p.base}, fmt.tprintf("\n%s%s.close()", body_indent, text(p, name))})
+			}
 			d.fixes[len(d.fixes) - 1] = f
 			at := k < len(p.toks) ? p.toks[k].span.lo : max(u32)
 			append(&p.with_closes, With_Close{at = at, name = text(p, name), span = name.span, depth = p.block_depth})
@@ -1275,11 +1283,40 @@ parse_stmt :: proc(p: ^Parser) -> Stmt {
 			return l
 		}
 	}
+	start := p.pos
 	e := parse_expr(p)
 	if at(p, .Assign) {
 		eq := advance(p)
 		v := parse_expr(p)
 		return desugar_assign(p, e, v, eq.span)
+	}
+	#partial switch peek(p).kind {
+	case .PlusAssign, .MinusAssign, .StarAssign, .SlashAssign:
+		// `counts[k] += 1`, `p.x -= dx`: the target written out, `counts[k] = counts[k] + 1`
+		_, is_index := e.v.(Index_E)
+		_, is_field := e.v.(Field_E)
+		if !is_index && !is_field do break
+		opt := advance(p)
+		opch := "+"
+		op := Tok.Plus
+		#partial switch opt.kind {
+		case .MinusAssign: opch = "-"; op = .Minus
+		case .StarAssign:  opch = "*"; op = .Star
+		case .SlashAssign: opch = "/"; op = .Slash
+		}
+		target := p.src[e.span.lo - p.base:e.span.hi - p.base]
+		d := diag.error(p.sink, "Z0103", opt.span, "Zlang has no `%s=`; write the assignment out", opch)
+		diag.with_fix(d, fmt.tprintf("write `%s = %s %s ...`", target, target, opch), opt.span, fmt.tprintf("= %s %s", target, opch))
+		rhs := parse_expr(p)
+		// the target again, as the value read (its own nodes: the checker annotates them)
+		after := p.pos
+		marks := len(p.sink.diags)
+		p.pos = start
+		read := parse_expr(p)
+		resize(&p.sink.diags, marks)
+		p.pos = after
+		v := new_expr(diag.span_join(e.span, rhs.span), Binary_E{op = op, lhs = read, rhs = rhs})
+		return desugar_assign(p, e, v, opt.span)
 	}
 	return e
 }
@@ -1977,9 +2014,16 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 		advance(p)
 		l := List_E{}
 		skip_nl(p)
+		if at(p, .Colon) && peek(p, 1).kind == .RBracket {
+			// `[:]`: the empty map
+			advance(p)
+			e := advance(p)
+			return map_literal(p, diag.span_join(t.span, e.span), nil, nil)
+		}
 		for !at(p, .RBracket) && !at(p, .EOF) {
 			append(&l.elems, parse_expr(p))
 			skip_nl(p)
+			if len(l.elems) == 1 && at(p, .Colon) do return map_entries(p, t.span, l.elems[0], .RBracket)
 			if len(l.elems) == 1 && at(p, .Ident) && text(p, peek(p)) == "for" && peek(p, 1).kind == .Ident {
 				return comprehension(p, t, l.elems[0])
 			}
@@ -2032,6 +2076,12 @@ parse_record :: proc(p: ^Parser) -> ^Expr {
 	start := advance(p)
 	r := Record_E{}
 	skip_nl(p)
+	if k := peek(p).kind; (k == .String || k == .Int || k == .Float) && peek(p, 1).kind == .Colon {
+		// `{"a": 1}` (Python's dict, a JSON object): a map is `["a": 1]`; a record's field
+		// names are not quoted
+		key := parse_expr(p)
+		return map_entries(p, start.span, key, .RBrace)
+	}
 	for !at(p, .RBrace) && !at(p, .EOF) {
 		if accept(p, .Ellipsis) {
 			if r.spread != nil || len(r.fields) > 0 {
@@ -2059,6 +2109,55 @@ parse_record :: proc(p: ^Parser) -> ^Expr {
 	}
 	e := expect(p, .RBrace, "to close the record")
 	return new_expr(diag.span_join(start.span, e.span), r)
+}
+
+// A map literal's entries after its first key, up to `close` (`]`, or the `}` of a dict
+// written with braces, which is reported with the fix to brackets).
+@(private)
+map_entries :: proc(p: ^Parser, open: Span, first: ^Expr, close: Tok) -> ^Expr {
+	keys := make([dynamic]^Expr)
+	vals := make([dynamic]^Expr)
+	key := first
+	for {
+		expect(p, .Colon, "between a map key and its value (`[key: value]`)")
+		skip_nl(p)
+		append(&keys, key)
+		append(&vals, parse_expr(p))
+		skip_nl(p)
+		if !accept(p, .Comma) do break
+		skip_nl(p)
+		if at(p, close) || at(p, .EOF) do break
+		key = parse_expr(p)
+		skip_nl(p)
+	}
+	e := expect(p, close, close == .RBracket ? "to close the map" : "to close the map (written `[…]`)")
+	span := diag.span_join(open, e.span)
+	if close == .RBrace {
+		d := diag.error(p.sink, "Z0129", span, "a map literal is written with brackets: `[\"key\": value]`")
+		diag.with_help(d, "braces hold a record, whose field names are unquoted: `{ name: \"Ada\" }`")
+		f := diag.Fix{title = "write `[…]`", applicability = .Machine}
+		append(&f.edits, diag.Edit{Span{open.lo, open.lo + 1}, "["}, diag.Edit{Span{e.span.hi - 1, e.span.hi}, "]"})
+		append(&d.fixes, f)
+	}
+	return map_literal(p, span, keys[:], vals[:])
+}
+
+// `[k: v, …]` is `Map.fromList([(k, v), …])`; `[:]` is `Map.new()`.
+@(private)
+map_literal :: proc(p: ^Parser, span: Span, keys, vals: []^Expr) -> ^Expr {
+	m := new_expr(span, Ident_E{name = "Map"})
+	if len(keys) == 0 {
+		return new_expr(span, Call_E{callee = new_expr(span, Field_E{object = m, name = "new", name_span = span})})
+	}
+	pairs := List_E{}
+	for k, i in keys {
+		r := Record_E{}
+		append(&r.fields, Field_Init{name = "_0", span = k.span, value = k}, Field_Init{name = "_1", span = vals[i].span, value = vals[i]})
+		append(&pairs.elems, new_expr(diag.span_join(k.span, vals[i].span), r))
+	}
+	c := Call_E{callee = new_expr(span, Field_E{object = m, name = "fromList", name_span = span})}
+	append(&c.args, new_expr(span, pairs))
+	return new_expr(span, c)
 }
 
 @(private)

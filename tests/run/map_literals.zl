@@ -1,0 +1,20 @@
+-- Map literals (spec §3.5): `[key: value]`, any expression as a key, `[:]` for the empty map,
+-- across lines with a trailing comma; maps print in the same form.
+fn main()
+    ages = ["ann": 3, "bob": 9]
+    empty: Map<String, Int> = [:]
+    k = "cy"
+    more = [k: 5, "dee": 1 + 1]
+    byId = [
+        1: "one",
+        2: "two",
+    ]
+    nested = ["xs": [1, 2], "ys": []]
+    print(ages)
+    print(empty)
+    print(more)
+    print(byId.get(2))
+    print(nested)
+    print(ages["bob"] + more["dee"])
+    print(ages.set("eve", 1).len())
+end

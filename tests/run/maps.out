@@ -1,8 +1,8 @@
-Map { "a" => 1, "b" => 2, "c" => 3 }
+["a": 1, "b": 2, "c": 3]
 Some(1)
 None
 3 2 ["a", "c"] true false
-Map { "and" => 2, "bat" => 1, "cat" => 1, "hat" => 1, "the" => 3 }
+["and": 2, "bat": 1, "cat": 1, "hat": 1, "the": 3]
 200 Some(0) [0, 1, 2, 3, 4]
 50 [150, 151, 152] 200
 true

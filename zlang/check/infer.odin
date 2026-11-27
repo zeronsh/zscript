@@ -812,6 +812,26 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 			name = cv.name
 		}
 		if foreign_append(c, e, v, name) do return infer_call(c, e, v, expected)
+		if name == "sorted" && len(v.args) == 2 && lookup_local(c, name) == nil {
+			// `sorted(xs, key=f, reverse=True)` (Python): `xs.sort(key: f, …)`, which is
+			// rewritten in turn (into `sortBy`)
+			if _, isr := v.args[1].v.(syntax.Record_E); isr {
+				if _, _, ok := resolve_global(c, name); !ok {
+					obj := v.args[0]
+					recv := expr_text(c, obj)
+					#partial switch _ in obj.v {
+					case syntax.Ident_E, syntax.Call_E, syntax.Field_E, syntax.List_E, syntax.Index_E:
+					case: recv = fmt.tprintf("(%s)", recv)
+					}
+					repl := fmt.tprintf("%s.sort(%s)", recv, expr_text(c, v.args[1]))
+					d := rerr(c, "Z0201", v.callee.span, "unknown name `sorted`: Zlang writes `%s`", repl)
+					diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Machine)
+					v.callee = syntax.new_expr(v.callee.span, syntax.Field_E{object = obj, name = "sort", name_span = v.callee.span})
+					ordered_remove(&v.args, 0)
+					return infer_call(c, e, v, expected)
+				}
+			}
+		}
 		if foreign_free_call(c, e, v, name) do return c.s.t_error
 		if foreign_open(c, e, v, name) do return infer(c, e, expected)
 		if l := lookup_local(c, name); l != nil {

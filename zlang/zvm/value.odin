@@ -202,18 +202,19 @@ write_val :: proc(b: ^strings.Builder, v: Val, top: bool) {
 	case .Ctor:
 		if is_map(v) {
 			es := map_entries(v)
+			// the literal's own form, `["a": 1]` (`[:]` when empty)
 			if len(es) == 0 {
-				strings.write_string(b, "Map {}")
+				strings.write_string(b, "[:]")
 				return
 			}
-			strings.write_string(b, "Map { ")
+			strings.write_byte(b, '[')
 			for i := 0; i < len(es); i += 2 {
 				if i > 0 do strings.write_string(b, ", ")
 				write_val(b, es[i], false)
-				strings.write_string(b, " => ")
+				strings.write_string(b, ": ")
 				write_val(b, es[i + 1], false)
 			}
-			strings.write_string(b, " }")
+			strings.write_byte(b, ']')
 			return
 		}
 		c := as_ctor(v)
@@ -439,16 +440,20 @@ write_pretty :: proc(b: ^strings.Builder, v: Val, indent: int) {
 	case .Ctor:
 		if is_map(v) {
 			es := map_entries(v)
-			strings.write_string(b, "Map {\n")
+			if len(es) == 0 {
+				strings.write_string(b, "[:]")
+				return
+			}
+			strings.write_string(b, "[\n")
 			for i := 0; i < len(es); i += 2 {
 				pad(b, inner)
 				write_val(b, es[i], false)
-				strings.write_string(b, " => ")
+				strings.write_string(b, ": ")
 				write_pretty(b, es[i + 1], inner)
 				strings.write_string(b, ",\n")
 			}
 			pad(b, indent)
-			strings.write_byte(b, '}')
+			strings.write_byte(b, ']')
 			return
 		}
 		c := as_ctor(v)

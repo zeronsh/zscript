@@ -13,9 +13,9 @@ a%20b%26c%2F%C3%A9
 Some("a b&c")
 None
 page=2&q=zl%20lang
-Map { "a" => "1", "b" => "two words", "c" => "&", "d" => "" }
+["a": "1", "b": "two words", "c": "&", "d": ""]
 [["name", "note"], ["ada", "hello, \"world\""], ["bob", "two\nlines"]]
-[Map { "id" => "1", "name" => "ada" }, Map { "id" => "2", "name" => "bob" }]
+[["id": "1", "name": "ada"], ["id": "2", "name": "bob"]]
 a,"b,c"
 "q""x","line
 break"

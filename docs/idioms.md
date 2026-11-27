@@ -106,8 +106,8 @@ r.orFail()                                   -- Result to typed Fail: ! {Fail<E>
 min(a, b)  max(a, b)                         -- any ordered values
 "Hello, {name}! You have {n} messages."   -- text is built by interpolation
 
-m = Map.new().set("a", 1)                  -- sorted map with value semantics
-m.get("a")  m.has("a")  m.remove("a")  m.len()  m.keys()  m.values()  m.entries()
+m = ["a": 1, "b": 2]                       -- a map literal (`[:]` is the empty one); sorted, value semantics
+m["a"]  m.get("a")  m.has("a")  m.remove("a")  m.len()  m.keys()  m.values()  m.entries()
 counts = counts.update(word, n => n + 1, 1)
 compare(a, b)   a < b                      -- every value except functions is ordered structurally
 ```
