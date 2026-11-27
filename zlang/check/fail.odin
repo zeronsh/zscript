@@ -109,6 +109,7 @@ union_add :: proc(c: ^Checker, u, t: Type_Id, span: Span, ctor_ref := "") {
 			diag.with_help(d, "add `%s` to the constructor set in the `Fail<...>` annotation, or handle it here", ctor != "" ? ctor : h)
 			return
 		}
+		if missing_from_declared(c, u, h, span) do return
 		d := err(c, "Z0301", span, "this raises `%s`, but `%s` is raised with different type arguments elsewhere in the same function", type_string(s, t, &n), h)
 		_ = d
 	}
@@ -128,6 +129,31 @@ solve_pending_members :: proc(c: ^Checker) {
 		diag.with_help(d, "errors are typed by their declaration: raise a constructor (`fail(NotFound(id))`) or annotate the parameter holding the error")
 		c.sink.current = saved
 	}
+}
+
+// When the closed union `u` (a declared `Fail<...>`) has no member `head` at all, reports that
+// as Z0404, with a fix that adds it to the annotation; false when that isn't the problem.
+missing_from_declared :: proc(c: ^Checker, u: Type_Id, head: string, span: Span) -> bool {
+	s := &c.s
+	r := resolve(s, u)
+	names := make([dynamic]string, context.temp_allocator)
+	for s.nodes[r].kind == .Row_Ext {
+		if s.nodes[r].name == head do return false
+		append(&names, s.nodes[r].name)
+		r = resolve(s, s.nodes[r].b)
+	}
+	if s.nodes[r].kind == .Var do return false // open: anything may join
+	declared := strings.join(names[:], " | ", context.temp_allocator)
+	d := err(c, "Z0404", span, "`%s` is raised here, but the declared errors are `%s`", head, declared)
+	diag.with_help(d, "handle it here, or add it to the `Fail<...>` annotation")
+	if g, ok := c.globals[c.cur_decl]; ok && g.fn_decl != nil && g.fn_decl.eff_ann != nil {
+		for l in g.fn_decl.eff_ann.labels {
+			if nt, is := l.v.(syntax.Named_T); is && nt.name == "Fail" && l.span.hi > l.span.lo {
+				diag.with_fix(d, fmt.tprintf("add `%s` to `Fail<…>`", head), Span{l.span.hi - 1, l.span.hi - 1}, fmt.tprintf(" | %s", head), .Review)
+			}
+		}
+	}
+	return true
 }
 
 union_members :: proc(c: ^Checker, u: Type_Id) -> [dynamic]Member {
@@ -193,7 +219,7 @@ merge_union :: proc(c: ^Checker, into, from: Type_Id, span: Span) {
 		nd := s.nodes[r]
 		// the members' constructor sets join this union's (a declared, closed set of a
 		// callee is "at most these" there, and widens here)
-		if !unify(s, into, row_ext(s, nd.name, open_member(c, nd.a), new_var(s, c.level, true))) {
+		if !unify(s, into, row_ext(s, nd.name, open_member(c, nd.a), new_var(s, c.level, true))) && !missing_from_declared(c, into, nd.name, span) {
 			err(c, "Z0301", span, "re-raising errors whose types conflict with this context's `Fail` (`%s`)", nd.name)
 		}
 		r = resolve(s, nd.b)

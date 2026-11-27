@@ -1,0 +1,15 @@
+-- expect-codes: Z0404 Z0404
+-- An error the declared `Fail<...>` doesn't list, raised directly or by a call, is Z0404
+-- with a fix that adds it to the annotation (it was a misleading Z0301 before).
+fn a(b: Bytes) -> String ! {Fail<IoError>}
+    b.toString()
+end
+
+fn c() -> Unit ! {Fail<IoError>}
+    fail(InvalidUtf8)
+end
+
+fn main()
+    print(a("x".toBytes()))
+    c()
+end

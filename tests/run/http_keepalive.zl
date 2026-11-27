@@ -1,0 +1,70 @@
+-- run-args: --allow +Net
+-- The HTTP server keeps connections alive (spec §20.2): several requests on one socket,
+-- pipelined requests, HEAD (a length but no body), 204 (neither), `connection: close`, and
+-- HTTP/1.0 clients (closed unless they ask for keep-alive; a streamed body is sent raw).
+fn respond(req: Request) -> Response
+    match req.path() with
+        "/empty" then { status: 204 }
+        "/stream" then { body: Streamed(w => w.write("streamed".toBytes())) }
+        "/bye" then { headers: Map.new().set("connection", "close"), body: Full("bye".toBytes()) }
+        p then Response.ofText(200, "at {p}")
+    end
+end
+
+-- One response: its status line, the headers that matter here, and its body by length
+-- (a response to HEAD has the length, but no body).
+fn response(s: Socket, head: Bool) -> String ! {Async, Fail<IoError | Utf8Error>}
+    status = s.readLine().unwrapOr("(closed)")
+    headers = Ref.new([])
+    length = Ref.new(0)
+    loop do
+        line = s.readLine().unwrapOr("")
+        if line == "" then break() end
+        lower = line.lower()
+        if lower.startsWith("content-length: ") then length.set(lower.drop(16).toInt().unwrapOr(0)) end
+        if lower.startsWith("connection") or lower.startsWith("transfer") or lower.startsWith("content-length") then headers.set(headers.get().push(lower)) end
+    end
+    body = if length.get() > 0 and not head then s.readExact(length.get()).toString() else "" end
+    "{status} [{headers.get().join(", ")}] {body}"
+end
+
+fn send(s: Socket, text: String) -> Unit ! {Async, Fail<IoError>}
+    writeText(s, text.replace("\n", "\r\n"))
+end
+
+fn main()
+    l = Net.listen("127.0.0.1", 0)
+    port = l.port()
+    Async.scope do
+        server = Async.spawn(() => Http.serveOn(l, respond))
+        s = Net.connect("127.0.0.1", port)
+        send(s, "GET /one HTTP/1.1\nhost: x\n\n")
+        print(response(s, false))
+        send(s, "GET /two HTTP/1.1\nhost: x\n\nGET /three HTTP/1.1\nhost: x\n\n")
+        print(response(s, false))
+        print(response(s, false))
+        send(s, "HEAD /four HTTP/1.1\nhost: x\n\n")
+        print(response(s, true))
+        send(s, "GET /empty HTTP/1.1\nhost: x\n\n")
+        print(response(s, false))
+        send(s, "GET /bye HTTP/1.1\nhost: x\n\n")
+        print(response(s, false))
+        print("then: {s.readLine()}")
+        t = Net.connect("127.0.0.1", port)
+        send(t, "GET /five HTTP/1.1\nhost: x\nconnection: close\n\n")
+        print(response(t, false))
+        print("then: {t.readLine()}")
+        old = Net.connect("127.0.0.1", port)
+        send(old, "GET /six HTTP/1.0\n\n")
+        print(response(old, false))
+        print("then: {old.readLine()}")
+        kept = Net.connect("127.0.0.1", port)
+        send(kept, "GET /seven HTTP/1.0\nconnection: keep-alive\n\n")
+        print(response(kept, false))
+        send(kept, "GET /stream HTTP/1.0\nconnection: keep-alive\n\n")
+        print(response(kept, false))
+        print("raw: {kept.readLine()}, then: {kept.readLine()}")
+        print(Http.get("http://127.0.0.1:{port}/client").text())
+        server.cancel()
+    end
+end

@@ -2234,15 +2234,16 @@ end
 --- Where a `Streamed` body writes: each `write` goes out as one chunk.
 type BodyWriter
     BodyWriter(Int)
+    -- to an HTTP/1.0 client, which knows no chunks: the bytes as they are, and the end of
+    -- the connection ends the body
+    RawBodyWriter(Int)
 end
 
 fn BodyWriter.write(w, data: Bytes) -> Unit ! {Async, Fail<IoError>}
     if data.len() > 0 then
         match w with
-            BodyWriter(id) then
-                _sockWrite(id, "{Int.toStringRadix(data.len(), 16)}\r\n".toBytes())
-                _sockWrite(id, data)
-                _sockWrite(id, "\r\n".toBytes())
+            BodyWriter(id) then _sockWrite(id, "{Int.toStringRadix(data.len(), 16)}\r\n".toBytes().concat(data).concat("\r\n".toBytes()))
+            RawBodyWriter(id) then _sockWrite(id, data)
         end
     end
 end
@@ -2687,13 +2688,27 @@ fn Http.serve(host: String, port: Int, respond: (Request) -> Response)
 end
 
 --- `Http.serve` on a listener the program made (port 0 picks a free one: `l.port()`).
+--- Connections are kept alive (HTTP/1.1, and HTTP/1.0 clients that ask) for the next request
+--- until the client says `connection: close`, a response does, or the connection idles for
+--- 75 seconds (longer than common proxies' 60, so the proxy closes first and never sends a
+--- request into a connection being closed).
 fn Http.serveOn(l: Listener, respond: (Request) -> Response)
-    l.serve do |s| _serveOne(s, respond) end
+    l.serve do |s| _serveConn(s, respond) end
 end
 
-fn _serveOne(s: Socket, respond: (Request) -> Response) -> Unit ! {Async, Fail<IoError>}
+fn _serveConn(s: Socket, respond: (Request) -> Response) -> Unit ! {Async, Fail<IoError>}
     id = s._slot()
-    requestLine = _line(id)
+    loop do
+        match Async.timeout(Duration.seconds(75), => Async.sockReadLine(id)) with
+            -- an empty line before a request is skipped (RFC 9112 §2.2)
+            Some(Some(line)) then if line != "" and not _serveOne(id, line, respond) then break() end
+            _ then break()
+        end
+    end
+end
+
+-- One request and its response; whether the connection stays open for another.
+fn _serveOne(id: Int, requestLine: String, respond: (Request) -> Response) -> Bool ! {Async, Fail<IoError>}
     parts = requestLine.split(" ")
     if parts.len() < 3 then fail(IoFailed("a bad request line: {requestLine}")) end
     headers = _readHeaders(id)
@@ -2711,7 +2726,46 @@ fn _serveOne(s: Socket, respond: (Request) -> Response) -> Unit ! {Async, Fail<I
         end
     end
     resp = respond({ method: parts[0], url: parts[1], headers: headers, body: Full(data), timeout: None })
-    _sendMessage(id, "HTTP/1.1 {resp.status} {_reason(resp.status)}", resp.headers, resp.body, [("connection", "close")], true)
+    http10 = parts[2] == "HTTP/1.0"
+    asked = headers.get("connection").unwrapOr("").lower()
+    said = resp.headers.entries().find(e => e.0.lower() == "connection").map(e => e.1.lower()).unwrapOr("")
+    keep = (if http10 then asked.contains("keep-alive") else not asked.contains("close") end) and not said.contains("close")
+    _sendResponse(id, parts[0], http10, resp, keep)
+end
+
+fn _sendResponse(id: Int, method: String, http10: Bool, resp: Response, keep: Bool) -> Bool ! {Async, Fail<IoError>}
+    lines = Ref.new(["HTTP/1.1 {resp.status} {_reason(resp.status)}"])
+    resp.headers.entries().each do |e| lines.set(lines.get().push("{e.0}: {e.1}")) end
+    -- these statuses never have a body, and a HEAD response only describes one
+    bodiless = resp.status == 204 or resp.status == 304 or (resp.status >= 100 and resp.status < 200)
+    streamed10 = http10 and match resp.body with
+        Streamed(_) then not bodiless and method != "HEAD"
+        Full(_) then false
+    end
+    -- a streamed body to an HTTP/1.0 client ends with the connection
+    stays = keep and not streamed10
+    if not _hasHeader(resp.headers, "connection") then
+        if not stays then lines.set(lines.get().push("connection: close")) else if http10 then lines.set(lines.get().push("connection: keep-alive")) end
+    end
+    match resp.body with
+        Full(b) then
+            if not bodiless and not _hasHeader(resp.headers, "content-length") then lines.set(lines.get().push("content-length: {b.len()}")) end
+            head = (lines.get().join("\r\n") ++ "\r\n\r\n").toBytes()
+            _sockWrite(id, if bodiless or method == "HEAD" then head else head.concat(b) end)
+        Streamed(write) then
+            if bodiless or method == "HEAD" then
+                _sockWrite(id, (lines.get().join("\r\n") ++ "\r\n\r\n").toBytes())
+            else if http10 then
+                _sockWrite(id, (lines.get().join("\r\n") ++ "\r\n\r\n").toBytes())
+                write(RawBodyWriter(id))
+            else
+                lines.set(lines.get().push("transfer-encoding: chunked"))
+                _sockWrite(id, (lines.get().join("\r\n") ++ "\r\n\r\n").toBytes())
+                write(BodyWriter(id))
+                _sockWrite(id, "0\r\n\r\n".toBytes())
+            end
+    end
+    stays
 end
 
 fn _reason(status: Int) -> String

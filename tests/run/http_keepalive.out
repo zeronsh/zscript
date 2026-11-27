@@ -1,0 +1,15 @@
+HTTP/1.1 200 OK [content-length: 7] at /one
+HTTP/1.1 200 OK [content-length: 7] at /two
+HTTP/1.1 200 OK [content-length: 9] at /three
+HTTP/1.1 200 OK [content-length: 8] 
+HTTP/1.1 204 No Content [] 
+HTTP/1.1 200 OK [connection: close, content-length: 3] bye
+then: None
+HTTP/1.1 200 OK [connection: close, content-length: 8] at /five
+then: None
+HTTP/1.1 200 OK [connection: close, content-length: 7] at /six
+then: None
+HTTP/1.1 200 OK [connection: keep-alive, content-length: 9] at /seven
+HTTP/1.1 200 OK [connection: close] 
+raw: Some("streamed"), then: None
+at /client

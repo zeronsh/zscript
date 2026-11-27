@@ -456,9 +456,14 @@ infer_field :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Field_E) -> Type_Id
 	on := node(s, ot)
 	if on.kind == .Con {
 		key := fmt.tprintf("%s.%s", on.name, v.name)
-		if _, ok := c.globals[key]; ok {
+		if g, ok := c.globals[key]; ok {
 			d := err(c, "Z0208", v.name_span, "`%s` is a method; call it: `.%s(...)`", v.name, v.name)
-			_ = d
+			if g.kind == .Fn && g.fn_decl != nil && len(g.fn_decl.params) == 1 {
+				// the receiver is its only parameter: `75.seconds` is `75.seconds()`
+				diag.with_fix(d, fmt.tprintf("call it: `%s()`", v.name), v.name_span, fmt.tprintf("%s()", v.name))
+			} else {
+				diag.with_fix(d, fmt.tprintf("call it: `%s(?)`", v.name), v.name_span, fmt.tprintf("%s(?)", v.name), .Review)
+			}
 			return s.t_error
 		}
 	}
@@ -2585,6 +2590,8 @@ foreign_method :: proc(c: ^Checker, owner, name: string) -> (string, bool) {
 		cands = {"contains", "has"}
 	case "substring", "substr":                         cands = {"slice"}
 	case "strip":                                       cands = {"trim"}
+	case "padLeft", "PadLeft", "rjust":                 cands = {"padStart"}
+	case "padRight", "PadRight", "ljust":               cands = {"padEnd"}
 	case "reduce", "foldLeft", "inject":                cands = {"fold"}
 	case "head":                                        cands = {"first"}
 	case "filter_map", "mapNotNull", "compactMap":      cands = {"filterMap"}
@@ -3065,6 +3072,8 @@ rewrite_targets :: proc(name: string, refs: ^map[string]bool) {
 	case "split", "Split":                              for t in ([]string{".words", ".split"}) do refs[t] = true
 	case "Fields":                                      for t in ([]string{".words"}) do refs[t] = true
 	case "TrimSpace", "strip":                          for t in ([]string{".trim"}) do refs[t] = true
+	case "padLeft", "PadLeft", "rjust":                 for t in ([]string{".padStart"}) do refs[t] = true
+	case "padRight", "PadRight", "ljust":               for t in ([]string{".padEnd"}) do refs[t] = true
 	case "HasPrefix", "startswith":                     for t in ([]string{".startsWith"}) do refs[t] = true
 	case "HasSuffix", "endswith":                       for t in ([]string{".endsWith"}) do refs[t] = true
 	case "Join":                                        for t in ([]string{".join"}) do refs[t] = true
