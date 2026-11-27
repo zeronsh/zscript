@@ -90,6 +90,13 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 42 | `x.f(...)` resolution deferred "to the end of the SCC" (§2.7) | **Kept, implemented as re-inference** | An ambiguous method call on an unknown receiver records the receiver. If the pass learns its type later, the SCC is re-inferred with that resolution as a hint (at most three passes, and the failed pass's diagnostics are discarded). Z0210 remains only when nothing ever determines the receiver. |
 | 43 | `Map<K, V>` preserves insertion order and uses open addressing (§3.5) | **Changed** | A **persistent sorted map** (AVL tree, written in Zlang in the prelude). It is just as deterministic, with no hash seeds and no `Hash` ability needed. It gives value semantics with O(log n) path copying, which a hash table can't offer without uniqueness information, and iteration is in key order. Keys use the derived structural ordering of §3.8. Fallback: a HAMT when Perceus provides uniqueness, if profiles show map operations dominating. |
 | 44 | Hot reload: any interface-compatible call reaches the newest body | **Corrected to the spec** | A reload that changes at most one body publishes immediately. Larger reloads are snapshots that old frames never mix with (§11.3). An earlier implementation was weaker than this spec, and the regret pass caught it. |
+| 45 | Errors as restrictable variants `T[A \| B]` (§5.3) | **Staged** | The implemented stage is a union *of error types* keyed by head constructor (`Fail<UserError \| DbError>`). A type leaves the signature when its clauses are exhaustive, and unmatched errors are forwarded at run time. A catch-all over an unknown union receives `Error<U>`, and `fail(e)` re-raises `U` precisely. That makes error-polymorphic library functions (`Async.retry`) exact. Constructor-level sets remain the target. |
+| 46 | `fail` as an ordinary prelude function | **Changed** | `fail(e)` is resolved where it is called, as `Fail.raise(e)`, so the error's type is always known at the raise site. A generic `fn fail(e)` would hide the type behind a variable. |
+| 47 | Tuples and named arguments as separate features | **Changed** | A tuple `(a, b)` is the record `{ _0: a, _1: b }` (printed as a tuple), and named arguments are a trailing record argument. That removes two features with nothing lost; structural records already provide both. |
+| 48 | Fibers via root effects `Suspend`/`Spawn`/`Cancel` (§4.4) | **Changed** | There is one root effect, `Async` (`spawn`, `join`, `yield`, `sleep`, `now`, `cancel`, `status`, channels, scopes). Its native handler is the scheduler. `Async.retry`/`race`/`timeout`/`all`/`scope` are prelude functions. |
+| 49 | Host I/O descriptors (§12.2) | **Staged** | Root effects `Fs`, `Env` and `UiCells` are native handlers gated by `--allow`. Native operations return `Result`, and prelude wrappers (`readFile`) turn errors into typed `Fail<IoError>`. Embedding hosts register further effects through `zl_register_effect`, with arguments checked at the typed boundary (Z0940). |
+| 50 | Interim memory management | **Bootstrap deviation** | The VM uses a precise mark-sweep collector at safepoints until Perceus lands (§17). Collection is exact: roots are registers, frames, capability chains, continuations, fibers and cached values, verified under AddressSanitizer with collection at every safepoint. |
+| 51 | UI components named in PascalCase vs lexical capitalization (§2.1, §7) | **Reconciled** | Top-level functions may be capitalized. Capitalization only disambiguates patterns, and functions never appear in patterns. |
 
 ---
 
@@ -565,7 +572,7 @@ Every handler is classified at its definition from its clauses. The class decide
 | Class | Definition | Representation | First-class (may escape)? |
 |---|---|---|---|
 | **Service** | All clauses are tail-resumptive | a refcounted record of closures (a vtable plus an environment) | **Yes**: it lives as long as anything references it |
-| **Root control** | Installed at the root of every fiber by the scheduler: `Suspend`, `Spawn`, `Cancel`. Services such as `Clock` and `Http` are built on top of these. | a per-fiber slot | **Yes**: every fiber has one, and host entry always happens on a fiber |
+| **Root control** | Installed at the root of every fiber by the runtime: `Async` (the scheduler: suspension, spawning, cancellation), plus host effects such as `Console`, `Fs`, `Env`. Services are built on top of these. | a per-fiber slot | **Yes**: every fiber has one, and host entry always happens on a fiber |
 | **Scoped control** | Uses `resume` non-tail, aborts (an operation returning `Never`), or resumes more than once, and is installed by `handle` | a prompt on the current stack | **No**: it is second-class |
 
 A first-class closure that would capture a scoped-control capability is a compile error. Take a UI callback that calls an operation able to raise `Fail`, where `Fail` is handled by an enclosing `handle`. The error tells the user to handle the failure inside the callback, or to pass it to a callback parameter whose type declares it. This is the rule 0.1 was missing: **deferred callbacks can never outlive the handlers they depend on**, and the check is *static*.
@@ -1364,7 +1371,10 @@ These are **targets**, not measurements. Each will be evaluated on named referen
 | Embedding | C ABI; host-driven; one wait handle |
 | Security | Object capabilities by construction; isolates; process tier for hostile code |
 | Verification | Lean 4 mechanized core plus differential and translation-validation testing |
-| Agent experience | JSON diagnostics with stable codes and span-edit fixes, foreign-idiom recovery, typed holes, `sig`/`type`/`explain`/`idioms` views, fuel-bounded runs, and capability diffs for review |
+| Agent experience | JSON diagnostics with stable codes and span-edit fixes, foreign-idiom recovery, idiom lints and `zl fix`, typed holes, `sig`/`type`/`explain`/`idioms` views, `zl fmt`, fuel-bounded and `--allow`-scoped runs, effect traces, capability diffs (`zl diff`), and an MCP server (`zl mcp`) |
+| Errors (implemented stage) | Unions of error types keyed by head constructor, subtraction by exhaustive clauses, run-time forwarding, `Error<U>` re-raise for error polymorphism |
+| Concurrency surface | One root `Async` effect; deterministic scheduler with a virtual clock; channels; scopes; `retry`/`race`/`timeout` as library functions |
+| Embedding | `zl_*` C ABI: host effects, typed calls, host-driven `zl_spawn`/`zl_step`/`zl_next_deadline`, hot reload |
 
 ---
 
@@ -1385,6 +1395,9 @@ The standard is "nothing left you wish you'd done differently". This section lis
 | Growth of an e-graph mid-end | Acyclic e-graph (ægraph) | T3 compile time > budget | Fixed-iteration rewriting, as Cranelift does. |
 | The foreign-idiom table misses what agents actually write | Hand-written table covering the most common constructs from about ten languages | Unrecognized-construct parse errors are more than 5% of first-attempt agent diagnostics in transcript sampling | A data-driven table regenerated from transcripts, with each entry tested by a check test |
 | Re-inference for deferred methods costs compile time | Up to three passes per SCC, only when an ambiguity was learned | More than 5% of SCCs in the reference corpus need a second pass, or the pass count shows up in the compile-time profile | Constraint-based deferral: suspend the call's constraints in a worklist instead of re-running the SCC |
+| The interim tracing collector is mistaken for the design | Precise mark-sweep at safepoints | Pause times above 1 ms at the reference heap size, or any production use before Perceus | Perceus RC with borrowing and reuse on a Core IR (§10). Keep the collector only for the cycle-capable types of §10.4. |
+| Global constructor names collide with the prelude and between modules | The prelude uses distinctive names (`FileNotFound`) | A second collision reported against the prelude or `std` | Type-directed constructor disambiguation with module-local constructor namespaces |
+| Escape analysis treats calls through function values as blocks | A dynamic Z0907 check covers that boundary | A Z0907 defect in real code that static modes would have caught | Mode polymorphism in function types |
 
 ---
 
@@ -1392,7 +1405,19 @@ The standard is "nothing left you wish you'd done differently". This section lis
 
 Each milestone ends with a measurable exit criterion. Benchmarking starts at M2, not at the end.
 
-**Progress (2026-11-27): bootstrap slice.** This is a working vertical slice across M0–M2, built to validate semantics end to end before the production data structures exist. It contains the lexer and parser (a pointer AST, not yet the flat tree of §7.3); HM inference with levels, row-polymorphic records and effects, and lexical capability semantics including latent effects and tunneling; named and inline handlers with dependency wiring; abortive, tail-resumptive and multi-shot clauses; exhaustiveness checking with witnesses; and the T0 CEK evaluator with copy-on-thaw continuations. It also includes all of the §13 tooling marked (bootstrap). `docs/status.md` tracks exactly what is implemented and where it still deviates from this spec. The regression suite is `tests/run.sh`.
+**Progress (2026-11-27).** Implemented and tested, with `docs/status.md` as the authoritative list:
+
+- **Front end.** The full surface syntax of §2, foreign-idiom recovery, modules with `import`/`export`, tuples, named arguments, aliases and `distinct` types.
+- **Inference.** HM with rows and lexical effects, typed error unions with error polymorphism, static escape modes and capability classes (Z0420–Z0422), deferred method resolution, structural ordering, and idiom lints.
+- **T0.** The oracle.
+- **ZVM, the T1p portable interpreter.** Copy-out continuations, guaranteed loop specialization (§8.5) and a precise collector.
+- **Concurrency and reload.** Fibers and structured concurrency with a deterministic scheduler (both engines), and hot reload with §11.3 coherence.
+- **ZBC.** Images with a structural verifier.
+- **Host.** I/O root effects, and the `zl_*` embedding ABI with a host-driven scheduler.
+- **Tooling.** `zl fmt`/`fix`/`diff`/`mcp`/`dev`, and the §19 application running with its test.
+- **Verification.** About 110 regression checks, differential fuzzing of the VM against T0, collector stress under AddressSanitizer, and ZBC corruption fuzzing.
+
+Not yet built: Perceus (§10), the generated T1, T2 and T3 tiers (§8.4), typed ZBC verification, abilities and Rose row mapping, linearity qualifiers, parallel workers and isolates (§6.4, §12.4), GumTree site IDs and state migrations (§11.2, §11.4), and the Lean mechanization (§15).
 
 | M | Deliverable | Exit criterion |
 |---|---|---|
