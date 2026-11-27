@@ -209,7 +209,19 @@ lex_one :: proc(l: ^Lexer) -> bool {
 		l.pos = e
 	case c == ';':
 		d := diag.error(l.sink, "Z0105", sp(l, start, start + 1), "Zlang does not use semicolons; a newline ends an expression")
-		diag.with_fix(d, "remove the semicolon", sp(l, start, start + 1), "")
+		// at the end of a line it just goes; in the middle (`a; b`, a C or Go `for` header)
+		// deleting it would join two statements, so that one is a new line, for review
+		rest := start + 1
+		for rest < len(src) && (src[rest] == ' ' || src[rest] == '\t' || src[rest] == '\r') do rest += 1
+		if rest >= len(src) || src[rest] == '\n' || (src[rest] == '-' && rest + 1 < len(src) && src[rest + 1] == '-') || (src[rest] == '/' && rest + 1 < len(src) && src[rest + 1] == '/') {
+			diag.with_fix(d, "remove the semicolon", sp(l, start, start + 1), "")
+		} else {
+			ls := start
+			for ls > 0 && src[ls - 1] != '\n' do ls -= 1
+			ie := ls
+			for ie < len(src) && (src[ie] == ' ' || src[ie] == '\t') do ie += 1
+			diag.with_fix(d, "start a new line", sp(l, start, rest), fmt.tprintf("\n%s", src[ls:ie]), .Review)
+		}
 		push(l, .Newline, start, start + 1)
 		l.pos += 1
 	case is_ident_start(c):

@@ -68,6 +68,7 @@ Chan_T :: struct {
 	senders: [dynamic]^Fiber_T,
 	cap:     int,
 	closed:  bool,
+	rendezvous: bool, // `Channel.bounded(0)`: a send waits until a receiver takes it
 }
 
 Sched :: struct {
@@ -527,11 +528,12 @@ native_async :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, op: string, args:
 	case "channel", "channelBounded":
 		ch := new(Chan_T)
 		if op == "channelBounded" {
-			if args[0].(i64) < 1 {
-				fail(m, "Z0930", e.span, "a bounded channel holds at least 1 item, not %d", args[0].(i64))
+			if args[0].(i64) < 0 {
+				fail(m, "Z0930", e.span, "a bounded channel holds 0 or more items, not %d", args[0].(i64))
 				return
 			}
 			ch.cap = int(args[0].(i64))
+			ch.rendezvous = ch.cap == 0
 		}
 		done(st, k, ch)
 	case "send":
@@ -546,7 +548,7 @@ native_async :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, op: string, args:
 			ordered_remove(&ch.waiters, 0)
 			make_ready(m, w, w.wait_next ? ctor("Option.Some", args[1]) : args[1])
 			w.wait_next = false
-		} else if ch.cap > 0 && len(ch.items) - ch.head >= ch.cap {
+		} else if ch.rendezvous || (ch.cap > 0 && len(ch.items) - ch.head >= ch.cap) {
 			s.current.send_val = args[1]
 			append(&ch.senders, s.current)
 			s.current.wait_chan = ch
@@ -576,6 +578,19 @@ native_async :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, op: string, args:
 			}
 			done(st, k, op == "chanNext" ? ctor("Option.Some", v) : v)
 			return
+		}
+		if ch.rendezvous {
+			// the item comes straight from a waiting sender, which goes on
+			for len(ch.senders) > 0 {
+				sd := ch.senders[0]
+				ordered_remove(&ch.senders, 0)
+				if sd.state != .Waiting do continue
+				v := sd.send_val
+				sd.send_val = nil
+				make_ready(m, sd, Unit_V{})
+				done(st, k, op == "chanNext" ? ctor("Option.Some", v) : v)
+				return
+			}
 		}
 		if ch.closed {
 			if op == "chanNext" {

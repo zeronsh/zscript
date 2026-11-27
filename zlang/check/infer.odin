@@ -914,6 +914,31 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 				}
 			}
 		}
+		if (name == "print" || name == "eprint") && len(v.args) > 1 && lookup_local(c, name) == nil {
+			// `print("sum:", total)` (Python, Go's `Println`, `console.log`): one line of the
+			// values joined by spaces, which is the interpolation `"sum: {total}"`
+			b := strings.builder_make(context.temp_allocator)
+			strings.write_byte(&b, '"')
+			parts := make([dynamic]^syntax.Expr)
+			for a, i in v.args {
+				if i > 0 do strings.write_byte(&b, ' ')
+				if lit, isl := a.v.(syntax.Str_E); isl && !strings.contains_any(lit.value, "{\"\\\n") {
+					strings.write_string(&b, lit.value)
+					append(&parts, syntax.new_expr(a.span, syntax.Str_E{value = i > 0 ? fmt.aprintf(" %s", lit.value) : lit.value}))
+				} else {
+					fmt.sbprintf(&b, "{{%s}}", expr_text(c, a))
+					if i > 0 do append(&parts, syntax.new_expr(a.span, syntax.Str_E{value = " "}))
+					append(&parts, a)
+				}
+			}
+			strings.write_byte(&b, '"')
+			repl := strings.to_string(b)
+			d := rerr(c, "Z0303", v.callee.span, "`%s` takes one value: the line is `%s`", name, repl)
+			diag.with_fix(d, fmt.tprintf("write `%s(%s)`", name, repl), Span{v.args[0].span.lo, v.args[len(v.args) - 1].span.hi}, repl, .Machine)
+			clear(&v.args)
+			append(&v.args, syntax.new_expr(e.span, syntax.Interp_E{parts = parts}))
+			return infer_call(c, e, v, expected)
+		}
 		if name == "next" && len(v.args) == 2 && lookup_local(c, name) == nil {
 			// `next((x for x in xs if c), None)` (Python): the first such element, an `Option`
 			if dflt, isid := v.args[1].v.(syntax.Ident_E); isid && dflt.name == "None" {
@@ -1632,6 +1657,7 @@ foreign_free_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, name:
 		method = "toFloat().unwrap"
 		review = true
 	case "len", "length", "size", "count": method = "len"
+	case "close":                          method = "close"
 	case "sum":                            method = "sum"
 	case "sorted":                         method = "sort"
 	case "reversed":                       method = "reverse"
@@ -3163,6 +3189,7 @@ foreign_module_call :: proc(c: ^Checker, callee: ^syntax.Expr) -> (zl: string, p
 	case "json.dumps", "json.Marshal":                                       zl = "Json.encode"
 	case "json.loads", "json.Unmarshal":                                     zl = "Json.parse"
 	case "time.time", "time.Now", "datetime.now", "datetime.datetime.now":   zl = "Clock.now"
+	case "time.Sleep", "time.sleep", "asyncio.sleep":                        zl = "Async.sleep"
 	case "sys.exit", "process.exit", "os.Exit":                              zl = "Process.exit"
 	case "console.log", "console.info", "fmt.Println", "fmt.Print", "sys.stdout.write": zl = "print"
 	case "console.error", "console.warn", "fmt.Fprintln", "sys.stderr.write":         zl = "eprint"

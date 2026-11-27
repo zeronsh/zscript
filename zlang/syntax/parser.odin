@@ -25,6 +25,9 @@ With_Close :: struct {
 }
 
 Parser :: struct {
+	waitgroups:  map[string]bool, // Go `sync.WaitGroup` names: their calls go, a scope waits instead
+	wg_opens:    [dynamic]Wg_Open, // `var wg sync.WaitGroup` scopes awaiting their `wg.Wait()`
+	go_stmt:     ^Expr, // a statement `foreign_statement` read whole (`go f(x)`), for the block
 	block_depth: int,
 	with_closes: [dynamic]With_Close,
 	src:   string,
@@ -453,6 +456,7 @@ parse_fn :: proc(p: ^Parser, local: bool) -> ^Fn_Decl {
 @(private)
 parse_params :: proc(p: ^Parser, close: Tok) -> [dynamic]Param {
 	ps: [dynamic]Param
+	prev_param_hi: u32
 	skip_nl(p)
 	for !at(p, close) && !at(p, .EOF) {
 		t := peek(p)
@@ -466,17 +470,36 @@ parse_params :: proc(p: ^Parser, close: Tok) -> [dynamic]Param {
 		pr := Param{name = text(p, t), span = t.span}
 		if accept(p, .Colon) {
 			pr.ann = parse_type(p)
-		} else if (at(p, .Ident) || at(p, .Upper)) && close == .RParen {
-			// `line string` (Go): Zlang annotates `line: String`
-			ty := advance(p)
-			mapped := foreign_prim(text(p, ty))
-			d := diag.error(p.sink, "Z0110", ty.span, "a parameter's type follows a colon: `%s: %s`", pr.name, mapped)
-			diag.with_fix(d, fmt.tprintf("write `%s: %s`", pr.name, mapped), Span{t.span.lo, ty.span.hi}, fmt.tprintf("%s: %s", pr.name, mapped), .Machine)
-			te := new(Type_Expr)
-			te^ = Type_Expr{span = ty.span, v = Named_T{name = mapped}}
-			pr.ann = te
+		} else if close == .RParen && (at(p, .Ident) || at(p, .Upper) || at(p, .Star) || (at(p, .LBracket) && peek(p, 1).kind == .RBracket) || (at(p, .Lt) && peek(p, 1).kind == .Minus)) {
+			// `line string`, `jobs <-chan int`, `wg *sync.WaitGroup` (Go): Zlang annotates
+			// `line: String` (the type's own spelling is fixed where it is read)
+			ty := peek(p)
+			if (ty.kind == .Star && peek(p, 1).kind == .Ident && text(p, peek(p, 1)) == "sync" && peek(p, 3).kind == .Upper && text(p, peek(p, 3)) == "WaitGroup") || (ty.kind == .Ident && text(p, ty) == "sync" && peek(p, 2).kind == .Upper && text(p, peek(p, 2)) == "WaitGroup") {
+				// `wg *sync.WaitGroup` (Go): the scope the fiber runs in counts it, so the
+				// parameter (and the caller's `&wg`) goes
+				p.waitgroups[pr.name] = true
+				for !at(p, .Comma) && !at(p, close) && !at(p, .EOF) do advance(p)
+				lo := t.span.lo
+				hi := prev_span(p).hi
+				if len(ps) > 0 {
+					// `, wg *sync.WaitGroup`: from the end of the previous parameter
+					lo = prev_param_hi
+				} else if at(p, .Comma) {
+					hi = peek(p, 1).span.lo
+				}
+				d := diag.error(p.sink, "Z0111", t.span, "Zlang has no `WaitGroup`: the scope a fiber runs in waits for it")
+				diag.with_fix(d, "remove the parameter", Span{lo, hi}, "", .Machine)
+				skip_nl(p)
+				if !accept(p, .Comma) do break
+				skip_nl(p)
+				continue
+			}
+			d := diag.error(p.sink, "Z0110", ty.span, "a parameter's type follows a colon: `%s: …`", pr.name)
+			diag.with_fix(d, "write `:`", Span{t.span.hi, ty.span.lo}, ": ", .Machine)
+			pr.ann = parse_type(p)
 		}
 		append(&ps, pr)
+		prev_param_hi = prev_span(p).hi
 		skip_nl(p)
 		if !accept(p, .Comma) do break
 		skip_nl(p)
@@ -985,6 +1008,7 @@ foreign_statement :: proc(p: ^Parser) -> bool {
 		}
 	case "for":
 		if _, _, _, isfe := for_each_header(p); isfe do return false // parse_primary rewrites it
+		if _, isgo := go_for_header(p, t); isgo do return false // parse_primary rewrites it
 		if n1.kind != .LParen {
 			d := diag.error(p.sink, "Z0111", t.span, "`for` is a library function in Zlang, not a keyword")
 			diag.with_help(d, "iterate a list with `xs.each do |x| ... end`, a range with `for(0..n) do |i| ... end`")
@@ -1010,6 +1034,47 @@ foreign_statement :: proc(p: ^Parser) -> bool {
 			skip_line(p)
 			return true
 		}
+	case "select":
+		if n1.kind == .LBrace && peek(p, 2).kind == .Newline {
+			if go_select(p) do return true
+		}
+	case "go":
+		// `go f(x)` and `go func() { … }()` (Go): a fiber, `Async.spawn(=> f(x))`, in the scope
+		// that waits for it
+		if n1.kind == .Newline || n1.kind == .EOF do return false
+		if n1.kind == .Ident && text(p, n1) == "func" && peek(p, 2).kind == .LParen && peek(p, 3).kind == .RParen && peek(p, 4).kind == .LBrace {
+			advance(p) // go
+			advance(p) // func
+			advance(p)
+			advance(p)
+			open := advance(p) // {
+			body := parse_block(p, {.RBrace})
+			close := expect(p, .RBrace, "to close the goroutine's body")
+			last := close
+			if at(p, .LParen) && peek(p, 1).kind == .RParen {
+				advance(p)
+				last = advance(p)
+			}
+			d := diag.error(p.sink, "Z0111", t.span, "Zlang starts a fiber with `Async.spawn do … end`")
+			f := diag.Fix{title = "write `Async.spawn do … end`", applicability = .Machine}
+			append(&f.edits, diag.Edit{Span{t.span.lo, open.span.hi}, "Async.spawn do"}, diag.Edit{Span{close.span.lo, last.span.hi}, "end"})
+			append(&d.fixes, f)
+			lam := Lambda_E{is_block = true, body = body}
+			c := Call_E{callee = new_expr(t.span, Field_E{object = new_expr(t.span, Ident_E{name = "Async"}), name = "spawn", name_span = t.span})}
+			append(&c.args, new_expr(body.span, lam))
+			p.go_stmt = new_expr(diag.span_join(t.span, last.span), c)
+			return true
+		}
+		advance(p) // go
+		x := parse_expr(p)
+		xs := p.src[x.span.lo - p.base:x.span.hi - p.base]
+		d := diag.error(p.sink, "Z0111", t.span, "Zlang starts a fiber with `Async.spawn(=> %s)`", xs)
+		diag.with_fix(d, fmt.tprintf("write `Async.spawn(=> %s)`", xs), diag.span_join(t.span, x.span), fmt.tprintf("Async.spawn(=> %s)", xs), .Machine)
+		lam := Lambda_E{body = x}
+		c := Call_E{callee = new_expr(t.span, Field_E{object = new_expr(t.span, Ident_E{name = "Async"}), name = "spawn", name_span = t.span})}
+		append(&c.args, new_expr(x.span, lam))
+		p.go_stmt = new_expr(diag.span_join(t.span, x.span), c)
+		return true
 	case "async", "await", "yield":
 		d := diag.error(p.sink, "Z0111", t.span, "Zlang has no `%s`: suspension is transparent and there are no colored functions", w)
 		diag.with_help(d, "call the function directly; use `Async.spawn do ... end` only when you want concurrency")
@@ -1019,6 +1084,32 @@ foreign_statement :: proc(p: ^Parser) -> bool {
 		advance(p)
 		return false
 	case "import", "require", "include", "use", "from":
+		if w == "import" && (n1.kind == .String || n1.kind == .LParen) {
+			// Go's `import "fmt"` and `import ( "fmt" "sync" )`: a standard-library path (no
+			// domain in it) goes, as Zlang's library is always in scope
+			std := true
+			hi := n1.span.hi
+			i := p.pos + 1
+			if n1.kind == .LParen {
+				i += 1
+				for i < len(p.toks) && p.toks[i].kind != .RParen && p.toks[i].kind != .EOF {
+					if p.toks[i].kind == .String && strings.contains(text(p, p.toks[i]), ".") do std = false
+					i += 1
+				}
+				if i < len(p.toks) do hi = p.toks[i].span.hi
+			} else if strings.contains(text(p, n1), ".") {
+				std = false
+			}
+			d := diag.error(p.sink, "Z0111", t.span, "modules are imported as values: `name = import(\"path\")`")
+			if std {
+				diag.with_help(d, "Go's standard library is Zlang's prelude, always in scope: `Fs`, `Path`, `Process`, `Json`, `Clock`, `Channel`, `Async`")
+				diag.with_fix(d, "remove the import", Span{t.span.lo, hi}, "", .Machine)
+			}
+			for p.pos < i && !at(p, .EOF) do advance(p)
+			if n1.kind == .LParen do accept(p, .RParen)
+			skip_line(p)
+			return true
+		}
 		if n1.kind != .LParen {
 			d := diag.error(p.sink, "Z0111", t.span, "modules are imported as values: `name = import(\"path\")`")
 			if n1.kind == .Ident && foreign_stdlib_module(text(p, n1)) {
@@ -1100,6 +1191,68 @@ line_is_arm :: proc(p: ^Parser) -> bool {
 	return false
 }
 
+// Go's `sync.WaitGroup` statements at the cursor, consumed with their fixes: `var wg
+// sync.WaitGroup` opens a scope (`Async.scope do`, remembered in `b`'s statement count),
+// `wg.Wait()` closes it (`end`: the scope waits for its fibers right there), and `wg.Add(n)`,
+// `wg.Done()`, `defer wg.Done()` go. Returns the opening statement index when this closes a
+// scope (else -1), and whether the statement was one of these.
+@(private)
+waitgroup_stmt :: proc(p: ^Parser, b: ^Block_E) -> (int, bool) {
+	t := peek(p)
+	line_span :: proc(p: ^Parser, from: Token) -> Span {
+		// the whole line, its newline included
+		ls := from.span.lo - p.base
+		for ls > 0 && p.src[ls - 1] != '\n' do ls -= 1
+		le := from.span.lo - p.base
+		for int(le) < len(p.src) && p.src[le] != '\n' do le += 1
+		if int(le) < len(p.src) do le += 1
+		return Span{ls + p.base, le + p.base}
+	}
+	to_eol :: proc(p: ^Parser) {for !at(p, .Newline) && !at(p, .EOF) do advance(p)}
+	if t.kind == .Ident && text(p, t) == "var" && peek(p, 1).kind == .Ident && peek(p, 2).kind == .Ident && text(p, peek(p, 2)) == "sync" && peek(p, 3).kind == .Dot && peek(p, 4).kind == .Upper && text(p, peek(p, 4)) == "WaitGroup" {
+		name := text(p, peek(p, 1))
+		p.waitgroups[name] = true
+		ls := line_span(p, t)
+		indent := indent_text(p, t)
+		d := diag.error(p.sink, "Z0111", t.span, "Zlang has no `WaitGroup`: a scope waits for the fibers started in it")
+		diag.with_help(d, "`Async.scope do … end` ends when every fiber spawned inside has; `%s.Wait()` is where it ends", name)
+		diag.with_fix(d, "start the scope here (it ends at `Wait()`)", ls, fmt.tprintf("%sAsync.scope do\n", indent), .Machine)
+		to_eol(p)
+		append(&p.wg_opens, Wg_Open{name = name, at = len(b.stmts), depth = p.block_depth})
+		return -1, true
+	}
+	is_defer := t.kind == .Ident && text(p, t) == "defer"
+	k := is_defer ? 1 : 0
+	nt := peek(p, k)
+	if nt.kind != .Ident || !(text(p, nt) in p.waitgroups) || peek(p, k + 1).kind != .Dot || peek(p, k + 2).kind != .Upper do return -1, false
+	method := text(p, peek(p, k + 2))
+	if method != "Add" && method != "Done" && method != "Wait" do return -1, false
+	ls := line_span(p, t)
+	if method == "Wait" && !is_defer {
+		for i := len(p.wg_opens) - 1; i >= 0; i -= 1 {
+			o := p.wg_opens[i]
+			if o.name != text(p, nt) || o.depth != p.block_depth do continue
+			ordered_remove(&p.wg_opens, i)
+			indent := indent_text(p, t)
+			d := diag.error(p.sink, "Z0111", t.span, "the scope waits here: `%s.Wait()` is its `end`", text(p, nt))
+			diag.with_fix(d, "end the scope", ls, fmt.tprintf("%send\n", indent), .Machine)
+			to_eol(p)
+			return o.at, true
+		}
+		return -1, false
+	}
+	d := diag.error(p.sink, "Z0111", t.span, "a scope counts its fibers itself: `%s.%s` goes", text(p, nt), method)
+	diag.with_fix(d, "remove the line", ls, "", .Machine)
+	to_eol(p)
+	return -1, true
+}
+
+Wg_Open :: struct {
+	name:  string,
+	at:    int,
+	depth: int,
+}
+
 // The first token after the newlines following token `k`.
 @(private)
 first_body_tok :: proc(p: ^Parser, k: int) -> int {
@@ -1163,9 +1316,29 @@ parse_block_ex :: proc(p: ^Parser, terms: Terminators, arm_mode: bool) -> ^Expr 
 			if s := parse_use(p, terms, arm_mode); s != nil do append(&b.stmts, s)
 			break
 		}
+		if wg_scope_start, is_wg := waitgroup_stmt(p, &b); is_wg {
+			if wg_scope_start >= 0 {
+				// `wg.Wait()`: the statements since `var wg` become the scope that waits
+				inner := Block_E{}
+				for st in b.stmts[wg_scope_start:] do append(&inner.stmts, st)
+				resize(&b.stmts, wg_scope_start)
+				span := prev_span(p)
+				lam := Lambda_E{is_block = true, body = new_expr(span, inner)}
+				c := Call_E{callee = new_expr(span, Field_E{object = new_expr(span, Ident_E{name = "Async"}), name = "scope", name_span = span})}
+				append(&c.args, new_expr(span, lam))
+				append(&b.stmts, new_expr(span, c))
+			}
+			continue
+		}
 		kind_before := peek(p).kind
 		returns_before := len(p.return_diags)
-		if foreign_statement(p) do continue
+		if foreign_statement(p) {
+			if p.go_stmt != nil {
+				append(&b.stmts, p.go_stmt)
+				p.go_stmt = nil
+			}
+			continue
+		}
 		if peek(p).kind != kind_before do continue // token rewritten during recovery: re-dispatch
 		before := p.pos
 		returns_own := len(p.return_diags) // a `return` that is this statement itself
@@ -1461,6 +1634,20 @@ parse_binary :: proc(p: ^Parser, min_prec: int) -> ^Expr {
 		}
 		shift, ntok := shift_at(p)
 		if ntok > 0 do k = shift
+		if k == .Lt && peek(p, 1).kind == .Minus && peek(p).span.hi == peek(p, 1).span.lo && min_prec <= 1 {
+			// `ch <- v` (Go): sending is `ch.send(v)`
+			lt := advance(p)
+			advance(p)
+			rhs := parse_expr(p)
+			lhs_src := p.src[lhs.span.lo - p.base:lhs.span.hi - p.base]
+			rhs_src := p.src[rhs.span.lo - p.base:rhs.span.hi - p.base]
+			span := diag.span_join(lhs.span, rhs.span)
+			d := diag.error(p.sink, "Z0103", Span{lt.span.lo, lt.span.hi + 1}, "Zlang sends to a channel with `%s.send(…)`", lhs_src)
+			diag.with_fix(d, fmt.tprintf("write `%s.send(%s)`", lhs_src, rhs_src), span, fmt.tprintf("%s.send(%s)", lhs_src, rhs_src), .Machine)
+			c := Call_E{callee = new_expr(span, Field_E{object = lhs, name = "send", name_span = lt.span})}
+			append(&c.args, rhs)
+			return new_expr(span, c)
+		}
 		if k == .Ident && text(p, peek(p)) == "is" && 4 >= min_prec {
 			// `x is None`, `x is not None` (Python): Zlang compares values with `==` and `!=`
 			is_tok := peek(p)
@@ -1494,6 +1681,20 @@ parse_binary :: proc(p: ^Parser, min_prec: int) -> ^Expr {
 		skip_nl(p)
 		next_min := prec + 1
 		rhs := parse_binary(p, next_min)
+		if op.kind == .Star {
+			// `10 * time.Millisecond` (Go): `Duration.ms(10)`
+			if unit := go_time_unit(p, rhs); unit != "" {
+				n_src := p.src[lhs.span.lo - p.base:lhs.span.hi - p.base]
+				span := diag.span_join(lhs.span, rhs.span)
+				repl := fmt.tprintf("Duration.%s(%s)", unit, n_src)
+				d := diag.error(p.sink, "Z0201", rhs.span, "a duration is written `%s`", repl)
+				diag.with_fix(d, fmt.tprintf("write `%s`", repl), span, repl, .Machine)
+				c := Call_E{callee = new_expr(span, Field_E{object = new_expr(span, Ident_E{name = "Duration"}), name = unit, name_span = rhs.span})}
+				append(&c.args, lhs)
+				lhs = new_expr(span, c)
+				continue
+			}
+		}
 		if op.kind == .DotDot || op.kind == .DotDotEq {
 			// a..b  →  Range(a, b)   (a..=b → Range(a, b + 1))
 			hi := rhs
@@ -1519,6 +1720,25 @@ parse_binary :: proc(p: ^Parser, min_prec: int) -> ^Expr {
 parse_unary :: proc(p: ^Parser, min_prec: int) -> ^Expr {
 	t := peek(p)
 	#partial switch t.kind {
+	case .Amp:
+		// `&x` (Go, C, Rust): Zlang passes values; a `WaitGroup` argument goes altogether
+		advance(p)
+		x := parse_unary(p, 9)
+		d := diag.error(p.sink, "Z0103", t.span, "Zlang has no pointers: pass the value itself")
+		diag.with_fix(d, "remove `&`", t.span, "", .Machine)
+		return x
+	case .Lt:
+		// `<-ch` (Go): receiving from a channel is `ch.receive()`
+		if peek(p, 1).kind == .Minus && t.span.hi == peek(p, 1).span.lo {
+			advance(p)
+			advance(p)
+			ch := parse_unary(p, 9)
+			chs := p.src[ch.span.lo - p.base:ch.span.hi - p.base]
+			span := diag.span_join(t.span, ch.span)
+			d := diag.error(p.sink, "Z0103", Span{t.span.lo, t.span.hi + 1}, "Zlang receives from a channel with `%s.receive()`", chs)
+			diag.with_fix(d, fmt.tprintf("write `%s.receive()`", chs), span, fmt.tprintf("%s.receive()", chs), .Machine)
+			return new_expr(span, Call_E{callee = new_expr(span, Field_E{object = ch, name = "receive", name_span = t.span})})
+		}
 	case .Not:
 		advance(p)
 		e := parse_binary(p, 3)
@@ -1587,6 +1807,7 @@ parse_postfix :: proc(p: ^Parser) -> ^Expr {
 		case .LParen:
 			advance(p)
 			c := Call_E{callee = e}
+			prev_arg_hi: u32
 			skip_nl(p)
 			named := Record_E{}
 			named_start: Span
@@ -1608,7 +1829,22 @@ parse_postfix :: proc(p: ^Parser) -> ^Expr {
 					if len(named.fields) > 0 {
 						diag.error(p.sink, "Z0120", peek(p).span, "positional arguments must come before named ones")
 					}
-					append(&c.args, parse_expr(p))
+					arg_lo := peek(p).span.lo
+					wg_arg := (at(p, .Amp) && peek(p, 1).kind == .Ident && text(p, peek(p, 1)) in p.waitgroups) || (at(p, .Ident) && text(p, peek(p)) in p.waitgroups && (peek(p, 1).kind == .Comma || peek(p, 1).kind == .RParen))
+					marks := len(p.sink.diags)
+					arg := parse_expr(p)
+					if wg_arg {
+						// `&wg` (Go): the callee's `WaitGroup` parameter is gone, and so is this
+						resize(&p.sink.diags, marks)
+						lo, hi := arg_lo, arg.span.hi
+						if len(c.args) > 0 do lo = prev_arg_hi
+						else if at(p, .Comma) do hi = peek(p, 1).span.lo
+						d := diag.error(p.sink, "Z0111", Span{arg_lo, arg.span.hi}, "Zlang has no `WaitGroup`: the scope a fiber runs in waits for it")
+						diag.with_fix(d, "remove the argument", Span{lo, hi}, "", .Machine)
+					} else {
+						append(&c.args, arg)
+						prev_arg_hi = arg.span.hi
+					}
 				}
 				skip_nl(p)
 				if !accept(p, .Comma) do break
@@ -1932,6 +2168,53 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 		if w == "try" && peek(p, 1).kind == .LBrace && peek(p, 2).kind == .Newline {
 			return foreign_try(p)
 		}
+		if w == "for" && peek(p, 1).kind != .LParen {
+			// `for i := 0; i < n; i++ {` (Go): the same three clauses without parentheses
+			if parts, base, ok := go_for_parts(p, t); ok {
+				header := fmt.tprintf("for(%s%s%s) do |%s|", parts.lo, parts.op, parts.hi, parts.name)
+				{
+					kw := advance(p)
+					d := diag.error(p.sink, "Z0110", kw.span, "Zlang has no three-clause `for`: write `%s`", header)
+					diag.with_help(d, "over a list: `xs.each do |x| ... end`; while a condition holds: `while(=> cond) do ... end`")
+					fix := diag.Fix{title = fmt.tprintf("rewrite as `%s`", header), applicability = .Machine}
+					for !at(p, .LBrace) && !at(p, .EOF) do advance(p)
+					open := advance(p)
+					append(&fix.edits, diag.Edit{Span{kw.span.lo, open.span.hi}, header})
+					// the body is parsed as the loop's (so what it holds is reported, and
+					// rewritten, in this same pass)
+					body := parse_block(p, {.RBrace})
+					close := expect(p, .RBrace, "to close the `for` body")
+					append(&fix.edits, diag.Edit{close.span, "end"})
+					append(&d.fixes, fix)
+					sub_expr :: proc(p: ^Parser, text: string, off: u32) -> ^Expr {
+						sub := Parser{src = text, sink = p.sink, base = off}
+						sub.toks = lex(text, p.sink, off)
+						return parse_expr(&sub)
+					}
+					lo := sub_expr(p, parts.lo, p.base + u32(base + parts.lo_off))
+					hi := sub_expr(p, parts.hi, p.base + u32(base + parts.hi_off))
+					if parts.op == "..=" {
+						one := new_expr(hi.span, Int_E{value = 1})
+						hi = new_expr(hi.span, Binary_E{op = .Plus, lhs = hi, rhs = one})
+					}
+					r := Call_E{callee = new_expr(kw.span, Ident_E{name = "Range"})}
+					append(&r.args, lo, hi)
+					lam := Lambda_E{is_block = true, body = body}
+					append(&lam.params, Param{name = parts.name, span = kw.span})
+					loop := Call_E{callee = new_expr(kw.span, Ident_E{name = "for"})}
+					append(&loop.args, new_expr(kw.span, r), new_expr(body.span, lam))
+					// the header's semicolons are covered by this rewrite
+					for i := len(p.sink.diags) - 1; i >= 0; i -= 1 {
+						x := p.sink.diags[i]
+						if x.code == "Z0105" && x.span.lo > kw.span.lo && x.span.hi <= open.span.lo {
+							ordered_remove(&p.sink.diags, i)
+							p.sink.error_count -= 1
+						}
+					}
+					return new_expr(diag.span_join(kw.span, close.span), loop)
+				}
+			}
+		}
 		if w == "for" && peek(p, 1).kind == .LParen && c_style_for(p) {
 			// `for (i = 0; i < n; i++) { … }`: report once, skip the header and the braces
 			t := advance(p)
@@ -1984,6 +2267,9 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 			diag.with_help(d, "`fn Store.get(k) 50 end`; `resume` is for a clause that captures the rest (`with resume k`), and is called: `k(50)`")
 			diag.with_fix(d, "remove `resume`", diag.Span{t.span.lo, peek(p).span.lo}, "", .Machine)
 			return parse_expr(p)
+		}
+		if w == "make" && peek(p, 1).kind == .LParen {
+			if m := go_make(p); m != nil do return m
 		}
 		switch w {
 		case "null", "nil", "undefined", "None_":
@@ -2934,8 +3220,252 @@ foreign_type_name :: proc(w: string) -> string {
 	return m == w ? "" : m
 }
 
+// `make(chan T, n)`, `make(chan T)`, `make(map[K]V)`, `make([]T, 0)` (Go): `Channel.bounded(n)`,
+// `Channel.new()`, `[:]`, `[]`. Nil (nothing consumed) for any other `make`.
+@(private)
+go_make :: proc(p: ^Parser) -> ^Expr {
+	k2 := peek(p, 2)
+	is_chan := k2.kind == .Ident && text(p, k2) == "chan"
+	is_map := k2.kind == .Ident && text(p, k2) == "map"
+	is_list := k2.kind == .LBracket && peek(p, 3).kind == .RBracket
+	if !is_chan && !is_map && !is_list do return nil
+	kw := advance(p)
+	advance(p) // `(`
+	marks := len(p.sink.diags)
+	te := parse_type(p)
+	resize(&p.sink.diags, marks) // the whole call is rewritten, type and all
+	_ = te
+	size: ^Expr
+	if accept(p, .Comma) do size = parse_expr(p)
+	if accept(p, .Comma) do parse_expr(p) // a capacity
+	close := expect(p, .RParen, "to close `make`")
+	span := diag.span_join(kw.span, close.span)
+	repl := ""
+	app := diag.Applicability.Machine
+	out: ^Expr
+	switch {
+	case is_chan:
+		m := new_expr(span, Ident_E{name = "Channel"})
+		if size != nil {
+			ss := p.src[size.span.lo - p.base:size.span.hi - p.base]
+			repl = fmt.tprintf("Channel.bounded(%s)", ss)
+			c := Call_E{callee = new_expr(span, Field_E{object = m, name = "bounded", name_span = kw.span})}
+			append(&c.args, size)
+			out = new_expr(span, c)
+		} else {
+			// unbuffered: a send waits for its receiver, a rendezvous
+			repl = "Channel.bounded(0)"
+			c := Call_E{callee = new_expr(span, Field_E{object = m, name = "bounded", name_span = kw.span})}
+			append(&c.args, new_expr(span, Int_E{value = 0}))
+			out = new_expr(span, c)
+		}
+	case is_map:
+		repl = "[:]"
+		out = new_expr(span, Call_E{callee = new_expr(span, Field_E{object = new_expr(span, Ident_E{name = "Map"}), name = "new", name_span = kw.span})})
+	case:
+		repl = "[]"
+		if size != nil {
+			if lit, isl := size.v.(Int_E); !isl || lit.value != 0 do app = .Review // `make([]int, n)` holds n zeros
+		}
+		out = new_expr(span, List_E{})
+	}
+	d := diag.error(p.sink, "Z0201", kw.span, "Zlang has no `make`: write `%s`", repl)
+	diag.with_fix(d, fmt.tprintf("write `%s`", repl), span, repl, app)
+	return out
+}
+
+// A Go duration's text as Zlang's: `time.Second` → `Duration.seconds(1)`, `500 * time.Millisecond`
+// → `Duration.ms(500)`; "" when it is neither.
+@(private)
+go_duration_text :: proc(d: string) -> string {
+	units := [][2]string{{"Nanosecond", "ns"}, {"Microsecond", "us"}, {"Millisecond", "ms"}, {"Second", "seconds"}, {"Minute", "minutes"}, {"Hour", "hours"}}
+	d := strings.trim_space(d)
+	for u in units {
+		unit := fmt.tprintf("time.%s", u[0])
+		if d == unit do return fmt.tprintf("Duration.%s(1)", u[1])
+		if strings.has_suffix(d, unit) {
+			n := strings.trim_space(d[:len(d) - len(unit)])
+			if strings.has_suffix(n, "*") do return fmt.tprintf("Duration.%s(%s)", u[1], strings.trim_space(n[:len(n) - 1]))
+		}
+	}
+	return ""
+}
+
+// `select { case v := <-ch: … case <-time.After(d): … }` (Go): a receive with a deadline, which
+// is `match Async.timeout(d, => ch.receive()) with Some(v) then … None then … end`. Reported
+// with that rewrite and skipped (the next pass reads the match); false for any other shape.
+@(private)
+go_select :: proc(p: ^Parser) -> bool {
+	kw := peek(p)
+	// find the cases: `case <header>:` lines up to the matching `}`
+	Case :: struct {
+		header:   string,
+		body_lo:  int, // source offsets of the body (after the colon's line)
+		body_hi:  int,
+	}
+	cases := make([dynamic]Case, context.temp_allocator)
+	i := p.pos + 2
+	depth := 1
+	close := -1
+	for i < len(p.toks) && p.toks[i].kind != .EOF {
+		tk := p.toks[i]
+		if tk.kind == .LBrace do depth += 1
+		if tk.kind == .RBrace {
+			depth -= 1
+			if depth == 0 {close = i; break}
+		}
+		if depth == 1 && tk.kind == .Ident && (text(p, tk) == "case" || text(p, tk) == "default") && p.toks[i - 1].kind == .Newline {
+			// the header runs to the line's last colon
+			ls := int(tk.span.hi - p.base)
+			le := ls
+			for le < len(p.src) && p.src[le] != '\n' do le += 1
+			line := strings.trim_right_space(p.src[ls:le])
+			if !strings.has_suffix(line, ":") do return false
+			if len(cases) > 0 {
+				ls2 := int(tk.span.lo - p.base)
+				for ls2 > 0 && p.src[ls2 - 1] != '\n' do ls2 -= 1
+				cases[len(cases) - 1].body_hi = ls2
+			}
+			append(&cases, Case{header = text(p, tk) == "default" ? "default" : strings.trim_space(line[:len(line) - 1]), body_lo = le + 1})
+		}
+		i += 1
+	}
+	if close < 0 || len(cases) != 2 do return false
+	cls := int(p.toks[close].span.lo - p.base)
+	for cls > 0 && p.src[cls - 1] != '\n' do cls -= 1
+	cases[1].body_hi = cls
+	recv, timeout := -1, -1
+	name, ch, dur := "_", "", ""
+	for c, ci in cases {
+		h := c.header
+		if strings.has_prefix(h, "<-time.After(") && strings.has_suffix(h, ")") {
+			timeout = ci
+			dur = go_duration_text(h[len("<-time.After("):len(h) - 1])
+			continue
+		}
+		rest := h
+		if k := strings.index(h, ":="); k >= 0 {
+			name = strings.trim_space(h[:k])
+			rest = strings.trim_space(h[k + 2:])
+		}
+		if !strings.has_prefix(rest, "<-") do return false
+		recv = ci
+		ch = strings.trim_space(rest[2:])
+	}
+	if recv < 0 || timeout < 0 || dur == "" || ch == "" do return false
+	indent := indent_text(p, kw)
+	body :: proc(p: ^Parser, c: Case) -> string {
+		if c.body_lo >= c.body_hi do return ""
+		return strings.trim_right(p.src[c.body_lo:c.body_hi], " \t")
+	}
+	b1 := body(p, cases[recv])
+	b2 := body(p, cases[timeout])
+	repl := fmt.tprintf("match Async.timeout(%s, => %s.receive()) with\n%s    Some(%s) then\n%s%s    None then\n%s%send", dur, ch, indent, name, b1, indent, b2, indent)
+	d := diag.error(p.sink, "Z0111", kw.span, "Zlang waits for a channel with a deadline using `Async.timeout`")
+	diag.with_help(d, "`Async.timeout(d, => ch.receive())` is `Some(item)`, or `None` once `d` passes; `select` over several channels is `Async.race([…])`")
+	diag.with_fix(d, "write the `match`", Span{kw.span.lo, p.toks[close].span.hi}, repl, .Machine)
+	for p.pos <= close do advance(p)
+	return true
+}
+
+// `time.Millisecond` and Go's other `time` units as `Duration`'s constructor names ("" if not).
+@(private)
+go_time_unit :: proc(p: ^Parser, e: ^Expr) -> string {
+	f, isf := e.v.(Field_E)
+	if !isf do return ""
+	id, isid := f.object.v.(Ident_E)
+	if !isid || id.name != "time" do return ""
+	switch f.name {
+	case "Nanosecond":  return "ns"
+	case "Microsecond": return "us"
+	case "Millisecond": return "ms"
+	case "Second":      return "seconds"
+	case "Minute":      return "minutes"
+	case "Hour":        return "hours"
+	}
+	return ""
+}
+
+// A Go type form at the cursor: `*T`, `[]T`, `map[K]V`, `chan T`, `<-chan T`, `chan<- T`, read as
+// Zlang's (`T`, `List<T>`, `Map<K, V>`, `Channel<T>`) with Z0130 and its fix. Nil when none.
+@(private)
+go_type :: proc(p: ^Parser) -> ^Type_Expr {
+	t := peek(p)
+	adjacent :: proc(a, b: Token) -> bool {return a.span.hi == b.span.lo}
+	named :: proc(name: string, span: Span, args: ..^Type_Expr) -> ^Type_Expr {
+		n := Named_T{name = name}
+		for a in args do append(&n.args, a)
+		te := new(Type_Expr)
+		te^ = Type_Expr{span = span, v = n}
+		return te
+	}
+	report :: proc(p: ^Parser, span: Span, msg: string, repl: string) {
+		d := diag.error(p.sink, "Z0130", span, "%s", msg)
+		diag.with_fix(d, fmt.tprintf("write `%s`", repl), span, repl, .Machine)
+	}
+	src :: proc(p: ^Parser, te: ^Type_Expr) -> string {return p.src[te.span.lo - p.base:te.span.hi - p.base]}
+	#partial switch t.kind {
+	case .Star:
+		// a pointer: Zlang passes values (and shares through `Ref`)
+		advance(p)
+		inner := parse_type(p)
+		span := diag.span_join(t.span, inner.span)
+		report(p, span, "Zlang has no pointers: a value is passed as it is (share mutable state with a `Ref`)", src(p, inner))
+		inner.span = span
+		return inner
+	case .LBracket:
+		if peek(p, 1).kind != .RBracket do return nil
+		advance(p)
+		advance(p)
+		inner := parse_type(p)
+		span := diag.span_join(t.span, inner.span)
+		repl := fmt.tprintf("List<%s>", src(p, inner))
+		report(p, span, fmt.tprintf("a list type is written `%s`", repl), repl)
+		return named("List", span, inner)
+	case .Lt:
+		// `<-chan T`: a channel this side only receives from
+		if !(peek(p, 1).kind == .Minus && adjacent(t, peek(p, 1)) && peek(p, 2).kind == .Ident && text(p, peek(p, 2)) == "chan") do return nil
+		advance(p)
+		advance(p)
+		advance(p)
+		inner := parse_type(p)
+		span := diag.span_join(t.span, inner.span)
+		repl := fmt.tprintf("Channel<%s>", src(p, inner))
+		report(p, span, fmt.tprintf("a channel type is written `%s`", repl), repl)
+		return named("Channel", span, inner)
+	case .Ident:
+		w := text(p, t)
+		if w == "map" && peek(p, 1).kind == .LBracket {
+			advance(p)
+			advance(p)
+			k := parse_type(p)
+			expect(p, .RBracket, "after the map's key type")
+			v := parse_type(p)
+			span := diag.span_join(t.span, v.span)
+			repl := fmt.tprintf("Map<%s, %s>", src(p, k), src(p, v))
+			report(p, span, fmt.tprintf("a map type is written `%s`", repl), repl)
+			return named("Map", span, k, v)
+		}
+		if w == "chan" {
+			advance(p)
+			// `chan<- T`: a channel this side only sends to
+			if at(p, .Lt) && peek(p, 1).kind == .Minus && adjacent(peek(p), peek(p, 1)) {
+				advance(p)
+				advance(p)
+			}
+			inner := parse_type(p)
+			span := diag.span_join(t.span, inner.span)
+			repl := fmt.tprintf("Channel<%s>", src(p, inner))
+			report(p, span, fmt.tprintf("a channel type is written `%s`", repl), repl)
+			return named("Channel", span, inner)
+		}
+	}
+	return nil
+}
+
 @(private)
 parse_type_base :: proc(p: ^Parser) -> ^Type_Expr {
+	if g := go_type(p); g != nil do return g
 	t := peek(p)
 	if t.kind == .Ident || t.kind == .Upper {
 		// `string`, `number`, `Array<T>`, `HashMap<K, V>`: Zlang's own names (a lowercase
@@ -3274,18 +3804,51 @@ starts_operand :: proc(k: Tok) -> bool {
 	return false
 }
 
+// The rewrite of a Go three-clause `for` header on the line of `kw` (ending in `{`).
+@(private)
+go_for_header :: proc(p: ^Parser, kw: Token) -> (string, bool) {
+	parts, _, ok := go_for_parts(p, kw)
+	if !ok do return "", false
+	return fmt.tprintf("for(%s%s%s) do |%s|", parts.lo, parts.op, parts.hi, parts.name), true
+}
+
+// The parts of a Go three-clause header after `kw`, and the source offset its text starts at.
+@(private)
+go_for_parts :: proc(p: ^Parser, kw: Token) -> (C_For, int, bool) {
+	ls := int(kw.span.hi - p.base)
+	le := ls
+	for le < len(p.src) && p.src[le] != '\n' do le += 1
+	line := strings.trim_right_space(p.src[ls:le])
+	if !strings.has_suffix(line, "{") || strings.count(line, ";") != 2 do return {}, 0, false
+	inner := line[:len(line) - 1]
+	parts, ok := c_for_parts(inner)
+	return parts, ls, ok
+}
+
 // `i = a; i < b; i++` (or `<=`, `i += 1`, `++i`, with a `let`/`int`/`var` declaration) as
 // `for(a..b) do |i|`. ok is false for any other loop shape.
 @(private)
 c_for_header :: proc(h: string) -> (header: string, ok: bool) {
+	parts, found := c_for_parts(h)
+	if !found do return "", false
+	return fmt.tprintf("for(%s%s%s) do |%s|", parts.lo, parts.op, parts.hi, parts.name), true
+}
+
+C_For :: struct {
+	name, lo, op, hi: string, // `for(lo..hi) do |name|` (op `..` or `..=`)
+	lo_off, hi_off:   int,    // where lo and hi start in the header text
+}
+
+@(private)
+c_for_parts :: proc(h: string) -> (result: C_For, ok: bool) {
 	parts := strings.split(h, ";", context.temp_allocator)
-	if len(parts) != 3 do return "", false
+	if len(parts) != 3 do return {}, false
 	init := strings.trim_space(parts[0])
 	for kw in ([]string{"let ", "var ", "int ", "auto ", "long ", "size_t ", "usize ", "mut "}) {
 		init = strings.trim_space(strings.trim_prefix(init, kw))
 	}
 	eq := strings.index_byte(init, '=')
-	if eq < 0 do return "", false
+	if eq < 0 do return {}, false
 	name := strings.trim_space(init[:eq])
 	if c := strings.index_byte(name, ':'); c >= 0 do name = strings.trim_space(name[:c]) // `i: Int`
 	lo := strings.trim_space(init[eq + 1:])
@@ -3303,8 +3866,10 @@ c_for_header :: proc(h: string) -> (header: string, ok: bool) {
 	}
 	step := strings.trim_space(parts[2])
 	step_ok := step == fmt.tprintf("%s++", name) || step == fmt.tprintf("++%s", name) || step == fmt.tprintf("%s += 1", name) || step == fmt.tprintf("%s = %s + 1", name, name)
-	if name == "" || lo == "" || hi == "" || !step_ok do return "", false
-	return fmt.tprintf("for(%s%s%s) do |%s|", lo, op, hi, name), true
+	if name == "" || lo == "" || hi == "" || !step_ok do return {}, false
+	lo_off := strings.index(h, lo)
+	hi_off := len(parts[0]) + 1 + strings.index(parts[1], hi)
+	return C_For{name = name, lo = lo, op = op, hi = hi, lo_off = lo_off, hi_off = hi_off}, true
 }
 
 // The `{` that ends a `switch x {` line (the token index), or -1.

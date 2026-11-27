@@ -72,6 +72,7 @@ Chan_O :: struct {
 	senders: [dynamic]^Fiber, // a bounded channel's blocked senders, oldest first
 	cap:     int,             // 0: unbounded
 	closed:  bool,
+	rendezvous: bool,         // `Channel.bounded(0)`: a send waits until a receiver takes it
 }
 
 Sched :: struct {
@@ -626,8 +627,9 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 		ch.waiters = make([dynamic]^Fiber, runtime.heap_allocator())
 		ch.senders = make([dynamic]^Fiber, runtime.heap_allocator())
 		if op == "channelBounded" {
-			if args[0].i < 1 {fail(vm, "Z0930", "a bounded channel holds at least 1 item, not %d", args[0].i); return false}
+			if args[0].i < 0 {fail(vm, "Z0930", "a bounded channel holds 0 or more items, not %d", args[0].i); return false}
 			ch.cap = int(args[0].i)
+			ch.rendezvous = ch.cap == 0
 		}
 		return set(vm, dest, vptr(.Chan, ch))
 	case "send":
@@ -639,8 +641,9 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 			ordered_remove(&ch.waiters, 0)
 			make_ready(vm, w, w.wait_next ? ctor_val(vm, "Option.Some", args[1]) : args[1])
 			w.wait_next = false
-		} else if ch.cap > 0 && len(ch.items) - ch.head >= ch.cap {
-			// full: wait until a receiver makes room (backpressure)
+		} else if ch.rendezvous || (ch.cap > 0 && len(ch.items) - ch.head >= ch.cap) {
+			// full (a rendezvous channel always is): wait until a receiver makes room or, for a
+			// rendezvous, takes the item itself (backpressure)
 			s.current.send_val = args[1]
 			append(&ch.senders, s.current)
 			s.current.wait_chan = ch
@@ -669,6 +672,18 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 				break
 			}
 			return set(vm, dest, op == "chanNext" ? ctor_val(vm, "Option.Some", v) : v)
+		}
+		if ch.rendezvous {
+			// the item comes straight from a waiting sender, which goes on
+			for len(ch.senders) > 0 {
+				sd := ch.senders[0]
+				ordered_remove(&ch.senders, 0)
+				if sd.state != .Waiting do continue
+				v := sd.send_val
+				sd.send_val = UNIT
+				make_ready(vm, sd, UNIT)
+				return set(vm, dest, op == "chanNext" ? ctor_val(vm, "Option.Some", v) : v)
+			}
 		}
 		if ch.closed {
 			if op == "chanNext" do return set(vm, dest, ctor_val(vm, "Option.None"))

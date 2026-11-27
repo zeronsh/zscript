@@ -563,8 +563,9 @@ scope ends:
 	{"Z0929", "receive on a closed channel (defect)", `receive() waits for an item, and a closed, empty channel will never have one.
 Consume with next(), which returns None at the end, or with each:
     ch.each do |item| handle(item) end`},
-	{"Z0930", "bounded channel capacity (defect)", `Channel.bounded(n) holds up to n items before send waits, so n must be at
-least 1. Use Channel.new() for an unbounded channel.`},
+	{"Z0930", "bounded channel capacity (defect)", `Channel.bounded(n) holds up to n items before send waits, so n can't be
+negative. Channel.bounded(0) holds none (each send waits for its receiver, a
+rendezvous); Channel.new() is unbounded.`},
 	{"Z0921", "file used after close (defect)", `The checker proves that a File is used only while its owner holds it and is
 closed exactly once (spec §6.5). This defect is the run-time backstop for what
 that proof does not cover yet: a file captured by a first-class closure or a

@@ -1536,7 +1536,8 @@ fn Channel.new()
 end
 
 --- A channel that holds at most `capacity` items: `send` waits while it is full, so a fast
---- producer runs at its consumer's pace (backpressure).
+--- producer runs at its consumer's pace (backpressure). `Channel.bounded(0)` holds none: each
+--- `send` waits until a receiver takes the item (a rendezvous, Go's unbuffered channel).
 fn Channel.bounded(capacity: Int) -> Channel<a> ! {Async}
     Async.channelBounded(capacity)
 end

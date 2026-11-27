@@ -1,0 +1,21 @@
+-- `Channel.bounded(0)` is a rendezvous (spec §6.3): each send waits until a receiver takes the
+-- item, so the sender's next step happens after the receive (Go's unbuffered channel).
+fn main()
+    ch = Channel.bounded(0)
+    log = Ref.new([])
+    Async.scope do
+        sender = Async.spawn do
+            [1, 2, 3].each do |x|
+                log.set(log.get().push("send {x}"))
+                ch.send(x)
+                log.set(log.get().push("sent {x}"))
+            end
+            ch.close()
+        end
+        Async.sleep(Duration.ms(5))
+        log.set(log.get().push("receiving"))
+        ch.each do |x| log.set(log.get().push("got {x}")) end
+        sender.join()
+    end
+    log.get().each do |l| print(l) end
+end
