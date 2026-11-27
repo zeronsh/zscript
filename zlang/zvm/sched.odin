@@ -530,7 +530,7 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 		fb.scope = sc
 		append(&s.queue, fb)
 		return set(vm, dest, vptr(.Fiber, fb))
-	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext", "netFinishConnect", "netAccept", "netLocalPort", "sockRead", "sockReadLine", "sockReadExact", "sockWrite", "sockShutdown", "netTls", "watchNext", "sockSendTo", "sockReceiveFrom":
+	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext", "netFinishConnect", "netAccept", "netLocalPort", "sockRead", "sockReadLine", "sockReadExact", "sockWrite", "sockShutdown", "netTls", "netTlsAccept", "watchNext", "sockSendTo", "sockReceiveFrom":
 		// a child's I/O (or a signal) is input from outside: recorded when it completes, replayed from the log
 		if vm.replaying {
 			v, waits, ok := replay_op(vm, op_effect(op), op, args)
@@ -890,6 +890,13 @@ child_attempt :: proc(vm: ^VM, op: string, args: []Val, retry := false) -> (v: V
 		case .Got, .Eof:   return ctor_val(vm, "Result.Ok", UNIT), true, -1
 		case .Would_Block: return UNIT, false, wfd
 		case .Closed:      return ctor_val(vm, "Result.Err", ctor_val(vm, "NetError.TlsFailed", vstr(fmt.tprintf("%s: %s", as_str(args[1]), msg)))), true, -1
+		}
+	case "netTlsAccept":
+		st, wfd, msg := native.net_tls_accept_step(id)
+		switch st {
+		case .Got, .Eof:   return ctor_val(vm, "Result.Ok", UNIT), true, -1
+		case .Would_Block: return UNIT, false, wfd
+		case .Closed:      return ctor_val(vm, "Result.Err", ctor_val(vm, "NetError.TlsFailed", vstr(fmt.tprintf("TLS handshake: %s", msg)))), true, -1
 		}
 	case "netLocalPort":
 		return vint(i64(native.net_local_port(id))), true, -1

@@ -449,7 +449,7 @@ native_async :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, op: string, args:
 		fb.scope = sc
 		append(&s.queue, fb)
 		done(st, k, fb)
-	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext", "netFinishConnect", "netAccept", "netLocalPort", "sockRead", "sockReadLine", "sockReadExact", "sockWrite", "sockShutdown", "netTls", "watchNext", "sockSendTo", "sockReceiveFrom":
+	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext", "netFinishConnect", "netAccept", "netLocalPort", "sockRead", "sockReadLine", "sockReadExact", "sockWrite", "sockShutdown", "netTls", "netTlsAccept", "watchNext", "sockSendTo", "sockReceiveFrom":
 		v, ok, fd := child_attempt(m, op, args)
 		if ok {
 			done(st, k, v)
@@ -711,6 +711,13 @@ child_attempt :: proc(m: ^Machine, op: string, args: []Value, retry := false) ->
 		case .Got, .Eof:   return ctor("Result.Ok", Unit_V{}), true, -1
 		case .Would_Block: return Unit_V{}, false, wfd
 		case .Closed:      return ctor("Result.Err", ctor("NetError.TlsFailed", fmt.aprintf("%s: %s", args[1].(string), msg))), true, -1
+		}
+	case "netTlsAccept":
+		st, wfd, msg := native.net_tls_accept_step(id)
+		switch st {
+		case .Got, .Eof:   return ctor("Result.Ok", Unit_V{}), true, -1
+		case .Would_Block: return Unit_V{}, false, wfd
+		case .Closed:      return ctor("Result.Err", ctor("NetError.TlsFailed", fmt.aprintf("TLS handshake: %s", msg))), true, -1
 		}
 	case "netLocalPort":
 		return i64(native.net_local_port(id)), true, -1

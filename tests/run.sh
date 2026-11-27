@@ -108,6 +108,10 @@ for eng in vm t0; do
 done
 denied=$($ZL run tests/io/signal_next.zl 2>&1); code=$?
 if [[ $code == 4 ]] && grep -q "allow +Signal" <<<"$denied"; then pass=$((pass+1)); echo "PASS Signal needs a named grant"; else fail=$((fail+1)); echo "FAIL Signal needs a named grant"; fi
+# one `+` makes the whole --allow list additive: Console stays granted
+allowf=$(mktemp --suffix=.zl); printf 'fn main()\n    print("hi")\nend\n' > "$allowf"
+mixed=$($ZL run --allow +Net,Process "$allowf" 2>&1); rm -f "$allowf"
+if [[ "$mixed" == "hi" ]]; then pass=$((pass+1)); echo "PASS --allow +A,B is additive"; else fail=$((fail+1)); echo "FAIL --allow +A,B is additive"; echo "$mixed"; fi
 # TLS against `openssl s_server` with a throwaway CA, when the openssl tool is available
 if command -v openssl >/dev/null 2>&1; then
   tdir=$(mktemp -d)
@@ -127,6 +131,18 @@ if command -v openssl >/dev/null 2>&1; then
   got=$(ZL_TLS_PORT=$tport SSL_CERT_FILE=/dev/null $ZL run --allow +Net tests/io/tls.zl 2>&1)
   if grep -q 'TlsFailed("localhost: certificate verification failed' <<<"$got"; then pass=$((pass+1)); echo "PASS TLS untrusted"; else fail=$((fail+1)); echo "FAIL TLS untrusted"; echo "$got" | head -3; fi
   kill $tpid 2>/dev/null; wait $tpid 2>/dev/null
+  # a TLS server: zl's own client against it in both engines, then openssl s_client
+  for eng in vm t0; do
+    got=$(ZL_TLS_CERT="$tdir/srv.pem" ZL_TLS_KEY="$tdir/srv.key" SSL_CERT_FILE="$tdir/ca.pem" timeout 20 $ZL run --allow +Net tests/io/tls_server.zl --engine $eng 2>&1)
+    want=$(printf '200 secure /hello\nplain: None\nsecure /again\nSome("got over tls")\nthe certificate is PEM text, not a file name: read it first (Fs.read("cert.pem"))\ntrue')
+    if [[ "$got" == "$want" ]]; then pass=$((pass+1)); echo "PASS TLS server [$eng]"; else fail=$((fail+1)); echo "FAIL TLS server [$eng]"; echo "$got" | head -8; fi
+  done
+  ZL_TLS_CERT="$tdir/srv.pem" ZL_TLS_KEY="$tdir/srv.key" $ZL run --allow +Net tests/io/tls_serve.zl > "$tdir/port" 2>&1 &
+  spid=$!
+  for _ in $(seq 50); do [[ -s "$tdir/port" ]] && break; sleep 0.1; done
+  got=$(printf 'GET /x HTTP/1.0\r\n\r\n' | timeout 10 openssl s_client -connect "127.0.0.1:$(cat "$tdir/port")" -servername localhost -verify_return_error -CAfile "$tdir/ca.pem" -quiet 2>/dev/null)
+  if grep -q '^HTTP/1.1 200' <<<"$got" && [[ "$got" == *"hello /x" ]]; then pass=$((pass+1)); echo "PASS TLS server with openssl s_client"; else fail=$((fail+1)); echo "FAIL TLS server with openssl s_client"; echo "$got" | head -5; fi
+  kill $spid 2>/dev/null; wait $spid 2>/dev/null
   rm -rf "$tdir"
 fi
 # profiling (spec §20.5): collapsed stacks with time samples and `[alloc]` samples

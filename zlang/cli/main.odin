@@ -257,9 +257,11 @@ main :: proc() {
 			continue
 		}
 		if a == "--allow" && i + 1 < len(args) {
-			// `--allow Console,Fs`: exactly these. `--allow +Process`: the defaults plus these.
-			additive := true
-			for x in strings.split(args[i + 1], ",") do if x != "" && !strings.has_prefix(strings.trim_space(x), "+") do additive = false
+			// `--allow Console,Fs`: exactly these. `--allow +Process`: the defaults plus these. A
+			// `+` anywhere makes the whole list additive (`+Net,Fs` adds both): a list of exactly
+			// these grants never has one.
+			additive := false
+			for x in strings.split(args[i + 1], ",") do if strings.has_prefix(strings.trim_space(x), "+") do additive = true
 			if !additive do allow_set = true
 			for x in strings.split(args[i + 1], ",") {
 				x := strings.trim_space(x)

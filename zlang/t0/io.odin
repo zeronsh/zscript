@@ -195,6 +195,10 @@ native_io :: proc(effect, op: string, args: []Value) -> (Value, bool) {
 			id, err, msg := native.net_listen(args[0].(string), int(args[1].(i64)))
 			if err != .None do return ctor("Result.Err", net_error_val(err, msg)), true
 			return ctor("Result.Ok", ctor("Listener.ListenerHandle", i64(id))), true
+		case "tryListenTls":
+			id, err, msg := native.net_listen_tls(args[0].(string), int(args[1].(i64)), args[2].(string), args[3].(string))
+			if err != .None do return ctor("Result.Err", net_error_val(err, msg)), true
+			return ctor("Result.Ok", ctor("Listener.ListenerHandle", i64(id))), true
 		case "tryUnix":
 			id, err, msg := native.unix_connect(args[0].(string))
 			if err != .None do return ctor("Result.Err", net_error_val(err, msg)), true
@@ -340,6 +344,7 @@ net_error_val :: proc(err: native.Net_Err, msg: string) -> Value {
 	case .Dns:     name = "NetError.DnsFailed"
 	case .Refused: name = "NetError.ConnectionRefused"
 	case .Bind:    name = "NetError.BindFailed"
+	case .Tls:     name = "NetError.TlsFailed"
 	}
 	return ctor(name, msg)
 }

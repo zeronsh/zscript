@@ -1,0 +1,7 @@
+-- An https server for run.sh to reach with `openssl s_client` (a third-party TLS client):
+-- prints its port, then serves until killed.
+fn main()
+    l = Net.listenTls("127.0.0.1", 0, Fs.read(Env.get("ZL_TLS_CERT").unwrapOr("")), Fs.read(Env.get("ZL_TLS_KEY").unwrapOr("")))
+    print(l.port())
+    Http.serveOn(l, req => Response.ofText(200, "hello {req.path()}"))
+end

@@ -25,6 +25,7 @@ Net_Err :: enum u8 {
 	Refused, // nothing listens there
 	Failed,  // unreachable, reset, or another connect failure
 	Bind,    // listen: the address is in use or not ours
+	Tls,     // listenTls: no library, or the certificate and key are unusable
 }
 
 @(private)
@@ -49,6 +50,7 @@ Sock_Slot :: struct {
 	host:       string,
 	port:       int,
 	tls:        rawptr, // the TLS session, once started
+	tls_ctx:    rawptr, // a TLS listener's server context: each accepted socket gets a session
 	hs_write:   bool,   // the handshake waits for the socket to be writable
 	last_write: bool,   // the last Would_Block waits for writability
 	unix_path:  string, // a Unix listener's socket file, removed when it closes
@@ -351,7 +353,11 @@ net_accept :: proc(id: int) -> (conn: int, st: Io_Status, fd: int) {
 		c := posix.accept(s.fd, nil, nil)
 		if c >= 0 {
 			set_nonblocking(c)
-			return new_sock(c, false), .Got, -1
+			ctx := s.tls_ctx // new_sock may move the slots
+			conn = new_sock(c, false)
+			// a TLS listener's connection starts its handshake in net_tls_accept_step
+			if ctx != nil do sock_slot(conn).tls = tls_server_new(ctx, int(c))
+			return conn, .Got, -1
 		}
 		e := posix.errno()
 		if e == .EINTR || e == .ECONNABORTED do continue
@@ -440,6 +446,43 @@ net_tls_step :: proc(id: int, host: string) -> (st: Io_Status, fd: int, msg: str
 	return .Closed, -1, m
 }
 
+// Listens on host:port like net_listen, with every accepted connection speaking TLS as the
+// server whose certificate (and chain) and key are the given PEM text.
+net_listen_tls :: proc(host: string, port: int, cert: string, key: string) -> (id: int, err: Net_Err, msg: string) {
+	ctx, m := tls_server_ctx(cert, key)
+	if ctx == nil do return -1, .Tls, m
+	id, err, msg = net_listen(host, port)
+	if err != .None {
+		tls_ctx_free(ctx)
+		return
+	}
+	sync.mutex_lock(&sock_lock)
+	defer sync.mutex_unlock(&sock_lock)
+	sock_slot(id).tls_ctx = ctx
+	return
+}
+
+// Advances an accepted connection's server handshake: .Got at once for a plain connection
+// or one already done, .Would_Block, or .Closed with the failure.
+net_tls_accept_step :: proc(id: int) -> (st: Io_Status, fd: int, msg: string) {
+	sync.mutex_lock(&sock_lock)
+	defer sync.mutex_unlock(&sock_lock)
+	s := sock_slot(id)
+	if s == nil do return .Closed, -1, "the socket is closed"
+	if s.tls == nil || s.r.tls != nil do return .Got, -1, ""
+	hs, ww, m := tls_handshake(s.tls)
+	switch hs {
+	case .Got:
+		s.r.tls, s.w.tls = s.tls, s.tls
+		return .Got, -1, ""
+	case .Would_Block:
+		s.last_write = ww
+		return .Would_Block, int(s.fd), ""
+	case .Eof, .Closed:
+	}
+	return .Closed, -1, m
+}
+
 // Whether the operation that last reported Would_Block on this socket waits for it to be
 // writable (a write, a connect, or TLS needing to send while reading) rather than readable.
 sock_waits_writable :: proc(id: int) -> bool {
@@ -456,6 +499,8 @@ close_slot :: proc(s: ^Sock_Slot) {
 		abandon_job(job)
 	}
 	if s.tls != nil do tls_free(s.tls)
+	if s.tls_ctx != nil do tls_ctx_free(s.tls_ctx)
+	s.tls, s.tls_ctx = nil, nil
 	if s.fd >= 0 {
 		poller_forget(int(s.fd))
 		posix.close(s.fd)

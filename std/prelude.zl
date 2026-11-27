@@ -71,6 +71,7 @@ effect Async
     sockWrite(sock: Int, data: Bytes) -> Result<Unit, IoError>
     sockShutdown(sock: Int) -> Unit
     netTls(sock: Int, host: String) -> Result<Unit, NetError>
+    netTlsAccept(sock: Int) -> Result<Unit, NetError>
     childRead(child: Int, stream: Int, maxBytes: Int) -> Option<Bytes>
     childReadLine(child: Int, stream: Int) -> Option<String>
     childWrite(child: Int, data: Bytes) -> Result<Unit, IoError>
@@ -187,6 +188,7 @@ end
 effect Net
     tryConnect(host: String, port: Int) -> Result<Int, NetError>
     tryListen(host: String, port: Int) -> Result<Listener, NetError>
+    tryListenTls(host: String, port: Int, cert: String, key: String) -> Result<Listener, NetError>
     tryUdp(host: String, port: Int) -> Result<UdpSocket, NetError>
     tryUnix(path: String) -> Result<Socket, NetError>
     tryListenUnix(path: String) -> Result<Listener, NetError>
@@ -2062,6 +2064,17 @@ fn Net.listen(host: String, port: Int) -> Listener ! {Net, Fail<NetError>}
     end
 end
 
+--- Listens like `Net.listen`, every connection speaking TLS as the server: `cert` is PEM text
+--- holding the certificate and then any intermediates, `key` its private key (PEM too, not
+--- encrypted). `Net.listenTls("", 8443, Fs.read("cert.pem"), Fs.read("key.pem"))`; serve it
+--- with `l.serve` or `Http.serveOn`.
+fn Net.listenTls(host: String, port: Int, cert: String, key: String) -> Listener ! {Net, Fail<NetError>}
+    match Net.tryListenTls(host, port, cert, key) with
+        Ok(l) then l
+        Err(e) then fail(e)
+    end
+end
+
 --- Connects to the Unix socket at `path`: a `Socket` like a TCP one.
 fn Net.unix(path: String) -> Socket ! {Net, Fail<NetError>}
     match Net.tryUnix(path) with
@@ -2126,10 +2139,24 @@ fn Listener.port(l) -> Int ! {Async}
     Async.netLocalPort(l._slot())
 end
 
---- Waits (this fiber only) for the next connection.
+--- Waits (this fiber only) for the next connection. On a TLS listener that is the next one
+--- whose handshake succeeds (a client that fails it is closed and skipped); `serve` runs each
+--- handshake in its connection's own fiber instead, so a slow client delays no one.
 fn Listener.accept(l) -> Socket ! {Async, Fail<IoError>}
     id = Async.netAccept(l._slot())
-    if id < 0 then fail(IoFailed("the listener is closed")) else SocketHandle(id) end
+    if id < 0 then fail(IoFailed("the listener is closed")) end
+    if _handshake(id) then SocketHandle(id) else l.accept() end
+end
+
+-- A TLS connection's server handshake (nothing to do for a plain one); false, with the
+-- connection closed, when it fails.
+fn _handshake(id: Int) -> Bool ! {Async}
+    match Async.netTlsAccept(id) with
+        Ok(_) then true
+        Err(_) then
+            _failed = SocketHandle(id) -- closed as its scope ends
+            false
+    end
 end
 
 --- Accepts connections until the listener closes, each in a fiber of its own that owns its
@@ -2141,9 +2168,11 @@ fn Listener.serve(l, body: (Socket) -> Unit ! {Fail<IoError>})
             id = Async.netAccept(l._slot())
             if id < 0 then break() end
             Async.spawn do
-                s = SocketHandle(id)
-                handle body(s) with
-                    fn Fail.raise(_e) () end
+                if _handshake(id) then
+                    s = SocketHandle(id)
+                    handle body(s) with
+                        fn Fail.raise(_e) () end
+                    end
                 end
             end
             ()

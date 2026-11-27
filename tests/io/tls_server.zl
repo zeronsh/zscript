@@ -1,0 +1,49 @@
+-- A TLS server (spec §20.2), driven by run.sh with a throwaway CA: `Net.listenTls` takes the
+-- certificate and key as PEM text, `Http.serveOn` serves https over it, and the client
+-- verifies the certificate against `SSL_CERT_FILE`. A client that fails the handshake (plain
+-- text to a TLS port) is closed and skipped by `accept`; a file name where PEM text belongs
+-- is a `TlsFailed` that says to read the file.
+fn main()
+    cert = Fs.read(Env.get("ZL_TLS_CERT").unwrapOr(""))
+    key = Fs.read(Env.get("ZL_TLS_KEY").unwrapOr(""))
+    l = Net.listenTls("127.0.0.1", 0, cert, key)
+    port = l.port()
+    Async.scope do
+        server = Async.spawn(() => Http.serveOn(l, req => Response.ofText(200, "secure {req.path()}")))
+        r = Http.get("https://localhost:{port}/hello")
+        print("{r.status} {r.text()}")
+        -- plain text to a TLS port: the handshake fails, and only that connection ends
+        plain = Net.connect("127.0.0.1", port)
+        writeText(plain, "GET / HTTP/1.0\r\n\r\n")
+        print("plain: {plain.readLine()}")
+        print(Http.get("https://localhost:{port}/again").text())
+        server.cancel()
+    end
+    -- accept: the first connection whose handshake succeeds
+    one = Net.listenTls("127.0.0.1", 0, cert, key)
+    Async.scope do
+        bad = Net.connect("127.0.0.1", one.port())
+        writeText(bad, "hello\n")
+        client = Async.spawn do
+            s = Net.connectTls("localhost", one.port())
+            writeText(s, "over tls\n")
+            s.readLine()
+        end
+        conn = one.accept()
+        line = conn.readLine().unwrapOr("")
+        writeText(conn, "got {line}\n")
+        print(client.join())
+    end
+    handle
+        _l = Net.listenTls("127.0.0.1", 0, "cert.pem", key)
+    with
+        fn Fail.raise(TlsFailed(m)) print(m) end
+        fn Fail.raise(e) print("other {e}") end
+    end
+    handle
+        _l = Net.listenTls("127.0.0.1", 0, cert, cert)
+    with
+        fn Fail.raise(TlsFailed(m)) print(m.startsWith("the key")) end
+        fn Fail.raise(e) print("other {e}") end
+    end
+end
