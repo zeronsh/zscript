@@ -1546,6 +1546,15 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 		// `0` of the general definition is an `Int`)
 		if en := node(s, on.args[0]); en.kind == .Con && en.name == "Float" do target = "List._sumFloat"
 	}
+	if on.kind == .Con && on.name == "Duration" && len(v.args) == 0 && (f.name == "ms" || f.name == "ns" || f.name == "seconds") {
+		// `d.ms()`: `Duration.ms(n)` builds a duration from a number; a duration's length in
+		// milliseconds is `d.toMs()`
+		to := f.name == "ms" ? "toMs" : f.name == "ns" ? "toNs" : "toSeconds"
+		d := rerr(c, "Z0208", f.name_span, "`Duration.%s(n)` makes a duration; its length in those units is `.%s()`", f.name, to)
+		diag.with_fix(d, fmt.tprintf("write `.%s()`", to), f.name_span, to, .Machine)
+		f.name = to
+		target = fmt.tprintf("Duration.%s", to)
+	}
 	g := c.globals[target]
 	t := instantiate_global(c, target, g.ty, e.span)
 	fn := node(s, t)
@@ -3009,6 +3018,9 @@ foreign_method :: proc(c: ^Checker, owner, name: string) -> (string, bool) {
 	case "strip":                                       cands = {"trim"}
 	case "padLeft", "PadLeft", "rjust":                 cands = {"padStart"}
 	case "splitlines", "lines":                         cands = {"lines"}
+	case "millis", "asMillis", "as_millis", "Milliseconds", "toMillis", "inMilliseconds", "inWholeMilliseconds", "totalMilliseconds": cands = {"toMs"}
+	case "as_secs", "as_secs_f64", "Seconds", "inSeconds", "total_seconds", "totalSeconds": cands = {"toSeconds"}
+	case "as_nanos", "Nanoseconds", "inNanoseconds", "toNanos": cands = {"toNs"}
 	case "padRight", "PadRight", "ljust":               cands = {"padEnd"}
 	case "reduce", "foldLeft", "inject":                cands = {"fold"}
 	case "head":                                        cands = {"first"}
