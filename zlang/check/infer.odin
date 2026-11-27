@@ -615,8 +615,11 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 				v.kind = .Global
 				v.target = strings.clone(key)
 				if key == "Regex.new" && len(v.args) == 1 do check_regex_literal(c, v.args[0])
+				derived := key == "Json.decode" || key == "Args.parse"
+				if derived do derive_prepare(c, key, v, e.span)
 				elaborate_options(c, fn.args, &v.args, e.span)
 				check_args(c, fn.args, v.args[:], e.span, fmt.tprintf("`%s`", key))
+				if derived do derive_record(c, key, v, fn.a, e.span)
 				require_row(c, fn.b, e.span, fmt.tprintf("the effects of `%s`", key))
 				if key == "Parallel.map" && len(v.args) == 2 do check_send(c, v.args[1])
 				return fn.a

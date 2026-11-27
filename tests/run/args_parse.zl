@@ -1,0 +1,20 @@
+-- run-args: -- --verbose --limit 3 a.txt --exclude *.tmp b.txt --exclude=x --dry-run --jobs=8
+-- Args.parse fills the expected options record from the command line (spec §20.3).
+--- Copies files, skipping ones that are newer at the destination.
+type Opts
+    --- Show each file as it is copied.
+    verbose: Bool
+    --- Stop after this many files.
+    limit: Option<Int>
+    --- How many copies to run at once.
+    jobs: Int = 4
+    --- Only print what would happen.
+    dryRun: Bool
+    exclude: List<String>
+    paths: List<String>
+end
+
+fn main()
+    opts: Opts = Args.parse()
+    print(opts)
+end

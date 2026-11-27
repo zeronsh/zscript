@@ -369,7 +369,7 @@ parse_type_decl :: proc(p: ^Parser) -> ^Type_Decl {
 		} else if (t.kind == .Ident || keyword_field) && peek(p, 1).kind == .Colon {
 			advance(p)
 			advance(p)
-			f := Field_T{name = text(p, t), ty = parse_type(p), span = t.span}
+			f := Field_T{name = text(p, t), ty = parse_type(p), span = t.span, doc = doc_before(p, t.span.lo)}
 			if accept(p, .Assign) do f.default = parse_expr(p)
 			append(&td.fields, f)
 			td.is_record = true

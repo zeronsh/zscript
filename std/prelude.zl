@@ -371,6 +371,7 @@ end
 --- Why text isn't JSON: a message and the byte offset where parsing stopped.
 type JsonError
     JsonSyntax(String, Int)
+    JsonShape(String)
 end
 
 --- Parses JSON text (RFC 8259), or `Fail<JsonError>`.
@@ -386,6 +387,18 @@ end
 --- `{"Ctor": [fields…]}`, bytes Base64, and a `Json` value itself.
 fn Json.encode(value: a) -> String
     json_encode(value)
+end
+
+--- A value of the expected type from JSON text: `user: User = Json.decode(body)`. Records
+--- read objects (fields with defaults or of `Option` type may be missing; extra fields are
+--- ignored), variants read `"Ctor"` or `{"Ctor": [fields]}`, `Option` reads `null`, maps
+--- read objects, tuples read arrays: the inverse of `Json.encode`. A mismatch fails with
+--- `JsonShape("at $.users[2].age: expected a whole number, found a string")`.
+fn Json.decode(text: String, schema: String) -> a ! {Fail<JsonError>}
+    match json_decode_as(text, schema) with
+        Ok(v) then v
+        Err(e) then fail(e)
+    end
 end
 
 --- Compact JSON text.
@@ -696,6 +709,29 @@ fn _csvField(f: String) -> String
         "\"" ++ f.replace("\"", "\"\"") ++ "\""
     else
         f
+    end
+end
+
+-- ------------------------------------------------------------------ command lines (spec §20.3)
+
+--- Why the command line didn't parse. An `ArgsError` that reaches the top of `main` prints
+--- the usage: `HelpRequested` to stdout with exit status 0, `BadArgs` with the message to
+--- stderr with exit status 2.
+type ArgsError
+    HelpRequested(String)
+    BadArgs(String, String)
+end
+
+--- The command line as the expected options record: `opts: Opts = Args.parse()`. `Bool`
+--- fields are flags (`--verbose`, `--no-verbose`), other fields take a value
+--- (`--limit 10` or `--limit=10`), `Option` fields and fields with defaults may be left out,
+--- a `List` field may be repeated, a `List<String>` field named `paths` or `rest` collects
+--- the positional arguments, and camelCase fields are kebab-case options (`dryRun` is
+--- `--dry-run`). `--help` shows usage built from the record's doc comments.
+fn Args.parse(schema: String, usage: String) -> a ! {Env, Fail<ArgsError>}
+    match args_parse(Env.args(), schema, usage) with
+        Ok(v) then v
+        Err(e) then fail(e)
     end
 end
 

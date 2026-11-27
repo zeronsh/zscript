@@ -9,6 +9,7 @@ import "core:fmt"
 import "core:math"
 import "core:os"
 import "core:strconv"
+import "core:slice"
 import "core:strings"
 import "core:unicode/utf8"
 
@@ -1180,7 +1181,22 @@ perform :: proc(vm: ^VM, caps: ^Caps, effect, op: string, args: []Val, dest: int
 	if inst == nil {
 		if effect == "Fail" && len(args) == 1 {
 			// an error that reached the top of `main` (spec §20.1): the root handler reports
-			// it; cleanups run as the program unwinds
+			// it; cleanups run as the program unwinds. A command-line error prints its usage.
+			if args[0].tag == .Ctor {
+				c := as_ctor(args[0])
+				switch c.ctor.name {
+				case "ArgsError.HelpRequested":
+					usage := as_str(c.args[0])
+					if vm.stream_out do os.write_string(os.stdout, usage)
+					else do strings.write_string(&vm.out, usage)
+					fail(vm, EXIT, "0")
+					return false
+				case "ArgsError.BadArgs":
+					native.stderr_write(fmt.tprintf("error: %s\n\n%s", as_str(c.args[0]), as_str(c.args[1])), false)
+					fail(vm, EXIT, "2")
+					return false
+				}
+			}
 			fail(vm, UNCAUGHT, "%s", show(args[0]))
 			return false
 		}
@@ -1353,8 +1369,10 @@ builtin_arity :: proc(name: string) -> int {
 		return 3
 	case "json_parse", "json_encode", "json_quote", "json_num", "pretty_value", "regex_validate":
 		return 1
-	case "regex_split":
+	case "regex_split", "json_decode_as":
 		return 2
+	case "args_parse":
+		return 3
 	case "regex_find_all":
 		return 3
 	case "regex_replace":
@@ -1646,6 +1664,30 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 			out[i] = new_list(fs)
 		}
 		return ctor_val(vm, "Result.Ok", new_list(out)), true
+	case "json_decode_as":
+		node, msg, at := native.json_parse(as_str(args[0]), context.temp_allocator)
+		if msg != "" do return ctor_val(vm, "Result.Err", ctor_val(vm, "JsonError.JsonSyntax", vstr(msg), vint(i64(at)))), true
+		set := native.schema_get(as_str(args[1]))
+		path: native.Path
+		v, err := decode_as(vm, node, set.root, set, &path)
+		if err != "" do return ctor_val(vm, "Result.Err", ctor_val(vm, "JsonError.JsonShape", vstr(err))), true
+		return ctor_val(vm, "Result.Ok", v), true
+	case "args_parse":
+		l := as_list(args[0])
+		argv := make([]string, len(l.items), context.temp_allocator)
+		for x, i in l.items do argv[i] = as_str(x)
+		set := native.schema_get(as_str(args[1]))
+		usage := as_str(args[2])
+		node, outcome, msg := native.args_to_json(argv, set, context.temp_allocator)
+		switch outcome {
+		case .Help: return ctor_val(vm, "Result.Err", ctor_val(vm, "ArgsError.HelpRequested", vstr(usage))), true
+		case .Bad:  return ctor_val(vm, "Result.Err", ctor_val(vm, "ArgsError.BadArgs", vstr(msg), vstr(usage))), true
+		case .Ok:
+		}
+		path: native.Path
+		v, err := decode_as(vm, node, set.root, set, &path)
+		if err != "" do return ctor_val(vm, "Result.Err", ctor_val(vm, "ArgsError.BadArgs", vstr(err), vstr(usage))), true
+		return ctor_val(vm, "Result.Ok", v), true
 	case "regex_validate":
 		_, msg, at := native.regex_get(as_str(args[0]))
 		if msg != "" do return ctor_val(vm, "Result.Err", ctor_val(vm, "RegexError.InvalidPattern", vstr(msg), vint(i64(at)))), true
@@ -1906,3 +1948,165 @@ write_json :: proc(vm: ^VM, b: ^strings.Builder, v: Val) -> bool {
 	return true
 }
 
+
+// ---------------------------------------------------------------- decoding by type (spec §20.3)
+
+// A value of the schema's type from a JSON tree; on failure, a message with the path.
+decode_as :: proc(vm: ^VM, n: native.Json_Node, sch: ^native.Schema, set: ^native.Schema_Set, path: ^native.Path) -> (Val, string) {
+	expected :: proc(path: ^native.Path, what: string, n: native.Json_Node) -> string {
+		return fmt.tprintf("at %s: expected %s, found %s", native.path_string(path, context.temp_allocator), what, native.json_kind_name(n))
+	}
+	switch sch.kind {
+	case .Int:
+		if n.kind != .Num || n.n != f64(i64(n.n)) || n.n < -9007199254740992 || n.n > 9007199254740992 do return UNIT, expected(path, "a whole number", n)
+		return vint(i64(n.n)), ""
+	case .Float:
+		if n.kind != .Num do return UNIT, expected(path, "a number", n)
+		return vfloat(n.n), ""
+	case .String:
+		if n.kind != .Str do return UNIT, expected(path, "a string", n)
+		return vstr(n.s), ""
+	case .Bool:
+		if n.kind != .Bool do return UNIT, expected(path, "a boolean", n)
+		return vbool(n.b), ""
+	case .Unit:
+		if n.kind != .Null do return UNIT, expected(path, "null", n)
+		return UNIT, ""
+	case .Json:
+		return json_val(vm, n), ""
+	case .Bytes:
+		if n.kind != .Str do return UNIT, expected(path, "a Base64 string", n)
+		raw, ok := native.base64_decode(n.s, false, context.temp_allocator)
+		if !ok do return UNIT, expected(path, "a Base64 string", n)
+		return ctor_val(vm, "Bytes.BytesData", vstr(raw)), ""
+	case .List:
+		if n.kind != .Arr do return UNIT, expected(path, "an array", n)
+		items := gc_vals(len(n.items))
+		for x, i in n.items {
+			append(&path.parts, fmt.tprintf("[%d]", i))
+			v, msg := decode_as(vm, x, sch.elem, set, path)
+			pop(&path.parts)
+			if msg != "" do return UNIT, msg
+			items[i] = v
+		}
+		return new_list(items), ""
+	case .Option:
+		if n.kind == .Null do return ctor_val(vm, "Option.None"), ""
+		v, msg := decode_as(vm, n, sch.elem, set, path)
+		if msg != "" do return UNIT, msg
+		return ctor_val(vm, "Option.Some", v), ""
+	case .Map:
+		if n.kind != .Obj do return UNIT, expected(path, "an object", n)
+		vals := make([]Val, len(n.keys), context.temp_allocator)
+		for k, i in n.keys {
+			append(&path.parts, fmt.tprintf(".%s", k))
+			v, msg := decode_as(vm, n.items[i], sch.elem, set, path)
+			pop(&path.parts)
+			if msg != "" do return UNIT, msg
+			vals[i] = v
+		}
+		build :: proc(vm: ^VM, keys: []string, vals: []Val, lo, hi: int) -> (Val, i64) {
+			if lo >= hi do return ctor_val(vm, "Map.MapEmpty"), 0
+			mid := (lo + hi) / 2
+			l, hl := build(vm, keys, vals, lo, mid)
+			r, hr := build(vm, keys, vals, mid + 1, hi)
+			h := 1 + max(hl, hr)
+			return ctor_val(vm, "Map.MapNode", l, vstr(keys[mid]), vals[mid], r, vint(h)), h
+		}
+		m, _ := build(vm, n.keys, vals, 0, len(n.keys))
+		return m, ""
+	case .Tuple:
+		if n.kind != .Arr || len(n.items) != len(sch.items) do return UNIT, expected(path, fmt.tprintf("an array of %d", len(sch.items)), n)
+		names := make([]string, len(sch.items), context.temp_allocator)
+		for i in 0 ..< len(names) do names[i] = fmt.tprintf("_%d", i)
+		sorted := make([]string, len(names), context.temp_allocator)
+		copy(sorted, names)
+		slice.sort(sorted)
+		r := gc_new(Rec_O, .Rec)
+		r.shape = intern_shape(&vm.p.shapes, sorted)
+		r.vals = gc_vals(len(sorted))
+		for name, i in sorted {
+			idx, _ := strconv.parse_int(name[1:])
+			append(&path.parts, fmt.tprintf("[%d]", idx))
+			v, msg := decode_as(vm, n.items[idx], sch.items[idx], set, path)
+			pop(&path.parts)
+			if msg != "" do return UNIT, msg
+			r.vals[i] = v
+		}
+		return vptr(.Rec, r), ""
+	case .Record:
+		if n.kind != .Obj do return UNIT, expected(path, "an object", n)
+		r := gc_new(Rec_O, .Rec)
+		r.shape = intern_shape(&vm.p.shapes, sch.names[:])
+		r.vals = gc_vals(len(sch.names))
+		for name, i in sch.names {
+			x, present := native.json_member(n, name)
+			if !present {
+				switch sch.flags[i] {
+				case 'o':
+					r.vals[i] = ctor_val(vm, "Option.None")
+					continue
+				case 'd':
+					id, ok := vm.p.fn_ids[sch.defaults[i]]
+					if !ok do return UNIT, fmt.tprintf("internal: no default `%s`", sch.defaults[i])
+					v, ok2 := run_proto_args(vm, resolve_fn(vm, vm.p.fns[id]), nil, vm.root_caps)
+					if !ok2 do return UNIT, "a field default failed"
+					r.vals[i] = v
+					continue
+				}
+				return UNIT, fmt.tprintf("at %s: missing field `%s`", native.path_string(path, context.temp_allocator), name)
+			}
+			append(&path.parts, fmt.tprintf(".%s", name))
+			v, msg := decode_as(vm, x, sch.items[i], set, path)
+			pop(&path.parts)
+			if msg != "" do return UNIT, msg
+			r.vals[i] = v
+		}
+		return vptr(.Rec, r), ""
+	case .Distinct:
+		v, msg := decode_as(vm, n, sch.elem, set, path)
+		if msg != "" do return UNIT, msg
+		return ctor_val(vm, sch.key, v), ""
+	case .Variant:
+		def := &set.defs[sch.def]
+		name := ""
+		payload: native.Json_Node
+		has_payload := false
+		if n.kind == .Str {
+			name = n.s
+		} else if n.kind == .Obj && len(n.keys) == 1 {
+			name = n.keys[0]
+			payload = n.items[0]
+			has_payload = true
+		} else {
+			return UNIT, expected(path, fmt.tprintf("a `%s` (a constructor name, or an object with one constructor)", def.name), n)
+		}
+		for &c in def.ctors {
+			if c.short != name do continue
+			if len(c.args) == 0 {
+				if has_payload && !(payload.kind == .Arr && len(payload.items) == 0) do return UNIT, expected(path, fmt.tprintf("`%s` without fields", name), payload)
+				return ctor_val(vm, c.key), ""
+			}
+			if !has_payload do return UNIT, fmt.tprintf("at %s: `%s` needs its fields: {\"%s\": [...]}", native.path_string(path, context.temp_allocator), name, name)
+			elems := payload.items
+			single := [1]native.Json_Node{payload}
+			if payload.kind != .Arr {
+				if len(c.args) != 1 do return UNIT, expected(path, fmt.tprintf("an array of %d fields for `%s`", len(c.args), name), payload)
+				elems = single[:]
+			} else if len(payload.items) != len(c.args) {
+				return UNIT, expected(path, fmt.tprintf("an array of %d fields for `%s`", len(c.args), name), payload)
+			}
+			args := make([]Val, len(c.args), context.temp_allocator)
+			for a, i in c.args {
+				append(&path.parts, fmt.tprintf(".%s[%d]", name, i))
+				v, msg := decode_as(vm, elems[i], a, set, path)
+				pop(&path.parts)
+				if msg != "" do return UNIT, msg
+				args[i] = v
+			}
+			return ctor_val(vm, c.key, ..args), ""
+		}
+		return UNIT, fmt.tprintf("at %s: `%s` has no constructor `%s`", native.path_string(path, context.temp_allocator), def.name, name)
+	}
+	return UNIT, "internal: unknown schema"
+}

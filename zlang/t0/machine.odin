@@ -1,6 +1,7 @@
 package t0
 
 import "../diag"
+import "../native"
 import "../syntax"
 import "base:intrinsics"
 import "core:fmt"
@@ -1119,6 +1120,18 @@ perform_caps :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, effect, op: strin
 	inst := lookup_cap(caps, effect)
 	if inst == nil {
 		if effect == "Fail" && len(args) == 1 {
+			if c, isc := args[0].(^Ctor_V); isc {
+				switch c.name {
+				case "ArgsError.HelpRequested":
+					strings.write_string(&m.out, c.args[0].(string))
+					fail(m, "exit", e.span, "0")
+					return
+				case "ArgsError.BadArgs":
+					native.stderr_write(fmt.tprintf("error: %s\n\n%s", c.args[0].(string), c.args[1].(string)), false)
+					fail(m, "exit", e.span, "2")
+					return
+				}
+			}
 			fail(m, "error", e.span, "%s", show(args[0])) // raised out of `main` (spec §20.1)
 			return
 		}

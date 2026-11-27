@@ -1,0 +1,7 @@
+-- expect-codes: Z0218
+fn main()
+    x = Json.decode("1")
+    print(x)
+    f: (Int) -> Int = Json.decode("1")
+    print(f(1))
+end

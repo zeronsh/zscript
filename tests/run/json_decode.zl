@@ -1,0 +1,47 @@
+-- Typed Json.decode from the expected type (spec §20.3), the inverse of Json.encode.
+type Role
+    Admin
+    Member(Int)
+end
+
+type Tree
+    Leaf
+    Node(Tree, Int, Tree)
+end
+
+type UserId = distinct Int
+
+type User
+    name: String
+    age: Int = 18
+    nick: Option<String>
+    roles: List<Role> = []
+    id: UserId
+end
+
+fn main()
+    u: User = Json.decode("\{\"name\": \"Ada\", \"id\": 7, \"roles\": [\"Admin\", \{\"Member\": [3]\}], \"extra\": true\}")
+    print(u)
+    t: Tree = Json.decode(Json.encode(Node(Leaf, 1, Node(Leaf, 2, Leaf))))
+    print(t)
+    pair: (Int, List<String>) = Json.decode("[1, [\"a\", \"b\"]]")
+    print(pair)
+    m: Map<String, Float> = Json.decode("\{\"x\": 1, \"y\": 2.5\}")
+    print(m)
+    handle
+        bad: User = Json.decode("\{\"name\": \"Bo\", \"id\": \"seven\"\}")
+        print(bad)
+    with
+        fn Fail.raise(JsonShape(msg)) print("shape: {msg}") end
+        fn Fail.raise(e) print("other {e}") end
+    end
+    handle
+        bad2: List<Role> = Json.decode("[\"Admin\", \"Owner\"]")
+        print(bad2)
+    with
+        fn Fail.raise(JsonShape(msg)) print("shape: {msg}") end
+        fn Fail.raise(e) print("other {e}") end
+    end
+    roundtrip: User = Json.decode(Json.encode(u))
+    print(roundtrip == u)
+end

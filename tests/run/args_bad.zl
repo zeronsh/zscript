@@ -1,0 +1,21 @@
+-- run-args: -- --bogus
+-- expect-exit: 2
+-- expect-stderr: error: unknown option --bogus
+--- Copies files, skipping ones that are newer at the destination.
+type Opts
+    --- Show each file as it is copied.
+    verbose: Bool
+    --- Stop after this many files.
+    limit: Option<Int>
+    --- How many copies to run at once.
+    jobs: Int = 4
+    --- Only print what would happen.
+    dryRun: Bool
+    exclude: List<String>
+    paths: List<String>
+end
+
+fn main()
+    opts: Opts = Args.parse()
+    print(opts)
+end

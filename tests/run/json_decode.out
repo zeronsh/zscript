@@ -1,0 +1,7 @@
+{ age: 18, id: UserId(7), name: "Ada", nick: None, roles: [Admin, Member(3)] }
+Node(Leaf, 1, Node(Leaf, 2, Leaf))
+(1, ["a", "b"])
+Map { "x" => 1.0, "y" => 2.5 }
+shape: at $.id: expected a whole number, found a string
+shape: at $[1]: `Role` has no constructor `Owner`
+true

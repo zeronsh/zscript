@@ -311,6 +311,7 @@ Field_T :: struct {
 	name:    string,
 	ty:      ^Type_Expr,
 	default: ^Expr, // `fontSize: Int = 14` in a record type: filled in by `Settings({...})`
+	doc:     string, // `---` above the field (shown by `Args.parse` help)
 	span:    Span,
 }
 Unit_T :: struct {}

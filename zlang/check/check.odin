@@ -44,6 +44,7 @@ Type_Info :: struct {
 	is_alias:  bool,      // `type X = T`; `record` holds T
 	params:    []Type_Id, // generic vars
 	record:    Type_Id,   // record alias body (uses params)
+	file:      int,       // the declaring file
 }
 
 Op_Info :: struct {
@@ -171,6 +172,7 @@ Checker :: struct {
 	resource_captures: [dynamic]Resource_Capture,
 	linear_rewrote:    bool,
 	format_checks:     [dynamic]Format_Check,
+	derive_requests:   [dynamic]Derive_Request,
 	prelude_shadowed:  map[string]string,
 	owned_fns:         map[string][dynamic]string, // name → owners of every `T.name`, methods and static functions // name → key of the prelude declaration a program shadows
 	effects:      map[string]Effect_Info,
@@ -566,7 +568,7 @@ register_decls :: proc(c: ^Checker, m: ^syntax.Module) {
 				}
 				continue
 			}
-			c.types[it.name] = Type_Info{decl = it, nparams = len(it.params), is_record = it.is_record, is_alias = it.alias != nil}
+			c.types[it.name] = Type_Info{decl = it, nparams = len(it.params), is_record = it.is_record, is_alias = it.alias != nil, file = m.file}
 		case ^syntax.Effect_Decl:
 			if dup(c, it.name, it.span) do continue
 			c.effects[it.name] = Effect_Info{decl = it}
@@ -752,6 +754,11 @@ register_builtins :: proc(c: ^Checker) {
 	builtin(c, "url_decode", {S, B}, con(s, "Option", S))
 	builtin(c, "url_parse", {S}, con(s, "Option", con(s, "UrlData")))
 	builtin(c, "csv_parse", {S}, con(s, "Result", list_of(s, list_of(s, S)), con(s, "CsvError")))
+	// decoding by type (spec §20.3): the schema argument is filled in by the checker
+	jd := gv(c)
+	builtin(c, "json_decode_as", {S, S}, con(s, "Result", jd, con(s, "JsonError")))
+	ap := gv(c)
+	builtin(c, "args_parse", {list_of(s, S), S, S}, con(s, "Result", ap, con(s, "ArgsError")))
 	// regular expressions (spec §20.3): the pattern string identifies the compiled program
 	builtin(c, "regex_validate", {S}, con(s, "Result", s.t_unit, con(s, "RegexError")))
 	builtin(c, "regex_find_all", {S, S, I}, list_of(s, con(s, "MatchData")))
@@ -950,6 +957,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 			pop_scope(c, mark)
 			solve_num_constraints(c)
 			check_formats(c, 0)
+			derive_finish(c)
 			check_root_row(c, c.eff, t.span, fmt.tprintf("test \"%s\"", t.name), t.body)
 			c.level = 0
 			cmark := len(c.constraints)
@@ -1519,6 +1527,7 @@ infer_scc_pass :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int) {
 	}
 	solve_num_constraints(c)
 	check_formats(c, 0)
+	derive_finish(c)
 	c.level = 0
 	for i in scc {
 		n := nodes[i]

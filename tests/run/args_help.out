@@ -1,0 +1,11 @@
+Copies files, skipping ones that are newer at the destination.
+
+Usage: [options] [paths...]
+
+Options:
+  --verbose                  Show each file as it is copied.
+  --limit <value>            Stop after this many files.
+  --jobs <value>             How many copies to run at once. (default: 4)
+  --dry-run                  Only print what would happen.
+  --exclude <value>
+  --help                     Show this help.

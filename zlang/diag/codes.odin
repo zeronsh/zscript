@@ -189,6 +189,12 @@ with a backslash; inside a Zlang string the backslash itself is written \\:
 	{"Z0217", "Regex.new without a literal", `Regex.new checks its pattern at compile time, so it takes a string literal.
 For a pattern built at run time, use Regex.parse, which raises Fail<RegexError>:
     re = Regex.parse(userPattern)`},
+	{"Z0218", "type can't be decoded", `Json.decode and Args.parse build a value of the type the call is expected to
+produce (spec §20.3), so that type must be known where the call is and must be
+data: records, variants, numbers, strings, booleans, lists, string-keyed maps,
+options, tuples and Bytes. Annotate the binding:
+    user: User = Json.decode(body)
+    opts: Opts = Args.parse()`},
 	{"Z0230", "no such module member", `The module has no top-level function or value with this name. ` + "`zl sig module.zl`" + ` lists them.`},
 	{"Z0231", "not exported", `When a module has export({ ... }), only the listed names are visible as alias.name.
 Add the name to the export list, or use what the module exports.`},
