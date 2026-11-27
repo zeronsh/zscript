@@ -124,7 +124,10 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 	case "str_join":
 		l := args[0].(^List_V)
 		strs := make([]string, len(l.items), context.temp_allocator)
-		for x, i in l.items do strs[i] = x.(string)
+		for x, i in l.items {
+			if sx, iss := x.(string); iss do strs[i] = sx
+			else do strs[i] = show(x)
+		}
 		return strings.join(strs, args[1].(string)), true
 	case "str_contains":
 		return strings.contains(args[0].(string), args[1].(string)), true

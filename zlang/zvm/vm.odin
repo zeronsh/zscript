@@ -1389,7 +1389,7 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 	case "str_join":
 		l := as_list(args[0])
 		strs := make([]string, len(l.items), context.temp_allocator)
-		for x, i in l.items do strs[i] = as_str(x)
+		for x, i in l.items do strs[i] = x.tag == .Str ? as_str(x) : strings.clone(show(x), context.temp_allocator)
 		return vstr(strings.join(strs, as_str(args[1]), context.temp_allocator)), true
 	case "str_contains":
 		return vbool(strings.contains(as_str(args[0]), as_str(args[1]))), true

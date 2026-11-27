@@ -106,6 +106,7 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 58 | Restrictable variants via Boolean unification (§5.3) | **Simplified** | Constructor sets are rows of constructor labels joined by ordinary row unification. A handled body's set is final when its remainder is forwarded, so subtraction is plain set difference, and a declared set ("at most these") widens at call sites. This covers the §5.3 examples without a Boolean solver. Fallback: Flix-style Boolean unification, adopted when a correct program is rejected by the row encoding (watch for set errors inside recursive components). |
 | 59 | Abilities compile to dictionary passing (§3.8) | **Staged** | The bootstrap dispatches an ability call on the receiver's run-time type: variant values carry their type, and built-ins have fixed ones. Typing is the full qualified-type discipline: constraints are generalized, instantiated, and checked at concrete types. Only variant and built-in types can implement abilities, because a record value has no run-time type. Dictionary passing with specialization (§8.3) belongs to the optimizing tiers, which would also lift the record restriction. |
 | 60 | Ad-hoc cleanup as `Scope.onClose(f)` (§6.5) | **Changed** | Cleanup is lexical: `ensure(cleanup) do … end`, a prelude function, attaches it to the block's frame. It runs on return, on every abortive unwind past the frame, and when the fiber is cancelled, innermost first. A scope-level registration would decouple cleanup from the code that acquired the resource. Cleanups may not suspend (Z0918). Affine resources (§5.5) will close through the same mechanism. |
+| 61 | String indexing by byte offsets (§2.8) | **Changed** | `len`, `slice` and `indexOf` count Unicode scalars. Byte offsets would let any slice split a UTF-8 sequence, and every API would then need a validity check or a defect. Agents reason about characters. The cost is O(n) slicing of non-ASCII text. Fallback, if profiles show it: an ASCII flag on string objects (one pass at creation) makes ASCII strings O(1), and `Bytes` gives byte-level access. |
 
 ---
 
@@ -350,7 +351,7 @@ The lookup is type-directed. When the type of `x` isn't known yet, the constrain
 
 ## 2.8 Strings
 
-UTF-8 and immutable. `"Hello, {expr}"` interpolates any expression whose type has `Show`. `'''…'''` delimits multi-line raw strings. Indexing works on byte offsets, and iteration is over Unicode scalars or grapheme clusters through the library.
+UTF-8 and immutable. `"Hello, {expr}"` interpolates any expression whose type has `Show`. `'''…'''` delimits multi-line raw strings. Lengths, indexes and slices count Unicode scalars (code points), so a slice never splits a character, and iteration is over scalars (grapheme clusters through the library).
 
 ## 2.9 Grammar sketch
 
@@ -1242,8 +1243,8 @@ Items marked **(bootstrap)** are implemented in the current `zl`. Items marked *
 The language decisions elsewhere in this spec already serve this pillar: 12 keywords, no shadowing, unused variables as errors, no implicit conversions, capitalization that is meaningful to the lexer, one lambda form per situation (§2.4), loops as library functions instead of keyword variants, and errors as effects instead of three competing mechanisms. On top of that:
 
 - **The canonical style guide is part of the toolchain.** `zl idioms` prints it **(bootstrap)**. It is versioned with the compiler, so it can't drift from the language the way web docs do.
-- **A canonical formatter with zero options** (`zl fmt`) **(planned)**. Model output comes in many styles, and the formatter collapses them into one.
-- **Idiom lints with machine fixes (planned).** For example, `xs.fold(0, (a, b) => a + b)` → `xs.sum()`, `match o with Some(x) then x None then d end` → `o.unwrapOr(d)`, and `if c then true else false end` → `c`. The lint set grows from a corpus of real agent output (§17).
+- **A canonical formatter with zero options** (`zl fmt`) **(bootstrap)**. Model output comes in many styles, and the formatter collapses them into one.
+- **Idiom lints with machine fixes (bootstrap).** For example, `xs.fold(0, (a, b) => a + b)` → `xs.sum()`, `match o with Some(x) then x None then d end` → `o.unwrapOr(d)`, and `if c then true else false end` → `c`. The lint set grows from a corpus of real agent output (§17).
 
 ## 13.2 The diagnostics contract (bootstrap)
 
@@ -1300,20 +1301,20 @@ Holes are how an agent asks the compiler "what goes here?". Generated stubs are 
 
 - `zl sig file.zl [--json]` prints every declaration's inferred signature, effects and doc comment. This is the module's complete interface in a few hundred tokens, read without opening any function body.
 - `zl type file.zl:LINE:COL [--json]` gives the type of the innermost expression at a position, the agent's equivalent of hovering.
-- **`zl sig --diff REV` (planned): capability review.** Because effects are inferred and exact (§4), a change's *authority delta* can be computed: "this change adds `Net` to `placeOrder` and `Fail<PgError>` to `loadUser`". Reviewing agent-written code becomes checking a signature diff, not auditing every line. This is the security model of §12.4 made into a code-review tool.
+- **`zl diff --git REV file` (bootstrap): capability review.** Because effects are inferred and exact (§4), a change's *authority delta* can be computed: "this change adds `Net` to `placeOrder` and `Fail<PgError>` to `loadUser`". Reviewing agent-written code becomes checking a signature diff, not auditing every line. This is the security model of §12.4 made into a code-review tool.
 
 ## 13.6 Safe execution for agents
 
 - `zl run --fuel N` **(bootstrap)** bounds execution by evaluation steps. Running a fragment an agent wrote can't hang the agent.
-- **Capability-scoped runs (planned).** `zl run --allow Console,Http` grants exactly those root handlers, and the type checker rejects anything else before execution starts. Combined with deterministic execution (§6.6), agents can try code freely.
-- **Effect traces (planned).** `zl run --trace` records every effect at the host boundary as JSON lines. An agent debugging a failure reads the trace and replays it exactly.
+- **Capability-scoped runs (bootstrap).** `zl run --allow Console,Http` grants exactly those root handlers, and the type checker rejects anything else before execution starts. Combined with deterministic execution (§6.6), agents can try code freely.
+- **Effect traces (bootstrap).** `zl run --trace` records every effect at the host boundary as JSON lines. **(Planned)** Replaying a trace exactly.
 - Results are machine-readable: `zl run --json` returns `{output, steps, defect?, diagnostics?}`, and `zl test --json` returns per-test pass/fail with output and defect location **(bootstrap)**.
 
 ## 13.7 Locality and token economy
 
 - **Edits stay local.** Incremental checking works per declaration (§7.2). An agent edit that keeps a declaration's interface hash re-checks only that declaration (target: < 1 ms), and its diagnostics can't spread to other declarations. **(Planned)** `zl check` will also say when an interface *did* change and list the dependents that need attention.
 - **The syntax is economical.** It has little punctuation, no ceremony and no imports needed for the prelude. The idiom guide, the diagnostic catalog and the doc comments all ship in the binary.
-- **Protocol (planned).** `zl lsp` and `zl mcp` expose check, sig, type, holes, explain, run and test as tools over the same incremental compiler session (§7.1). Agents talk to the compiler directly instead of shelling out and parsing text.
+- **Protocol.** `zl mcp` **(bootstrap)** and `zl lsp` **(planned)** expose check, sig, type, holes, explain, run and test as tools over the same incremental compiler session (§7.1). Agents talk to the compiler directly instead of shelling out and parsing text.
 
 ---
 

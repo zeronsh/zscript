@@ -422,7 +422,8 @@ fn List.distinct(xs)
     xs.fold([], (acc, x) => if acc.contains(x) then acc else list_push(acc, x) end)
 end
 
---- Joins a list of strings with `sep` between them.
+--- Joins the items with `sep` between them (strings as they are, other values shown):
+--- `[1, 2].join(", ")` is "1, 2".
 fn List.join(xs, sep)
     str_join(xs, sep)
 end
