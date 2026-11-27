@@ -256,7 +256,7 @@ native_op :: proc(m: ^Machine, effect, op: string, args: []Value, span: diag.Spa
 		native.stderr_write(args[0].(string), op == "print")
 		return Unit_V{}, true
 	}
-	if effect == "Fs" || effect == "Env" || effect == "UiCells" || effect == "Stdin" {
+	if effect == "Fs" || effect == "Env" || effect == "UiCells" || effect == "Stdin" || effect == "Clock" {
 		if v, ok := native_io(effect, op, args); ok {
 			if str, iss := v.(string); iss && str == CLOSED_FILE {
 				fail(m, "Z0921", span, "this file is already closed")

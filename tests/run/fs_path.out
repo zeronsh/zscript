@@ -1,0 +1,20 @@
+a/b
+/abs
+["/", "usr", "local", "bin"]
+b.txt /a . /
+.gz [] b.tar
+/a/c/d ../../y .
+../c/d . true
+1.5
+2005
+3600000
+true
+123
+3
+dir file
+["a/b/three.txt", "a/one.txt"]
+["b", "one.txt", "two.md"]
+exists
+false
+false
+true

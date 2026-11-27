@@ -11,6 +11,7 @@
 package t0
 
 import "../syntax"
+import "../diag"
 import "core:fmt"
 import "core:math"
 import "core:strconv"
@@ -82,6 +83,11 @@ Env :: struct {
 	vals:   [dynamic]Value,
 	serial: u64,
 	caps:   ^Caps,
+	file:   int, // the file whose code runs in this environment (for defect locations)
+	// a function's own environment: who called it and from where, so a defect inside the
+	// prelude is reported at the user's call, as the VM does
+	caller:    ^Env,
+	call_span: diag.Span,
 }
 
 Caps :: struct {

@@ -195,7 +195,7 @@ Checker :: struct {
 
 SPAWN_EFFECT :: "Spawn"
 
-ROOT_EFFECTS := []string{"Console", "Stderr", "Stdin", "Async", "Spawn", "Fs", "Env", "UiCells"}
+ROOT_EFFECTS := []string{"Console", "Stderr", "Stdin", "Clock", "Async", "Spawn", "Fs", "Env", "UiCells"}
 
 // ---------------------------------------------------------------- errors
 

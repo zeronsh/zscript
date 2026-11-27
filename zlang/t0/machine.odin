@@ -78,6 +78,7 @@ Machine :: struct {
 	steps:      i64,
 	file_of:    map[rawptr]int,
 	cur_file:   int,
+	cur_env:    ^Env, // the environment of the code running now
 }
 
 // The machine running now (hand-written instances run from inside printing and comparison).
@@ -97,6 +98,7 @@ t0_instance :: proc(a, b: Value, which: string, nargs: int) -> (Value, bool) {
 	decl, has := m.fns[fmt.tprintf("%s.%s", tn, which)]
 	if !has || len(decl.params) != nargs do return nil, false
 	env := new_env(m, m.globals, m.root_caps)
+	env.file = m.file_of[decl]
 	env_define(env, decl.params[0].name, a)
 	if nargs == 2 do env_define(env, decl.params[1].name, b)
 	return run(m, decl.body, env, nil)
@@ -142,7 +144,7 @@ machine_init :: proc(m: ^Machine, modules: []^syntax.Module, ctor_arity: map[str
 	async := new(Instance)
 	async^ = Instance{effect = "Async", native = true}
 	m.root_caps = push_cap(push_cap(nil, "Console", console), "Async", async)
-	for name in ([]string{"Spawn", "Fs", "Env", "UiCells", "Stderr", "Stdin"}) {
+	for name in ([]string{"Spawn", "Fs", "Env", "UiCells", "Stderr", "Stdin", "Clock"}) {
 		inst := new(Instance)
 		inst^ = Instance{effect = name, native = true}
 		m.root_caps = push_cap(m.root_caps, name, inst)
@@ -153,10 +155,14 @@ machine_init :: proc(m: ^Machine, modules: []^syntax.Module, ctor_arity: map[str
 			case ^syntax.Fn_Decl:
 				key := it.owner != "" ? fmt.aprintf("%s.%s", it.owner, it.name) : fmt.aprintf("%s%s", file_prefix[mod.file], it.name)
 				m.fns[key] = it
+				m.file_of[it] = mod.file
 			case ^syntax.Handler_Decl:
 				m.handlers[it.name] = it
+				m.file_of[it] = mod.file
 			case ^syntax.Let_S:
-				m.vals[fmt.aprintf("%s%s", file_prefix[mod.file], it.name)] = it
+				vkey := strings.contains(it.name, ".") ? it.name : fmt.aprintf("%s%s", file_prefix[mod.file], it.name) // `Float.pi` is keyed by its type
+				m.vals[vkey] = it
+				m.file_of[it] = mod.file
 			}
 		}
 	}
@@ -168,6 +174,7 @@ new_env :: proc(m: ^Machine, parent: ^Env, caps: ^Caps, capacity := 4) -> ^Env {
 	e.parent = parent
 	e.serial = m.serial
 	e.caps = caps
+	if parent != nil do e.file = parent.file
 	e.names = make([dynamic]string, 0, capacity)
 	e.vals = make([dynamic]Value, 0, capacity)
 	return e
@@ -241,6 +248,20 @@ fill :: proc(f: ^Frame, v: Value, total: int) -> []Value {
 }
 
 fail :: proc(m: ^Machine, code: string, span: diag.Span, format: string, args: ..any) {
+	if m.defect == nil && m.cur_file == 0 && m.cur_env != nil {
+		// inside a prelude function: report at the user's call, like the VM
+		e := m.cur_env
+		for e != nil {
+			fe := e
+			for fe != nil && fe.caller == nil do fe = fe.parent
+			if fe == nil do break
+			if fe.caller.file != 0 {
+				m.defect = Defect{code = code, message = fmt.aprintf(format, ..args), span = fe.call_span, file = fe.caller.file}
+				return
+			}
+			e = fe.caller
+		}
+	}
 	if m.defect == nil {
 		m.defect = Defect{code = code, message = fmt.aprintf(format, ..args), span = span, file = m.cur_file}
 	}
@@ -256,12 +277,14 @@ call_main :: proc(m: ^Machine, name: string) -> (Value, bool) {
 		return nil, false
 	}
 	env := new_env(m, m.globals, m.root_caps)
+	env.file = m.file_of[decl]
 	return run_main_fiber(m, decl.body, env)
 }
 
 // Evaluates an expression (e.g. a test body) with the root capabilities.
 eval_root :: proc(m: ^Machine, e: ^syntax.Expr) -> (Value, bool) {
 	env := new_env(m, m.globals, m.root_caps)
+	env.file = m.cur_file
 	return run_main_fiber(m, e, env)
 }
 
@@ -317,6 +340,10 @@ go :: proc(st: ^State, e: ^syntax.Expr, env: ^Env, k: ^Frame) {
 eval_step :: proc(m: ^Machine, st: ^State) {
 	e := st.expr
 	env := st.env
+	if env != nil {
+		m.cur_file = env.file
+		m.cur_env = env
+	}
 	k := st.k
 	switch &v in e.v {
 	case syntax.Int_E:
@@ -427,7 +454,11 @@ eval_ident :: proc(m: ^Machine, e: ^syntax.Expr, v: ^syntax.Ident_E, env: ^Env) 
 		if cached, ok := m.val_cache[key]; ok do return cached
 		l := m.vals[key]
 		// a nested run must not disturb the current machine state; values are pure
-		val, ok := run(m, l.value, new_env(m, m.globals, nil), nil)
+		venv := new_env(m, m.globals, nil)
+		venv.file = m.file_of[l]
+		saved_file := m.cur_file
+		val, ok := run(m, l.value, venv, nil)
+		m.cur_file = saved_file
 		if !ok do return Unit_V{}
 		m.val_cache[key] = val
 		return val
@@ -492,6 +523,10 @@ apply_frame :: proc(m: ^Machine, st: ^State, f: ^Frame) {
 	v := st.val
 	e := f.expr
 	st.k = k
+	if f.env != nil {
+		m.cur_file = f.env.file // back in the frame's code
+		m.cur_env = f.env
+	}
 	switch f.kind {
 	case .Seq:
 		b := &e.v.(syntax.Block_E)
@@ -745,7 +780,7 @@ dispatch_call :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, ce: ^syntax.Call
 			fail(m, "Z0917", e.span, "no `%s` for `%s`", ce.target, show(args[0]))
 			return
 		}
-		call_decl(m, st, decl, args, env.caps, k)
+		call_decl(m, st, decl, args, env.caps, k, e, env)
 	case .Global:
 		decl, ok := m.fns[ce.target]
 		if !ok {
@@ -753,7 +788,7 @@ dispatch_call :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, ce: ^syntax.Call
 			return
 		}
 		// A direct call: the callee receives the caller's capabilities.
-		call_decl(m, st, decl, args, env.caps, k)
+		call_decl(m, st, decl, args, env.caps, k, e, env)
 	case .Ctor:
 		c := new(Ctor_V)
 		c.name = ce.target
@@ -774,8 +809,11 @@ dispatch_call :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, ce: ^syntax.Call
 }
 
 @(private)
-call_decl :: proc(m: ^Machine, st: ^State, decl: ^syntax.Fn_Decl, args: []Value, caps: ^Caps, k: ^Frame) {
+call_decl :: proc(m: ^Machine, st: ^State, decl: ^syntax.Fn_Decl, args: []Value, caps: ^Caps, k: ^Frame, site: ^syntax.Expr, caller: ^Env) {
 	fenv := new_env(m, m.globals, caps, len(decl.params))
+	fenv.file = m.file_of[decl]
+	fenv.caller = caller
+	if site != nil do fenv.call_span = site.span
 	for p, i in decl.params do env_define(fenv, p.name, args[i])
 	go(st, decl.body, fenv, k)
 }
@@ -795,7 +833,7 @@ apply_value :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, f: Value, args: []
 			for p, i in fv.lambda.params do env_define(lenv, p.name, i < len(args) ? args[i] : Unit_V{})
 			go(st, fv.lambda.body, lenv, k)
 		case .Global:
-			call_decl(m, st, fv.decl, args, fv.caps, k)
+			call_decl(m, st, fv.decl, args, fv.caps, k, e, env)
 		case .Builtin:
 			v, ok := call_builtin(m, fv.name, args, e.span)
 			if ok {
@@ -859,6 +897,7 @@ call_value_sync :: proc(m: ^Machine, f: Value, args: []Value) -> (Value, bool) {
 		return run(m, fv.lambda.body, lenv, nil)
 	case .Global:
 		fenv := new_env(m, m.globals, fv.caps, len(fv.decl.params))
+		fenv.file = m.file_of[fv.decl]
 		for p, i in fv.decl.params do env_define(fenv, p.name, i < len(args) ? args[i] : Unit_V{})
 		return run(m, fv.decl.body, fenv, nil)
 	}
@@ -920,6 +959,7 @@ prepare_install :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, he: ^syntax.Ha
 		inst := new(Instance)
 		inst.effect = hd.effect.v.(syntax.Named_T).name
 		henv := new_env(m, m.globals, nil)
+		henv.file = m.file_of[hd]
 		for p in hd.params {
 			env_define(henv, p.name, args[arg_i])
 			arg_i += 1

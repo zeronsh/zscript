@@ -112,7 +112,7 @@ compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_pre
 				append(&todo, Pending{key = key, decl = it, file = m.file})
 			case ^syntax.Let_S:
 				if _, isimp := check.import_path(it); isimp do continue
-				key := fmt.aprintf("%s%s", file_prefix[m.file], it.name)
+				key := strings.contains(it.name, ".") ? it.name : fmt.aprintf("%s%s", file_prefix[m.file], it.name) // `Float.pi` is keyed by its type
 				pr := new(Proto)
 				pr.name = key
 				pr.file = m.file

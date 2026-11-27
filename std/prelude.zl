@@ -80,6 +80,14 @@ effect Fs
     tryWrite(path: String, text: String) -> Result<Unit, IoError>
     exists(path: String) -> Bool
     tryList(dir: String) -> Result<List<String>, IoError>
+    tryAppend(path: String, text: String) -> Result<Unit, IoError>
+    tryStat(path: String) -> Result<StatData, IoError>
+    tryMkdir(path: String, all: Bool) -> Result<Unit, IoError>
+    tryRemove(path: String, all: Bool) -> Result<Unit, IoError>
+    tryRename(from: String, to: String) -> Result<Unit, IoError>
+    tryCopy(from: String, to: String) -> Result<Unit, IoError>
+    cwd() -> String
+    glob(pattern: String) -> List<String>
     tryOpen(path: String, mode: String) -> Result<File, IoError>
     readLine(file: File) -> Option<String>
     tryWriteTo(file: File, text: String) -> Result<Unit, IoError>
@@ -97,7 +105,41 @@ end
 type IoError
     FileNotFound(String)
     AccessDenied(String)
+    AlreadyExists(String)
+    NotADirectory(String)
     IoFailed(String)
+end
+
+--- What a path names.
+type FileKind
+    RegularFile
+    Directory
+    Symlink
+    Special
+end
+
+--- File metadata from `Fs.stat(path)`. `mode` holds the permission bits (`0o644`).
+type Stat = { size: Int, kind: FileKind, modified: Time, mode: Int }
+
+--- The raw result of `Fs.tryStat`: size, kind (0 file, 1 directory, 2 symlink, 3 other),
+--- modification time in nanoseconds, permission bits.
+type StatData
+    StatData(Int, Int, Int, Int)
+end
+
+--- An instant in UTC: nanoseconds since 1970-01-01T00:00:00Z (spec §20.2).
+type Time = distinct Int
+
+--- A length of time in nanoseconds: `Duration.ms(250)`, `Duration.seconds(2)`.
+type Duration = distinct Int
+
+--- A reading of the monotonic clock; only differences between two are meaningful.
+type Instant = distinct Int
+
+--- Clocks, provided by the runtime: wall-clock UTC time and a monotonic clock for measuring.
+effect Clock
+    now() -> Time
+    monotonic() -> Instant
 end
 
 --- The process environment, provided by the host (grant with `--allow Env`).
@@ -674,6 +716,61 @@ fn writeFile(path, text)
     end
 end
 
+--- Appends text to a file, creating it if needed, or `Fail<IoError>`.
+fn appendFile(path, text)
+    match Fs.tryAppend(path, text) with
+        Ok(_) then ()
+        Err(e) then fail(e)
+    end
+end
+
+--- Metadata for a path (a symlink itself, not its target), or `Fail<IoError>`.
+fn Fs.stat(path: String) -> Stat ! {Fs, Fail<IoError>}
+    match Fs.tryStat(path) with
+        Ok(StatData(size, kind, modified, mode)) then
+            k = if kind == 0 then RegularFile else if kind == 1 then Directory else if kind == 2 then Symlink else Special end
+            { size: size, kind: k, modified: Time(modified), mode: mode }
+        Err(e) then fail(e)
+    end
+end
+
+--- Creates a directory; its parent must exist. `Fs.mkdirAll` creates the parents too.
+fn Fs.mkdir(path: String) -> Unit ! {Fs, Fail<IoError>}
+    check(Fs.tryMkdir(path, false))
+end
+
+--- Creates a directory and any missing parents; an existing directory is fine.
+fn Fs.mkdirAll(path: String) -> Unit ! {Fs, Fail<IoError>}
+    check(Fs.tryMkdir(path, true))
+end
+
+--- Removes a file or an empty directory. `Fs.removeAll` removes a whole tree.
+fn Fs.remove(path: String) -> Unit ! {Fs, Fail<IoError>}
+    check(Fs.tryRemove(path, false))
+end
+
+--- Removes a path and everything under it; a missing path is fine.
+fn Fs.removeAll(path: String) -> Unit ! {Fs, Fail<IoError>}
+    check(Fs.tryRemove(path, true))
+end
+
+--- Renames or moves a path, replacing a file at `to`.
+fn Fs.rename(from: String, to: String) -> Unit ! {Fs, Fail<IoError>}
+    check(Fs.tryRename(from, to))
+end
+
+--- Copies a file's contents.
+fn Fs.copy(from: String, to: String) -> Unit ! {Fs, Fail<IoError>}
+    check(Fs.tryCopy(from, to))
+end
+
+fn check(r: Result<Unit, IoError>) -> Unit ! {Fail<IoError>}
+    match r with
+        Ok(_) then ()
+        Err(e) then fail(e)
+    end
+end
+
 --- Entries of a directory, sorted, or `Fail<IoError>`.
 fn listDir(dir)
     match Fs.tryList(dir) with
@@ -1198,6 +1295,154 @@ end
 fn Int.pow(n: Int, e: Int) -> Int
     if e < 0 then panic("Int.pow: negative exponent {e}") end
     powGo(n, e, 1)
+end
+
+-- ------------------------------------------------------------------ paths (spec §20.2)
+
+--- Joins two paths with `/`. An absolute `b` replaces `a`: `Path.join("a", "/b")` is `"/b"`.
+fn Path.join(a: String, b: String) -> String
+    if a == "" or b.startsWith("/") then b else if a.endsWith("/") then a ++ b else a ++ "/" ++ b end
+end
+
+--- The non-empty components; an absolute path starts with `"/"`: `["/", "usr", "bin"]`.
+fn Path.split(p: String) -> List<String>
+    parts = p.split("/").filter(s => s != "")
+    if p.startsWith("/") then ["/"] ++ parts else parts end
+end
+
+--- The last component: `Path.base("/a/b.txt")` is `"b.txt"`.
+fn Path.base(p: String) -> String
+    parts = Path.split(p)
+    match parts.last() with
+        Some(x) then x
+        None then if p.startsWith("/") then "/" else "" end
+    end
+end
+
+--- Everything before the last component: `Path.dir("/a/b.txt")` is `"/a"`, `Path.dir("x")` is `"."`.
+fn Path.dir(p: String) -> String
+    parts = Path.split(p)
+    if parts.len() <= 1 then
+        if p.startsWith("/") then "/" else "." end
+    else
+        rebuild(parts.take(parts.len() - 1))
+    end
+end
+
+fn rebuild(parts: List<String>) -> String
+    match parts with
+        ["/", ...rest] then "/" ++ rest.join("/")
+        _ then parts.join("/")
+    end
+end
+
+--- The extension of the last component, with its dot: `".txt"`, or `""`. A leading dot is a
+--- hidden file, not an extension: `Path.ext(".profile")` is `""`.
+fn Path.ext(p: String) -> String
+    b = Path.base(p)
+    i = lastDot(b, b.len() - 1)
+    if i <= 0 then "" else b.slice(i, b.len()) end
+end
+
+fn lastDot(s: String, i: Int) -> Int
+    if i < 0 then -1 else if s.slice(i, i + 1) == "." then i else lastDot(s, i - 1) end
+end
+
+--- The last component without its extension: `Path.stem("a/b.tar.gz")` is `"b.tar"`.
+fn Path.stem(p: String) -> String
+    b = Path.base(p)
+    b.slice(0, b.len() - Path.ext(p).len())
+end
+
+fn Path.isAbsolute(p: String) -> Bool
+    p.startsWith("/")
+end
+
+--- Resolves `.` and `..` and repeated slashes, without touching the filesystem.
+fn Path.normalize(p: String) -> String
+    abs = p.startsWith("/")
+    parts = p.split("/").fold([], (acc, s) => normStep(acc, s, abs))
+    body = parts.join("/")
+    if abs then "/" ++ body else if body == "" then "." else body end
+end
+
+fn normStep(acc: List<String>, s: String, abs: Bool) -> List<String>
+    if s == "" or s == "." then
+        acc
+    else if s == ".." then
+        match acc.last() with
+            Some(l) if l != ".." then acc.take(acc.len() - 1)
+            _ then if abs then acc else acc.push("..") end
+        end
+    else
+        acc.push(s)
+    end
+end
+
+--- The path that leads from directory `from` to `to`, both normalized:
+--- `Path.relative("/a/b", "/a/c/d")` is `"../c/d"`.
+fn Path.relative(from: String, to: String) -> String
+    f = Path.split(Path.normalize(from))
+    t = Path.split(Path.normalize(to))
+    n = commonPrefix(f, t, 0)
+    ups = f.drop(n).map(_ => "..")
+    rest = ups ++ t.drop(n)
+    if rest.isEmpty() then "." else rest.join("/") end
+end
+
+fn commonPrefix(a: List<String>, b: List<String>, i: Int) -> Int
+    if i < a.len() and i < b.len() and a[i] == b[i] then commonPrefix(a, b, i + 1) else i end
+end
+
+-- ------------------------------------------------------------------ time (spec §20.2)
+
+fn Duration.ns(n: Int) -> Duration Duration(n) end
+
+fn Duration.us(n: Int) -> Duration Duration(n * 1000) end
+
+fn Duration.ms(n: Int) -> Duration Duration(n * 1000000) end
+
+fn Duration.seconds(n: Int) -> Duration Duration(n * 1000000000) end
+
+fn Duration.minutes(n: Int) -> Duration Duration(n * 60000000000) end
+
+fn Duration.hours(n: Int) -> Duration Duration(n * 3600000000000) end
+
+--- Whole nanoseconds.
+fn Duration.toNs(d: Duration) -> Int
+    match d with Duration(n) then n end
+end
+
+--- Whole milliseconds, rounded toward zero.
+fn Duration.toMs(d: Duration) -> Int
+    d.toNs() / 1000000
+end
+
+fn Duration.toSeconds(d: Duration) -> Float
+    d.toNs().toFloat() / 1000000000.0
+end
+
+fn Duration.add(a: Duration, b: Duration) -> Duration
+    Duration(a.toNs() + b.toNs())
+end
+
+--- Nanoseconds since the Unix epoch.
+fn Time.toNs(t: Time) -> Int
+    match t with Time(n) then n end
+end
+
+fn Time.add(t: Time, d: Duration) -> Time
+    Time(t.toNs() + d.toNs())
+end
+
+--- How long after `earlier` this time is.
+fn Time.since(t: Time, earlier: Time) -> Duration
+    Duration(t.toNs() - earlier.toNs())
+end
+
+--- The time since an earlier reading of the monotonic clock.
+fn Instant.since(i: Instant, earlier: Instant) -> Duration
+    match i with Instant(a) then match earlier with Instant(b) then Duration(a - b) end end
 end
 
 -- ------------------------------------------------------------------ numbers (spec §20.3)

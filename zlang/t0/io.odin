@@ -3,6 +3,7 @@ package t0
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "core:time"
 import "../native"
 
 // Host I/O root effects for the reference evaluator (identical to zvm/io.odin).
@@ -53,6 +54,34 @@ native_io :: proc(effect, op: string, args: []Value) -> (Value, bool) {
 			return ctor("Result.Ok", Unit_V{}), true
 		case "exists":
 			return os.exists(args[0].(string)), true
+		case "tryAppend":
+			k, m := native.fs_append(args[0].(string), args[1].(string))
+			return unit_result(k, m, args[0].(string)), true
+		case "tryStat":
+			st, k, m := native.fs_stat(args[0].(string))
+			if k != .None do return ctor("Result.Err", fs_err_val(k, m, args[0].(string))), true
+			return ctor("Result.Ok", ctor("StatData.StatData", st.size, i64(st.kind), st.modified, st.mode)), true
+		case "tryMkdir":
+			k, m := native.fs_mkdir(args[0].(string), args[1].(bool))
+			return unit_result(k, m, args[0].(string)), true
+		case "tryRemove":
+			k, m := native.fs_remove(args[0].(string), args[1].(bool))
+			return unit_result(k, m, args[0].(string)), true
+		case "tryRename":
+			k, m := native.fs_rename(args[0].(string), args[1].(string))
+			return unit_result(k, m, args[0].(string)), true
+		case "tryCopy":
+			k, m := native.fs_copy(args[0].(string), args[1].(string))
+			return unit_result(k, m, args[0].(string)), true
+		case "cwd":
+			return native.fs_cwd(), true
+		case "glob":
+			paths, _, _ := native.fs_glob(args[0].(string))
+			l := new(List_V)
+			items := make([]Value, len(paths))
+			for p, i in paths do items[i] = p
+			l.items = items
+			return l, true
 		case "tryOpen":
 			path := args[0].(string)
 			id, kind, msg := native.open(path, args[1].(string))
@@ -106,6 +135,11 @@ native_io :: proc(effect, op: string, args: []Value) -> (Value, bool) {
 			ui_cells[ui_key] = list
 			ui_cursor += 1
 			return r, true
+		}
+	case "Clock":
+		switch op {
+		case "now":       return ctor("Time.Time", time.to_unix_nanoseconds(time.now())), true
+		case "monotonic": return ctor("Instant.Instant", i64(time.tick_now()._nsec)), true
 		}
 	case "Stdin":
 		switch op {
@@ -162,4 +196,22 @@ close_resources :: proc(v: Value) {
 	case ^List_V:
 		for e in x.items do close_resources(e)
 	}
+}
+
+@(private)
+fs_err_val :: proc(k: native.Fs_Error, msg, path: string) -> Value {
+	switch k {
+	case .None, .Failed:
+	case .Not_Found:       return ctor("IoError.FileNotFound", path)
+	case .Access_Denied:   return ctor("IoError.AccessDenied", path)
+	case .Already_Exists:  return ctor("IoError.AlreadyExists", path)
+	case .Not_A_Directory: return ctor("IoError.NotADirectory", path)
+	}
+	return ctor("IoError.IoFailed", strings.concatenate({path, ": ", msg}))
+}
+
+@(private)
+unit_result :: proc(k: native.Fs_Error, msg, path: string) -> Value {
+	if k == .None do return ctor("Result.Ok", Unit_V{})
+	return ctor("Result.Err", fs_err_val(k, msg, path))
 }
