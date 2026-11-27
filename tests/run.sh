@@ -121,6 +121,10 @@ if command -v openssl >/dev/null 2>&1; then
   kill $tpid 2>/dev/null; wait $tpid 2>/dev/null
   rm -rf "$tdir"
 fi
+# profiling (spec §20.5): collapsed stacks with time samples and `[alloc]` samples
+prof=$(mktemp --suffix=.folded)
+if $ZL run tests/io/profile.zl --profile "$prof" --profile-alloc 64K >/dev/null 2>&1 && grep -q '^main' "$prof" && grep -q '^\[alloc\];main' "$prof" && awk '{ if ($NF !~ /^[0-9]+$/) exit 1 }' "$prof"; then pass=$((pass+1)); echo "PASS profile"; else fail=$((fail+1)); echo "FAIL profile"; head -3 "$prof"; fi
+rm -f "$prof"
 # Regex differential fuzz against Go's regexp (RE2), when a Go toolchain is available
 if command -v go >/dev/null 2>&1; then
   oracle_dir=$(mktemp -d)

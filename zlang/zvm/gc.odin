@@ -81,6 +81,7 @@ gc_block :: proc(kind: Obj_Kind, size: int, count: int) -> rawptr {
 		h.next = heap.objects
 		heap.objects = h
 		heap.allocated += total
+		if cur_vm != nil && cur_vm.profiler != nil && cur_vm.profiler.alloc_every > 0 do profile_alloc(cur_vm, total)
 	}
 	return rawptr(uintptr(raw) + size_of(Header))
 }

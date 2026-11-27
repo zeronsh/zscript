@@ -182,6 +182,7 @@ VM :: struct {
 	rec_plans:   [dynamic]Rec_Plan, // record migrations so far, for values built by draining code
 	run_depth:   int,               // nested runs (instances, migrations) inside an outer run
 	pinned:      [dynamic]Val,      // extra roots (a parallel worker's results)
+	profiler:    ^Profiler,         // `--profile` (profile.odin), or nil
 	max_memory:  int,               // bytes live after a collection; 0 = no budget (spec §12.4)
 	stack_regs:  int,               // register stack size (workers use a smaller one)
 	replay:      [dynamic]Replay_Event, // `--replay`: recorded results of host-boundary inputs
@@ -566,6 +567,7 @@ run :: proc(vm: ^VM) -> Val {
 			fail(vm, EXIT, "%d", native.signal_status(sig))
 		}
 		if vm.defect != nil do return UNIT
+		if vm.profiler != nil do profile_tick(vm)
 		gc_safepoint(vm)
 		vm.safepoints += 1
 		if vm.safepoints & 4095 == 0 && vm.run_depth == 1 {

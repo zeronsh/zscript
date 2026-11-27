@@ -71,6 +71,8 @@ out_path := ""
 trace_path := ""             // `--trace file.jsonl` (or `-` for stderr): every host-boundary effect
 replay_path := ""            // `--replay file.jsonl`: inputs come from a recorded trace
 max_memory := 0              // `--max-memory 64M`: live bytes allowed after a collection
+profile_path := ""           // `--profile out.folded`: sampled stacks (spec §20.5)
+profile_alloc := 0           // `--profile-alloc 512K`: a stack every N bytes allocated
 reload_with := ""
 reload_at: i64 = -1
 reload_done := false
@@ -133,6 +135,7 @@ Run_Result :: struct {
 // Runs `main` (or, when `body` is set, a test body) on the selected engine.
 execute :: proc(s: ^Session, body: ^syntax.Expr, fuel: i64) -> Run_Result {
 	if engine == "t0" {
+		if profile_path != "" do fmt.eprintln("note: `--profile` samples the VM; the reference evaluator (`--engine t0`) writes no profile")
 		m := make_machine(s)
 		m.fuel = fuel
 		m.sched.real_time = uses_real_time(body)
@@ -149,6 +152,10 @@ execute :: proc(s: ^Session, body: ^syntax.Expr, fuel: i64) -> Run_Result {
 	zvm.vm_init(vm, s.program)
 	vm.fuel = fuel
 	vm.max_memory = max_memory
+	if profile_path != "" do vm.profiler = zvm.profiler_new(time.Millisecond, profile_alloc)
+	defer if vm.profiler != nil && body == nil {
+		if !zvm.profile_write(vm.profiler, profile_path) do fmt.eprintf("error: cannot write the profile to `%s`\n", profile_path)
+	}
 	vm.sched.real_time = uses_real_time(body)
 	vm.stream_out = stream_output
 	if trace_path != "" {
@@ -279,16 +286,17 @@ main :: proc() {
 			continue
 		}
 		if a == "--max-memory" && i + 1 < len(args) {
-			// `64M`, `512K`, `1G` or bytes
-			txt := strings.to_upper(args[i + 1], context.temp_allocator)
-			mult: i64 = 1
-			switch {
-			case strings.has_suffix(txt, "K"): mult = 1 << 10
-			case strings.has_suffix(txt, "M"): mult = 1 << 20
-			case strings.has_suffix(txt, "G"): mult = 1 << 30
-			}
-			if mult > 1 do txt = txt[:len(txt) - 1]
-			if v, ok := strconv.parse_i64(txt); ok do max_memory = int(v * mult)
+			max_memory = parse_size(args[i + 1])
+			i += 1
+			continue
+		}
+		if a == "--profile" && i + 1 < len(args) {
+			profile_path = args[i + 1]
+			i += 1
+			continue
+		}
+		if a == "--profile-alloc" && i + 1 < len(args) {
+			profile_alloc = parse_size(args[i + 1])
 			i += 1
 			continue
 		}
@@ -1262,4 +1270,18 @@ cmd_codes :: proc(json: bool) -> int {
 	}
 	for c in diag.CODES do fmt.printf("%s  %s\n", c.code, c.title)
 	return 0
+}
+
+// `64M`, `512K`, `1G` or a number of bytes.
+parse_size :: proc(text: string) -> int {
+	txt := strings.to_upper(text, context.temp_allocator)
+	mult: i64 = 1
+	switch {
+	case strings.has_suffix(txt, "K"): mult = 1 << 10
+	case strings.has_suffix(txt, "M"): mult = 1 << 20
+	case strings.has_suffix(txt, "G"): mult = 1 << 30
+	}
+	if mult > 1 do txt = txt[:len(txt) - 1]
+	v, _ := strconv.parse_i64(txt)
+	return int(v * mult)
 }

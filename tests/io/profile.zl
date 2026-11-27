@@ -1,0 +1,10 @@
+-- Profiling (spec §20.5), driven by run.sh: `--profile` writes collapsed stacks of time
+-- samples, and `--profile-alloc` adds allocation samples under `[alloc]`.
+fn fib(n: Int) -> Int
+    if n < 2 then n else fib(n - 1) + fib(n - 2) end
+end
+
+fn main()
+    print(fib(24))
+    print((0..50000).toList().map(i => i * 2).len())
+end
