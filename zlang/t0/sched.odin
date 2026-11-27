@@ -36,6 +36,9 @@ Fiber_T :: struct {
 	wait_chan:  ^Chan_T,
 	wait_fiber: ^Fiber_T,
 	wait_scope: ^Scope_T,
+	parent:     ^Fiber_T, // the fiber that spawned this one (stack traces cross fibers)
+	spawn_span: diag.Span,
+	spawn_file: int
 }
 
 // A supervision scope (spec §6.2); see zvm/sched.odin for the protocol.
@@ -75,7 +78,21 @@ Sched :: struct {
 @(private)
 new_fiber :: proc(m: ^Machine, body: Value) -> ^Fiber_T {
 	fb := new(Fiber_T)
-	fb^ = Fiber_T{id = m.sched.next_id, body = body}
+	fb^ = Fiber_T{id = m.sched.next_id, body = body, parent = m.sched.current, spawn_span = m.spawn_span, spawn_file = m.cur_file}
+	if m.cur_file == 0 && m.cur_env != nil {
+		// spawned from inside the prelude (`Async.spawn`): record the program's call instead
+		for e := m.cur_env; e != nil; {
+			fe := e
+			for fe != nil && fe.caller == nil do fe = fe.parent
+			if fe == nil do break
+			if fe.caller.file != 0 {
+				fb.spawn_span = fe.call_span
+				fb.spawn_file = fe.caller.file
+				break
+			}
+			e = fe.caller
+		}
+	}
 	m.sched.next_id += 1
 	append(&m.sched.live, fb)
 	return fb
@@ -359,6 +376,7 @@ suspend :: proc(m: ^Machine, st: ^State, k: ^Frame, state: Fiber_State, span: di
 // Native handler of the root `Async` effect.
 native_async :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, op: string, args: []Value, k: ^Frame, caps: ^Caps) {
 	s := &m.sched
+	m.spawn_span = e.span // a fiber started here records it
 	done :: proc(st: ^State, k: ^Frame, v: Value) {
 		st.k = k
 		ret(st, v)

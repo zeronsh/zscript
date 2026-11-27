@@ -59,6 +59,14 @@ Defect :: struct {
 	message: string,
 	span:    diag.Span,
 	file:    int,
+	trace:   [dynamic]Trace_Frame, // innermost first (spec §20.5)
+}
+
+Trace_Frame :: struct {
+	name:  string,
+	span:  diag.Span,
+	file:  int,
+	spawn: bool,
 }
 
 Machine :: struct {
@@ -80,6 +88,7 @@ Machine :: struct {
 	file_of:    map[rawptr]int,
 	cur_file:   int,
 	cur_env:    ^Env, // the environment of the code running now
+	spawn_span: diag.Span, // the expression performing the current operation (a spawn site)
 }
 
 // The machine running now (hand-written instances run from inside printing and comparison).
@@ -249,6 +258,11 @@ fill :: proc(f: ^Frame, v: Value, total: int) -> []Value {
 }
 
 fail :: proc(m: ^Machine, code: string, span: diag.Span, format: string, args: ..any) {
+	had := m.defect != nil
+	defer if !had && m.defect != nil {
+		d := &m.defect.?
+		d.trace = t0_trace(m, d.span, d.file)
+	}
 	if m.defect == nil && m.cur_file == 0 && m.cur_env != nil {
 		// inside a prelude function: report at the user's call, like the VM
 		e := m.cur_env
@@ -268,6 +282,29 @@ fail :: proc(m: ^Machine, code: string, span: diag.Span, format: string, args: .
 	}
 }
 
+// The stack where a defect arose: the functions that called each other (by the environments'
+// caller links), innermost first, then the spawn sites of the fibers.
+t0_trace :: proc(m: ^Machine, span: diag.Span, file: int) -> [dynamic]Trace_Frame {
+	out := make([dynamic]Trace_Frame)
+	loc, loc_file := span, file
+	e := m.cur_env
+	for e != nil && len(out) < 48 {
+		// the environment of the call this code runs in: a function's or a lambda's
+		fe := e
+		for fe != nil && fe.caller == nil && fe.fn_name == "" && !fe.fiber_root do fe = fe.parent
+		if fe == nil do break
+		// lambdas are not shown, and prelude internals are noise here
+		if fe.fn_name != "" && fe.file != 0 do append(&out, Trace_Frame{name = fe.fn_name, span = loc, file = loc_file})
+		if fe.fiber_root || fe.caller == nil do break // a fiber's stack ends at its body
+		loc, loc_file = fe.call_span, fe.caller.file
+		e = fe.caller
+	}
+	for fb := m.sched.current; fb != nil && fb.parent != nil && len(out) < 48; fb = fb.parent {
+		append(&out, Trace_Frame{name = "a fiber spawned", span = fb.spawn_span, file = fb.spawn_file, spawn = true})
+	}
+	return out
+}
+
 // ---------------------------------------------------------------- entry points
 
 // Calls a top-level function with the root capabilities.
@@ -279,6 +316,7 @@ call_main :: proc(m: ^Machine, name: string) -> (Value, bool) {
 	}
 	env := new_env(m, m.globals, m.root_caps)
 	env.file = m.file_of[decl]
+	env.fn_name = name
 	return run_main_fiber(m, decl.body, env)
 }
 
@@ -814,6 +852,7 @@ call_decl :: proc(m: ^Machine, st: ^State, decl: ^syntax.Fn_Decl, args: []Value,
 	fenv := new_env(m, m.globals, caps, len(decl.params))
 	fenv.file = m.file_of[decl]
 	fenv.caller = caller
+	fenv.fn_name = decl.owner != "" ? fmt.tprintf("%s.%s", decl.owner, decl.name) : decl.name
 	if site != nil do fenv.call_span = site.span
 	for p, i in decl.params do env_define(fenv, p.name, args[i])
 	go(st, decl.body, fenv, k)
@@ -831,6 +870,9 @@ apply_value :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, f: Value, args: []
 				if inst := lookup_cap(env.caps, label); inst != nil do caps = push_cap(caps, label, inst)
 			}
 			lenv := new_env(m, fv.env, caps, len(fv.lambda.params))
+			lenv.caller = env // the dynamic caller, for stack traces
+			if e != nil do lenv.call_span = e.span
+			if k != nil && k.kind == .Fiber_Root do lenv.fiber_root = true
 			for p, i in fv.lambda.params do env_define(lenv, p.name, i < len(args) ? args[i] : Unit_V{})
 			go(st, fv.lambda.body, lenv, k)
 		case .Global:

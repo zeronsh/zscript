@@ -40,6 +40,9 @@ Fiber :: struct {
 	wait_chan:  ^Chan_O,           // what a Waiting fiber waits on (so an interrupt can unhook it)
 	wait_fiber: ^Fiber,
 	wait_scope: ^Scope_O,
+	parent:     ^Fiber,    // the fiber that spawned this one (stack traces cross fibers)
+	spawn_span: diag.Span,
+	spawn_file: int,
 }
 
 // A supervision scope (spec §6.2), opened by `Async.scope` in its owner fiber. `guard_caps`
@@ -84,7 +87,16 @@ Sched :: struct {
 @(private)
 new_fiber :: proc(vm: ^VM, body: ^Clo_O) -> ^Fiber {
 	fb := gc_new(Fiber, .Fiber)
-	fb^ = Fiber{id = vm.sched.next_id, body = body}
+	fb^ = Fiber{id = vm.sched.next_id, body = body, parent = vm.sched.current}
+	// the spawn site, for stack traces of whatever goes wrong in the new fiber: the innermost
+	// frame of the program's own code (not the prelude's `Async.spawn`)
+	for i := len(vm.frames) - 1; i >= 0; i -= 1 {
+		f := &vm.frames[i]
+		if f.proto == nil || f.proto.file == 0 do continue
+		if pc := f.pc - 1; pc >= 0 && pc < len(f.proto.spans) do fb.spawn_span = f.proto.spans[pc]
+		fb.spawn_file = f.proto.file
+		break
+	}
 	fb.waiters = make([dynamic]^Fiber, runtime.heap_allocator())
 	fb.scopes = make([dynamic]^Scope_O, runtime.heap_allocator())
 	vm.sched.next_id += 1

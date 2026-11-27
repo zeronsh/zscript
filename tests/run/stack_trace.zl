@@ -1,0 +1,29 @@
+-- expect-exit: 70
+-- expect-defect: Z0902
+-- expect-stderr: in a fiber spawned at tests/run/stack_trace.zl:23:5
+-- A defect in a spawned fiber shows its stack and where the fiber was spawned (spec §20.5).
+type ConfigError
+    Missing(String)
+end
+
+fn load(name)
+    if name == "" then fail(Missing("name")) end
+    name
+end
+
+fn configure(names: List<String>)
+    names.map(n => load(n))
+end
+
+fn divide(a, b)
+    a / b
+end
+
+fn main()
+    Async.scope do
+        Async.spawn do
+            print(divide(1, 0))
+        end
+    end
+    print(configure(["a", ""]))
+end

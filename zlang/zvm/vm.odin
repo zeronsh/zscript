@@ -159,7 +159,18 @@ Defect :: struct {
 	message: string,
 	span:    diag.Span,
 	file:    int,
+	trace:   [dynamic]Trace_Frame, // innermost first (spec §20.5)
 }
+
+// One line of a stack trace: a function and where in it, or the spawn site of a fiber.
+Trace_Frame :: struct {
+	name:  string,
+	span:  diag.Span,
+	file:  int,
+	spawn: bool,
+}
+
+TRACE_LIMIT :: 48
 
 VM :: struct {
 	p:         ^Program, // the current generation
@@ -369,6 +380,26 @@ fail :: proc(vm: ^VM, code: string, format: string, args: ..any) {
 		file = f.proto.file
 	}
 	vm.defect = Defect{code = code, message = fmt.aprintf(format, ..args), span = span, file = file}
+	d := &vm.defect.?
+	d.trace = vm_trace(vm)
+}
+
+// The current stack, innermost frame first, then the spawn sites of the fibers it runs in.
+vm_trace :: proc(vm: ^VM) -> [dynamic]Trace_Frame {
+	out := make([dynamic]Trace_Frame)
+	n := len(vm.frames)
+	for i := n - 1; i >= 0 && len(out) < TRACE_LIMIT; i -= 1 {
+		f := &vm.frames[i]
+		if f.proto == nil || f.proto.name == "<lambda>" || f.proto.file == 0 do continue // prelude internals are noise here
+		pc := max(f.pc - 1, 0)
+		span: diag.Span
+		if pc < len(f.proto.spans) do span = f.proto.spans[pc]
+		append(&out, Trace_Frame{name = f.proto.name, span = span, file = f.proto.file})
+	}
+	for fb := vm.sched.current; fb != nil && fb.parent != nil && len(out) < TRACE_LIMIT; fb = fb.parent {
+		append(&out, Trace_Frame{name = "a fiber spawned", span = fb.spawn_span, file = fb.spawn_file, spawn = true})
+	}
+	return out
 }
 
 @(private)

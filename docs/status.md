@@ -93,7 +93,7 @@ What a standalone or embedded script can use today, against §20. Every row not 
 | Shared host handles, retained callbacks, rich `ZVal` (§20.4) | Not yet: scalars and strings cross the C ABI. |
 | `Eval` and `zl repl` (§20.4) | Not yet. |
 | Native extensions for `zl run` (§20.4) | Not yet. |
-| Stack traces across fibers and handlers (§20.5) | Partial: defects show the failing span, without a stack. |
+| Stack traces across fibers and handlers (§20.5) | Implemented for defects and errors raised out of `main`, in both engines and in `--json` output: the program's frames innermost first (prelude internals and lambdas omitted), then `in a fiber spawned at …` for each enclosing fiber. Frames replaced by guaranteed tail calls do not appear (the VM's; T0 keeps them). Not yet: `handled by` lines for handler frames. |
 | `dbg`, `pretty` (§20.5) | Implemented: `dbg(e)` labels itself with `file:line: source` and prints through the `Debug` root effect (stderr; granted by default), returns the value, lint Z0607 with a fix that unwraps it; `dbg(e, label)` for a custom label; `x.pretty()` breaks values wider than 80 columns one entry per line, in both engines. |
 | Profiling (§20.5) | Not yet. |
 | Package manifest, lockfile, resolution (§20.6) | Not yet: relative `import` only. |

@@ -88,6 +88,8 @@ Env :: struct {
 	// prelude is reported at the user's call, as the VM does
 	caller:    ^Env,
 	call_span: diag.Span,
+	fn_name:   string, // a function's own environment: its name, for stack traces
+	fiber_root: bool,  // the environment a fiber's body started in: its stack ends here
 }
 
 Caps :: struct {

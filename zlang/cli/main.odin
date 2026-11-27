@@ -171,7 +171,11 @@ execute :: proc(s: ^Session, body: ^syntax.Expr, fuel: i64) -> Run_Result {
 		_, ok = zvm.run_main_fiber(vm, pr, vm.root_caps)
 	}
 	r := Run_Result{out = strings.to_string(vm.out), steps = vm.steps, ok = ok, status = status}
-	if d, has := vm.defect.?; has do r.defect = t0.Defect{code = d.code, message = d.message, span = d.span, file = d.file}
+	if d, has := vm.defect.?; has {
+		td := t0.Defect{code = d.code, message = d.message, span = d.span, file = d.file}
+		for tf in d.trace do append(&td.trace, t0.Trace_Frame{name = tf.name, span = tf.span, file = tf.file, spawn = tf.spawn})
+		r.defect = td
+	}
 	return r
 }
 
@@ -349,7 +353,20 @@ defect_json :: proc(b: ^strings.Builder, s: ^Session, d: t0.Defect) {
 	diag.json_string(b, src.path)
 	strings.write_string(b, `,"span":`)
 	diag.json_span(b, src, d.span)
-	strings.write_string(b, "}")
+	strings.write_string(b, `,"trace":[`)
+	for tf, i in d.trace {
+		if tf.file >= len(s.sink.sources) do continue
+		if i > 0 do strings.write_byte(b, ',')
+		tsrc := &s.sink.sources[tf.file]
+		strings.write_string(b, `{"function":`)
+		diag.json_string(b, tf.name)
+		fmt.sbprintf(b, `,"spawn":%v,"file":`, tf.spawn)
+		diag.json_string(b, tsrc.path)
+		strings.write_string(b, `,"span":`)
+		diag.json_span(b, tsrc, tf.span)
+		strings.write_byte(b, '}')
+	}
+	strings.write_string(b, "]}")
 }
 
 defect_human :: proc(s: ^Session, d: t0.Defect) {
@@ -360,11 +377,26 @@ defect_human :: proc(s: ^Session, d: t0.Defect) {
 		// raised out of `main` and handled by nothing (spec §20.1)
 		fmt.eprintf("error: %s\n  --> raised at %s:%d:%d\n", d.message, src.path, lc.line, lc.col)
 		fmt.eprintf("%5d | %s\n", lc.line, diag.line_text(src, lc.line))
+		print_trace(s, d)
 		return
 	}
 	fmt.eprintf("defect[%s]: %s\n  --> %s:%d:%d\n", d.code, d.message, src.path, lc.line, lc.col)
 	fmt.eprintf("%5d | %s\n", lc.line, diag.line_text(src, lc.line))
+	print_trace(s, d)
 	fmt.eprintf("  explain: zl explain %s\n", d.code)
+}
+
+// The stack a defect or uncaught error arose in (spec §20.5), innermost first.
+print_trace :: proc(s: ^Session, d: t0.Defect) {
+	if len(d.trace) == 0 do return
+	fmt.eprintln("  stack:")
+	for tf in d.trace {
+		if tf.file >= len(s.sink.sources) do continue
+		src := &s.sink.sources[tf.file]
+		lc := diag.line_col(src, tf.span.lo)
+		if tf.spawn do fmt.eprintf("    in %s at %s:%d:%d\n", tf.name, src.path, lc.line, lc.col)
+		else do fmt.eprintf("    %s at %s:%d:%d\n", tf.name, src.path, lc.line, lc.col)
+	}
 }
 
 make_machine :: proc(s: ^Session) -> ^t0.Machine {

@@ -729,7 +729,11 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 						ti, isty := c.types[o]
 						arity := isty ? ti.nparams : (o == "List" || o == "Ref" || o == "Fiber" || o == "Channel" || o == "Option" ? 1 : 0)
 						if arity == 0 do append(&opts, fmt.tprintf("`%s: %s`", id.name, o))
-						else do append(&opts, fmt.tprintf("`%s: %s<a>`", id.name, o))
+						else {
+							vars := []string{"a", "b", "c", "d"}
+							fmt_args := strings.join(vars[:min(arity, 4)], ", ", context.temp_allocator)
+							append(&opts, fmt.tprintf("`%s: %s<%s>`", id.name, o, fmt_args))
+						}
 					}
 					diag.with_help(d, "annotate where `%s` is introduced: %s", id.name, strings.join(opts[:], " or ", context.temp_allocator))
 				} else {
