@@ -21,6 +21,7 @@ user.age = 37             -- rebuilds the record; other copies are unaffected (v
 xs = [1, 2, 3]
 xs[0] = 10                -- same: value semantics
 _ = sideEffect()          -- discard deliberately
+total: Int = 0            -- an annotation, when it helps the reader (or the checker)
 ```
 
 Shadowing is forbidden and unused variables are errors. There is no `let`, `var` or `const`.
@@ -119,6 +120,13 @@ type User                      -- records (structural: any record with these fie
     age: Int
 end
 
+type Settings                  -- fields may have defaults
+    theme: String
+    fontSize: Int = 14
+    note: Option<String>       -- an Option field without a default starts as None
+end
+s = Settings({ theme: "dark" })   -- or Settings(theme: "dark"): the defaults are filled in
+
 o.unwrapOr(default)   o.map(f)   o.isSome()     -- Option<T>: Some(x) / None
 ```
 
@@ -130,6 +138,19 @@ match pair with (n, s) then "{s}#{n}" end
 ui.column(items, gap: 12, fill: true)  -- named arguments are a trailing record
 type Pair = (Int, String)              -- alias
 type UserId = distinct Int             -- nominal wrapper: UserId(5), unwrap with match
+```
+
+## Hot reload and state
+
+`zl dev app.zl` reloads on save and keeps all state: fibers, `Ref`s, channels and UI cells. When a reload changes a type that live values use:
+
+- **Add fields with a default, or as an `Option`.** Live values are migrated automatically.
+- Removing, renaming or retyping a field that live values hold is refused (Z0960), and the running version continues. Write the migration explicitly. It runs when no code of the old version is active (between host events):
+
+```
+Reload.migrate(Settings) do |old|
+    { theme: old.theme, fontSize: old.size }
+end
 ```
 
 ## Modules

@@ -1,0 +1,38 @@
+-- Record types with field defaults (spec §3.3) and annotated bindings.
+
+type Settings
+    theme: String
+    fontSize: Int = 14
+    animations: Bool = true
+    tags: List<String> = []
+end
+
+--- A generic record: each construction instantiates the defaults afresh.
+type Page<T>
+    items: List<T> = []
+    size: Int = 20
+end
+
+limit: Int = 3
+
+fn dark()
+    Settings({ theme: "dark" })
+end
+
+fn bigger(s: Settings) -> Settings
+    { ...s, fontSize: s.fontSize + 2 }
+end
+
+fn main()
+    print(dark())
+    print(Settings(theme: "solar", animations: false))
+    print(bigger(dark()).fontSize)
+    partial = { theme: "from a record" }
+    print(Settings(partial))
+    p: Page<Int> = Page()
+    print(p)
+    q = Page(items: ["a", "b"], size: 2)
+    print(q.items.len() + q.size)
+    total: Int = limit * 2
+    print(total)
+end

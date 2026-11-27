@@ -1,0 +1,28 @@
+-- v2 of tests/run/migrate.zl: two fields and a constructor added, `describe` edited.
+type Settings
+    theme: String
+    count: Int = 0
+    fontSize: Int = 12 + 2
+    note: Option<String>
+end
+
+type Mode
+    Light
+    Dark
+    HighContrast
+end
+
+fn describe(s: Settings)
+    "{s.theme} #{s.count} at {s.fontSize}pt, note {s.note}"
+end
+
+fn main()
+    current = Ref.new(Settings({ theme: "dark" }))
+    mode = Ref.new(Dark)
+    for(0..6) do |_i|
+        Async.sleep(10)
+        s = current.get()
+        current.set({ ...s, count: s.count + 1 })
+        print("{describe(current.get())} {mode.get()}")
+    end
+end

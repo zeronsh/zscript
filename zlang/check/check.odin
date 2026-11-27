@@ -106,6 +106,7 @@ Hole_Info :: struct {
 }
 
 Checker :: struct {
+	in_default:   string, // inferring the default of this record field (`Settings.fontSize`)
 	s:            Store,
 	sink:         ^diag.Sink,
 	level:        u32,
@@ -637,6 +638,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 	for d in c.sink.diags {
 		if d.severity == .Error && len(d.code) >= 3 && d.code[:3] == "Z01" do c.syntax_broken[d.file] = true
 	}
+	for m in modules do synthesize_defaults(m)
 	for m in modules do register_decls(c, m)
 	for m in modules do resolve_type_decls(c, m)
 	for m in modules do resolve_effect_decls(c, m)
@@ -693,6 +695,12 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 				if j, ok := index[fmt.tprintf("%s%s", prefix, r)]; ok do append(&n.edges, j)
 			}
 			if j, ok := index[r]; ok do append(&n.edges, j)
+			if ti, ok := c.types[r]; ok && ti.is_record && ti.decl != nil {
+				for f in ti.decl.fields {
+					if f.default == nil do continue
+					if j, ok2 := index[default_key(r, f.name)]; ok2 do append(&n.edges, j)
+				}
+			}
 			if owners, ok := c.methods[r]; ok {
 				for o in owners {
 					if j, ok2 := index[fmt.tprintf("%s.%s", o, r)]; ok2 do append(&n.edges, j)
@@ -1194,7 +1202,7 @@ infer_fn :: proc(c: ^Checker, f: ^syntax.Fn_Decl, fty: Type_Id) {
 		if l := declare_local(c, p.name, fnode.args[i], p.span, true); l != nil && p.ann == nil do l.fn_param = true
 	}
 	_, owner_is_effect := c.effects[f.owner]
-	if f.owner != "" && !owner_is_effect && len(f.params) > 0 && f.params[0].ann == nil {
+	if f.owner != "" && !owner_is_effect && len(f.params) > 0 && f.params[0].ann == nil && !strings.has_prefix(f.name, "$") {
 		// a method: the first parameter is the receiver. (`fn T.new()` with no parameters,
 		// an annotated first parameter, or an effect owner make a static function.)
 		if ot := owner_type(c, f.owner); ot != 0 {
@@ -1207,8 +1215,12 @@ infer_fn :: proc(c: ^Checker, f: ^syntax.Fn_Decl, fty: Type_Id) {
 	if f.eff_ann != nil do expect_type(c, fnode.b, row_from_ann(c, f.eff_ann, &tvars), f.eff_ann.span, "the declared effects")
 	saved := c.eff
 	c.eff = fnode.b
+	is_default := strings.has_prefix(f.name, "$") && f.name != "$migrate"
+	if is_default do c.in_default = fmt.tprintf("%s.%s", f.owner, f.name[1:])
 	bt := infer(c, f.body)
-	expect_type(c, bt, fnode.a, last_expr_span(f.body), fmt.tprintf("the result of `%s`", f.name))
+	what := is_default ? fmt.tprintf("the default of `%s`", c.in_default) : fmt.tprintf("the result of `%s`", f.name)
+	expect_type(c, bt, fnode.a, last_expr_span(f.body), what)
+	c.in_default = ""
 	c.eff = saved
 	pop_scope(c, mark)
 	f.scheme = fty
@@ -1269,6 +1281,31 @@ report_holes :: proc(c: ^Checker) {
 		if len(calls) > 0 do diag.with_note(d, "functions returning a fitting type: %s", strings.join(calls[:], "; ", context.temp_allocator))
 		if len(others) > 0 do diag.with_note(d, "other values in scope: %s", strings.join(others[:], ", ", context.temp_allocator))
 	}
+}
+
+// ---------------------------------------------------------------- record field defaults
+
+// `fontSize: Int = 14` in `type Settings` becomes the function `Settings.$fontSize`, so every
+// construction evaluates the default afresh, a generic default is instantiated per use, and a
+// reload's state migration can run the *new* generation's defaults (spec §3.3, §11.4).
+synthesize_defaults :: proc(m: ^syntax.Module) {
+	n := len(m.items)
+	for i in 0 ..< n {
+		td, ok := m.items[i].(^syntax.Type_Decl)
+		if !ok || !td.is_record do continue
+		for f in td.fields {
+			if f.default == nil do continue
+			fd := new(syntax.Fn_Decl)
+			fd^ = syntax.Fn_Decl{name = fmt.aprintf("$%s", f.name), owner = td.name, span = f.default.span, name_span = f.span, body = f.default}
+			fd.eff_ann = new(syntax.Row_T) // defaults are pure
+			if len(td.params) == 0 do fd.ret_ann = f.ty
+			append(&m.items, fd)
+		}
+	}
+}
+
+default_key :: proc(type_name, field: string) -> string {
+	return fmt.aprintf("%s.$%s", type_name, field)
 }
 
 // ---------------------------------------------------------------- effect origins

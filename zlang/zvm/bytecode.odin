@@ -150,4 +150,5 @@ Program :: struct {
 	builtin_ids: map[string]int,
 	shapes:   Shapes,
 	strings:  map[string]Val, // interned string constants
+	types:    map[string]Type_Meta, // declared types, for state migration on reload (§11.4)
 }

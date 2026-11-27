@@ -1,0 +1,31 @@
+-- run-args: --reload-with tests/run/reload/migrate_explicit_v2.zl --reload-at 25
+-- engines: vm
+-- expect-stderr: `Reload.migrate(Settings)` can run only when no code of the running version is active
+-- An explicit migration (spec §11.4) waits for coherence (§11.3): v2 renames `count` to `n`
+-- with `Reload.migrate`, but this program's loop is v1 code that reads `count`, so rebuilding
+-- the live values under it would break it. The reload is refused (Z0960) and v1 continues.
+-- examples/embed/migrate.c shows the migration applied between host calls.
+type Settings
+    theme: String
+    count: Int = 0
+end
+
+type Mode
+    Light
+    Dark
+end
+
+fn describe(s: Settings)
+    "{s.theme} #{s.count}"
+end
+
+fn main()
+    current = Ref.new(Settings({ theme: "dark" }))
+    mode = Ref.new(Dark)
+    for(0..6) do |_i|
+        Async.sleep(10)
+        s = current.get()
+        current.set({ ...s, count: s.count + 1 })
+        print("{describe(current.get())} {mode.get()}")
+    end
+end

@@ -74,8 +74,14 @@ apply_reload :: proc(vm: ^zvm.VM, path: string, prev: ^zvm.Program) -> bool {
 	}
 	np := zvm.compile_program(&s2.checker, s2.modules[:], s2.checker.file_prefix, prev)
 	r := zvm.reload(vm, np)
+	if r.refused {
+		fmt.eprintf("[zl] error[Z0960]: reload of %s refused (live state, spec §11.4); the running version continues:\n", path)
+		for b in r.blockers do fmt.eprintf("  - %s\n", b)
+		return false
+	}
 	mode := r.immediate ? "running code picks it up now" : "snapshot: running code finishes on the previous version; new entries use this one"
 	fmt.eprintf("[zl] reloaded %s: %d updated, %d signature change(s), %d added (generation %d; %s)\n", path, r.updated, r.signature, r.added, np.gen, mode)
+	for m in r.migrated do fmt.eprintf("[zl]   %s\n", m)
 	return true
 }
 
@@ -452,6 +458,7 @@ collect_sigs :: proc(s: ^Session) -> [dynamic]Sig {
 	for item in m.items {
 		switch it in item {
 		case ^syntax.Fn_Decl:
+			if strings.has_prefix(it.name, "$") do continue // synthesized (record field defaults)
 			key := it.owner != "" ? fmt.aprintf("%s.%s", it.owner, it.name) : it.name
 			g, ok := c.globals[key]
 			if !ok || g.fn_decl != it do continue
@@ -497,6 +504,10 @@ collect_sigs :: proc(s: ^Session) -> [dynamic]Sig {
 				for f, i in it.fields {
 					if i > 0 do strings.write_string(&tb, ", ")
 					fmt.sbprintf(&tb, "%s: %s", f.name, type_expr_string(f.ty))
+					if f.default != nil {
+						src := s.sink.sources[m.file].text
+						if int(f.default.span.hi) <= len(src) do fmt.sbprintf(&tb, " = %s", src[f.default.span.lo:f.default.span.hi])
+					}
 				}
 				strings.write_string(&tb, " }")
 			} else {

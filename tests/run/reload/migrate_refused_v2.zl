@@ -1,0 +1,23 @@
+-- v2 of tests/run/migrate_refused.zl: removes a field and a constructor that live values use.
+type Settings
+    count: Int = 0
+end
+
+type Mode
+    Light
+end
+
+fn describe(s: Settings)
+    "#{s.count}"
+end
+
+fn main()
+    current = Ref.new(Settings())
+    mode = Ref.new(Light)
+    for(0..6) do |_i|
+        Async.sleep(10)
+        s = current.get()
+        current.set({ ...s, count: s.count + 1 })
+        print("{describe(current.get())} {mode.get()}")
+    end
+end

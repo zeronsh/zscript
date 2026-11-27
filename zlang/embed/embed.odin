@@ -98,7 +98,21 @@ zl_reload :: proc "c" (z: ^ZL, source: cstring) -> i32 {
 	z.diags = diag_json(s)
 	if s.sink.error_count > 0 do return i32(s.sink.error_count)
 	np := zvm.compile_program(&s.checker, s.modules[:], s.checker.file_prefix, z.vm.p)
-	zvm.reload(z.vm, np)
+	r := zvm.reload(z.vm, np)
+	if r.refused {
+		// live state can't be migrated (spec §11.4): report like diagnostics, keep the old code
+		b := strings.builder_make()
+		strings.write_string(&b, `{"diagnostics":[`)
+		for msg, i in r.blockers {
+			if i > 0 do strings.write_byte(&b, ',')
+			strings.write_string(&b, `{"code":"Z0960","severity":"error","message":`)
+			diag.json_string(&b, msg)
+			strings.write_byte(&b, '}')
+		}
+		strings.write_string(&b, "]}")
+		z.diags = strings.clone_to_cstring(strings.to_string(b))
+		return i32(len(r.blockers))
+	}
 	z.session = s
 	return 0
 }

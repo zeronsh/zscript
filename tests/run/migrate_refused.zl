@@ -1,0 +1,30 @@
+-- run-args: --reload-with tests/run/reload/migrate_refused_v2.zl --reload-at 25
+-- engines: vm
+-- expect-stderr: `Settings.theme` was removed, and 2 live values still hold it
+-- A reload that would destroy live state is refused (spec §11.4, Z0960): v2 removes
+-- `Settings.theme` and `Mode.Dark` while live values hold them. Nothing is published, and
+-- the running version continues as if no reload had been attempted.
+type Settings
+    theme: String
+    count: Int = 0
+end
+
+type Mode
+    Light
+    Dark
+end
+
+fn describe(s: Settings)
+    "{s.theme} #{s.count}"
+end
+
+fn main()
+    current = Ref.new(Settings({ theme: "dark" }))
+    mode = Ref.new(Dark)
+    for(0..6) do |_i|
+        Async.sleep(10)
+        s = current.get()
+        current.set({ ...s, count: s.count + 1 })
+        print("{describe(current.get())} {mode.get()}")
+    end
+end

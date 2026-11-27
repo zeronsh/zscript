@@ -1,0 +1,12 @@
+-- expect-codes: Z0301 Z0309 Z0310 Z0404
+type Settings
+    theme: String
+    fontSize: Int = "big"
+    shade: Int = Console.print("x")
+end
+
+fn main()
+    print(Settings({ them: "x" }))
+    count: Int = "three"
+    print(count)
+end

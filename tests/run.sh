@@ -50,6 +50,9 @@ if [[ -x bin/embed_host ]]; then
   if [[ "$(bin/embed_host)" == "$(cat examples/embed/host.out)" ]]; then pass=$((pass+1)); echo "PASS embed host (C ABI)"; else fail=$((fail+1)); echo "FAIL embed host"; diff <(bin/embed_host) examples/embed/host.out | head; fi
 fi
 
+if [[ -x bin/embed_migrate ]]; then
+  if [[ "$(bin/embed_migrate)" == "$(cat examples/embed/migrate.out)" ]]; then pass=$((pass+1)); echo "PASS embed state migration"; else fail=$((fail+1)); echo "FAIL embed state migration"; diff <(bin/embed_migrate) examples/embed/migrate.out | head; fi
+fi
 if [[ -x bin/embed_loop ]]; then
   if [[ "$(bin/embed_loop)" == "$(cat examples/embed/loop.out)" ]]; then pass=$((pass+1)); echo "PASS embed host-driven loop"; else fail=$((fail+1)); echo "FAIL embed host-driven loop"; fi
 fi

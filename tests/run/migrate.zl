@@ -1,0 +1,32 @@
+-- run-args: --reload-with tests/run/reload/migrate_v2.zl --reload-at 25
+-- engines: vm
+-- expect-stderr: migrated 2 `Settings` value(s): added fontSize = 14, note = None
+-- State migration on reload (spec §11.4). At t=25, v2 adds `Settings.fontSize` (with a
+-- default) and `Settings.note` (an Option), and a `Mode` constructor. Every live `Settings`
+-- (in the Ref, and in the running loop's locals) gains the new fields, computed by v2's
+-- defaults. v2 changes several bodies, so the running loop finishes on its own generation
+-- (§11.3) and keeps counting on the migrated state.
+type Settings
+    theme: String
+    count: Int = 0
+end
+
+type Mode
+    Light
+    Dark
+end
+
+fn describe(s: Settings)
+    "{s.theme} #{s.count}"
+end
+
+fn main()
+    current = Ref.new(Settings({ theme: "dark" }))
+    mode = Ref.new(Dark)
+    for(0..6) do |_i|
+        Async.sleep(10)
+        s = current.get()
+        current.set({ ...s, count: s.count + 1 })
+        print("{describe(current.get())} {mode.get()}")
+    end
+end

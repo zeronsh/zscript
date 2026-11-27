@@ -147,12 +147,14 @@ parse_item :: proc(p: ^Parser) -> (Item, bool) {
 			end_of_stmt(p)
 			return ex, true
 		}
-		if peek(p, 1).kind == .Assign {
+		if peek(p, 1).kind == .Assign || peek(p, 1).kind == .Colon {
 			name := advance(p)
-			advance(p)
+			ann: ^Type_Expr
+			if accept(p, .Colon) do ann = parse_type(p)
+			expect(p, .Assign, "after the annotated name (`limit: Int = 10`)")
 			v := parse_expr(p)
 			l := new(Let_S)
-			l^ = Let_S{name = text(p, name), name_span = name.span, value = v, kind = .Declare, span = diag.span_join(name.span, v.span)}
+			l^ = Let_S{name = text(p, name), name_span = name.span, value = v, ann = ann, kind = .Declare, span = diag.span_join(name.span, v.span)}
 			end_of_stmt(p)
 			return l, true
 		}
@@ -165,6 +167,11 @@ parse_item :: proc(p: ^Parser) -> (Item, bool) {
 		return parse_item(p) // the foreign keyword was stripped; parse what follows normally
 	}
 	e := parse_expr(p)
+	if fd, is_mig := migration_decl(p, e); is_mig {
+		end_of_stmt(p)
+		if fd == nil do return nil, false
+		return fd, true
+	}
 	d := diag.error(p.sink, "Z0115", e.span, "top-level code must be a declaration")
 	diag.with_help(d, "put statements inside `fn main() ... end`; top-level bindings must be pure values")
 	end_of_stmt(p)
@@ -321,7 +328,9 @@ parse_type_decl :: proc(p: ^Parser) -> ^Type_Decl {
 		} else if t.kind == .Ident && peek(p, 1).kind == .Colon {
 			advance(p)
 			advance(p)
-			append(&td.fields, Field_T{name = text(p, t), ty = parse_type(p)})
+			f := Field_T{name = text(p, t), ty = parse_type(p), span = t.span}
+			if accept(p, .Assign) do f.default = parse_expr(p)
+			append(&td.fields, f)
 			td.is_record = true
 		} else {
 			d := diag.error(p.sink, "Z0110", t.span, "expected a constructor (`Name(...)`) or a field (`name: Type`) in type declaration")
@@ -456,6 +465,36 @@ parse_clause :: proc(p: ^Parser, default_effect: string) -> ^Clause {
 	e := expect(p, .End, "to close the clause")
 	c.span = diag.span_join(start.span, e.span)
 	return c
+}
+
+// `Reload.migrate(Settings) do |old| ... end` (spec §11.4): how live values of an older
+// `Settings` become new ones on reload. Becomes the function `Settings.$migrate(old)`, whose
+// parameter type the checker infers structurally (the old declaration is not needed).
+@(private)
+migration_decl :: proc(p: ^Parser, e: ^Expr) -> (^Fn_Decl, bool) {
+	call, isc := e.v.(Call_E)
+	if !isc do return nil, false
+	fe, isf := call.callee.v.(Field_E)
+	if !isf || fe.name != "migrate" do return nil, false
+	obj, iso := fe.object.v.(Ident_E)
+	if !iso || obj.name != "Reload" do return nil, false
+	bad :: proc(p: ^Parser, e: ^Expr) -> (^Fn_Decl, bool) {
+		d := diag.error(p.sink, "Z0125", e.span, "a migration names a record type and takes a block with the old value")
+		diag.with_help(d, "write `Reload.migrate(Settings) do |old| { ...old, animations: true } end`")
+		return nil, true
+	}
+	if len(call.args) != 2 do return bad(p, e)
+	ty, ist := call.args[0].v.(Ident_E)
+	lam, isl := call.args[1].v.(Lambda_E)
+	if !ist || !isl || len(lam.params) != 1 || len(ty.name) == 0 || ty.name[0] < 'A' || ty.name[0] > 'Z' do return bad(p, e)
+	fd := new(Fn_Decl)
+	fd^ = Fn_Decl{name = "$migrate", owner = ty.name, span = e.span, name_span = call.args[0].span, body = lam.body}
+	append(&fd.params, Param{name = lam.params[0].name, span = lam.params[0].span})
+	ret := new(Type_Expr)
+	ret^ = Type_Expr{span = call.args[0].span, v = Named_T{name = ty.name}}
+	fd.ret_ann = ret
+	fd.eff_ann = new(Row_T) // migrations are pure
+	return fd, true
 }
 
 // `fn f(x) do` (Ruby/Elixir habit): the body follows the header directly.
@@ -724,6 +763,17 @@ parse_stmt :: proc(p: ^Parser) -> Stmt {
 			v := parse_expr(p)
 			l := new(Let_S)
 			l^ = Let_S{name = text(p, t), name_span = t.span, value = v, span = diag.span_join(t.span, v.span)}
+			return l
+		}
+		if n1.kind == .Colon {
+			// `name: Type = value`
+			advance(p)
+			advance(p)
+			ann := parse_type(p)
+			expect(p, .Assign, "after the annotated name (`total: Int = 0`)")
+			v := parse_expr(p)
+			l := new(Let_S)
+			l^ = Let_S{name = text(p, t), name_span = t.span, value = v, ann = ann, span = diag.span_join(t.span, v.span)}
 			return l
 		}
 		#partial switch n1.kind {

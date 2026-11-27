@@ -1,0 +1,9 @@
+dark #1
+dark #2
+reload v2: 0
+dark #3 at 14pt
+reload v3: 0
+was dark #31 at 16pt
+reload v4: 1 refused
+{"diagnostics":[{"code":"Z0960","severity":"error","message":"`Settings.size` was removed, and 1 live value still holds it (destructive: supply a migration or restart)"}]}
+was dark #32 at 16pt

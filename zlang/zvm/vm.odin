@@ -165,6 +165,7 @@ VM :: struct {
 	slot_latest: [dynamic]^Proto, // slot → newest code
 	snapshot_gen: int,            // code from generations before this one never upgrades
 	reload_hook: proc(vm: ^VM),  // called between fibers and periodically (hot reload)
+	rec_plans:   [dynamic]Rec_Plan, // record migrations so far, for values built by draining code
 	stream_out:  bool,           // write Console output straight to stdout (else buffer it)
 	trace:       ^os.File,       // JSON-lines log of every effect at the host boundary
 	regs:      []Val,
@@ -208,12 +209,23 @@ Reload_Report :: struct {
 	signature:  int, // signature changed: existing callers keep the old version
 	added:      int,
 	immediate:  bool, // at most one body changed: running code picks it up at once (§11.3)
+	refused:    bool, // live state can't be migrated automatically: nothing was published
+	blockers:   [dynamic]string,
+	migrated:   [dynamic]string, // one line per migrated type (§11.4)
 }
 
 // Publishes a new generation (spec §11.3). Calls from any generation reach a function's
 // newest body when its interface is unchanged; otherwise they stay on their own generation.
 reload :: proc(vm: ^VM, np: ^Program) -> Reload_Report {
 	r: Reload_Report
+	// live state first (§11.4): a reload that would silently destroy or misread live values
+	// is refused as a whole, and the running generation continues untouched
+	pending, blockers := plan_migrations(vm, np)
+	if len(blockers) > 0 {
+		r.refused = true
+		r.blockers = blockers
+		return r
+	}
 	np.gen = vm.p.gen + 1
 	for pr in np.fns {
 		if slot, ok := vm.slots[pr.name]; ok {
@@ -232,6 +244,7 @@ reload :: proc(vm: ^VM, np: ^Program) -> Reload_Report {
 	if !r.immediate do vm.snapshot_gen = np.gen
 	load_slots(vm, np)
 	vm.p = np
+	if len(pending) > 0 do r.migrated = apply_migrations(vm, pending[:])
 	return r
 }
 
@@ -375,6 +388,13 @@ run_fn :: proc(vm: ^VM, key: string) -> (Val, bool) {
 		return UNIT, false
 	}
 	return run_main_fiber(vm, resolve_fn(vm, vm.p.fns[id]), vm.root_caps)
+}
+
+run_proto_args :: proc(vm: ^VM, proto: ^Proto, args: []Val, caps: ^Caps) -> (Val, bool) {
+	if !push_frame(vm, proto, nil, args, -1, caps) do return UNIT, false
+	vm.frames[len(vm.frames) - 1].stop = true
+	v := run(vm)
+	return v, vm.defect == nil
 }
 
 run_proto :: proc(vm: ^VM, proto: ^Proto, caps: ^Caps) -> (Val, bool) {
@@ -595,6 +615,7 @@ run :: proc(vm: ^VM) -> Val {
 				r := as_rec(regs[base + int(ins.b)])
 				name := as_str(f.proto.consts[ins.c])
 				v, ok := rec_get(r, name)
+				if !ok && migrate_lazily(vm, r) do v, ok = rec_get(r, name)
 				if !ok {f.pc = pc; fail(vm, "Z0909", "record has no field `%s` (a value from an older code generation? reload changed its type)", name); return UNIT}
 				regs[a] = v
 			case .NewCtor:

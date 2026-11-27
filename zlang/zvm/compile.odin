@@ -62,6 +62,7 @@ compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_pre
 	heap.perm_mode = true // constants live forever
 	defer heap.perm_mode = false
 	p := new(Program)
+	p.types = type_metas(chk)
 	for b, i in BUILTINS {
 		append(&p.builtins, b)
 		p.builtin_ids[b] = i
@@ -76,7 +77,10 @@ compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_pre
 		if prev != nil {
 			if id, ok := prev.ctor_ids[name]; ok {
 				old := prev.ctors[id]
-				if old.arity == ci.arity && old.type_name == ci.type_name do info = old
+				if old.arity == ci.arity && old.type_name == ci.type_name {
+					info = old
+					info.tag = ci.tag // declaration order may have changed: ordering follows the new code
+				}
 			}
 		}
 		if info == nil {
@@ -148,15 +152,44 @@ compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_pre
 }
 
 // Hash of a function's code and constants, including nested lambdas it creates.
+// A content hash of a function's code. Operands that index program-wide tables (functions,
+// constructors, records, operations, handlers) hash what they *name*, not their index, so
+// adding an unrelated declaration never makes a body look changed.
 code_hash :: proc(pr: ^Proto) -> u64 {
 	h: u64 = 14695981039346656037
 	mix :: #force_inline proc(h: u64, x: u64) -> u64 {return (h ~ x) * 1099511628211}
+	mix_s :: proc(h: u64, s: string) -> u64 {
+		h := h
+		for b in transmute([]u8)s do h = (h ~ u64(b)) * 1099511628211
+		return (h ~ 0xff) * 1099511628211
+	}
+	p := pr.prog
 	for ins in pr.code {
 		h = mix(h, u64(ins.op))
 		h = mix(h, u64(ins.a))
-		h = mix(h, u64(ins.b))
-		h = mix(h, u64(ins.c))
-		if ins.op == .Closure do h = mix(h, code_hash(pr.prog.protos[ins.b]))
+		b, c := u64(ins.b), u64(ins.c)
+		#partial switch ins.op {
+		case .Call, .TailCall, .LoadGFn:
+			h = mix_s(h, p.fns[ins.b].name); b = 0
+		case .LoadGVal:
+			h = mix_s(h, p.vals[ins.b].name); b = 0
+		case .NewCtor, .TestCtor, .LoadCtorFn:
+			h = mix_s(h, p.ctors[ins.b].name); b = 0
+		case .CallB, .LoadBuiltin:
+			h = mix_s(h, p.builtins[ins.b]); b = 0
+		case .Perform:
+			h = mix_s(h, p.ops[ins.b].effect); h = mix_s(h, p.ops[ins.b].op); b = 0
+		case .NewRec, .UpdRec:
+			for n in p.recs[ins.c].names do h = mix_s(h, n)
+			c = 0
+		case .Handle:
+			for &id in p.handles[ins.b].insts do h = mix_s(h, id.effect)
+			b = 0
+		case .Closure:
+			h = mix(h, code_hash(p.protos[ins.b])); b = 0
+		}
+		h = mix(h, b)
+		h = mix(h, c)
 	}
 	for k in pr.consts {
 		h = mix(h, u64(k.tag))

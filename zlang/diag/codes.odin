@@ -94,6 +94,13 @@ argument to a call:
     xs.each do |x|
         print(x)
     end`},
+	{"Z0125", "malformed migration", `A migration says how live values of a record type change on reload (spec §11.4):
+
+    Reload.migrate(Settings) do |old|
+        { theme: old.theme, fontSize: old.size, animations: true }
+    end
+
+old has the shape the running program holds; the block returns the new type.`},
 	{"Z0201", "unknown name", `The name is not a local variable, parameter, or top-level function/value.
 Check spelling; locals must be assigned before use. Printing is print(x).`},
 	{"Z0202", "unknown or misused capitalized name", `Capitalized names are types, constructors, effects and handlers.
@@ -139,6 +146,18 @@ strings or lists; < <= > >= compare Int, Float or String.`},
 	{"Z0306", "if without else used as a value", `An if without else evaluates to (). To produce a value, add else:
 
     label = if n > 0 then "positive" else "non-positive" end`},
+	{"Z0309", "unknown field in a typed record", `Settings({ ... }) builds a Settings; every field must be one the type declares.
+zl sig and zl type show a type's fields.`},
+	{"Z0310", "missing fields without defaults", `Settings({ ... }) fills in the fields that have defaults (fontSize: Int = 14);
+the others must be given:
+
+    type Settings
+        theme: String
+        fontSize: Int = 14
+    end
+
+    s = Settings({ theme: "dark" })     -- fontSize is 14
+    s = Settings(theme: "dark")         -- the same, with named arguments`},
 	{"Z0307", "non-exhaustive match", `Every possible value must match some arm. Add the missing case reported in
 the message, or end with a catch-all ` + "`_ then ...`" + ` arm.`},
 	{"Z0308", "unreachable arm", `An earlier arm already matches everything this arm would.`},
@@ -220,6 +239,16 @@ xs.len(), s.split(","), n.toFloat().`},
 	{"Z0606", "match that is unwrapOr", `match o with Some(x) then x None then d end is o.unwrapOr(d).`},
 	{"Z0950", "invalid ZBC image", `The bytecode image is malformed or failed verification (every operand of every
 instruction is range-checked before anything runs). Rebuild it with zl build.`},
+	{"Z0960", "reload refused: live state", `A reload changed a type in a way that would silently destroy or misread values
+the running program still holds (spec §11.4). Nothing was published; the running
+version continues. Automatic: fields added with a default or an Option type, and new
+constructors. Refused while live values are affected: removed or retyped fields,
+removed or changed constructors. Add a default, make the field an Option, or restart:
+
+    type Settings
+        theme: String
+        fontSize: Int = 14      -- live Settings get fontSize = 14 on reload
+    end`},
 	{"Z0501", "typed hole", `? (or ?name) is a hole: a placeholder the compiler type-checks around. It
 reports the type needed, the effects available, and values in scope that fit.
 Programs with holes still compile; reaching a hole at run time is a defect.`},

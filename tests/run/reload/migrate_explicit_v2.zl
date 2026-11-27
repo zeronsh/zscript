@@ -1,0 +1,29 @@
+-- v2 of tests/run/migrate_explicit.zl: `count` becomes `n`, `theme` goes away.
+type Settings
+    n: Int = 0
+    label: String = "none"
+end
+
+type Mode
+    Light
+    Dark
+end
+
+Reload.migrate(Settings) do |old|
+    { n: old.count * 10, label: "was {old.theme}" }
+end
+
+fn describe(s: Settings)
+    "{s.label} #{s.n}"
+end
+
+fn main()
+    current = Ref.new(Settings())
+    mode = Ref.new(Dark)
+    for(0..6) do |_i|
+        Async.sleep(10)
+        s = current.get()
+        current.set({ ...s, n: s.n + 1 })
+        print("{describe(current.get())} {mode.get()}")
+    end
+end

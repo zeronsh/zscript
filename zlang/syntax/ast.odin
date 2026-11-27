@@ -165,6 +165,7 @@ Let_S :: struct {
 	name:      string,
 	name_span: Span,
 	value:     ^Expr,
+	ann:       ^Type_Expr, // `x: T = e`
 	kind:      Let_Kind, // (checker)
 	span:      Span,
 }
@@ -290,8 +291,10 @@ Record_T :: struct {
 	fields: [dynamic]Field_T,
 }
 Field_T :: struct {
-	name: string,
-	ty:   ^Type_Expr,
+	name:    string,
+	ty:      ^Type_Expr,
+	default: ^Expr, // `fontSize: Int = 14` in a record type: filled in by `Settings({...})`
+	span:    Span,
 }
 Unit_T :: struct {}
 Var_T :: struct {

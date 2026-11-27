@@ -99,6 +99,8 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 51 | UI components named in PascalCase vs lexical capitalization (§2.1, §7) | **Reconciled** | Top-level functions may be capitalized. Capitalization only disambiguates patterns, and functions never appear in patterns. |
 | 52 | `Fiber<T, E>`, with `join()` re-raising the child's failure; spawning into an ambient scope (§6.2, Draft 0.2) | **Changed** | Typing the fail-fast rule exposed a soundness hole: a scope re-raises a child's failure that its block never joined, so the block's type must already contain it. The scope is now a lexical capability `Spawn<E>`. `Async.spawn` performs it, the scope's `E` collects every child's errors, `join` never fails, and the root's `Spawn` has an empty `E` (Z0431). The owner is interrupted by raising through the scope's own `Fail` capability, so no new runtime unwinding mechanism is needed. Prior art: Trio nurseries, Kotlin `coroutineScope`, Effekt capabilities. |
 | 53 | Printed types are documentation only | **Strengthened** | Everything `zl sig` prints parses as an annotation: `Fail<A \| B>` is accepted syntax. A named function passed where a block with latent effects is expected means the block `(x) => f(x)`. A typed `Fail` clause around a call of a parameter declared `Fail<e>` extends that union instead of warning. Agents can copy what the tools show. |
+| 54 | Migrating live values of a changed type (§11.4): rules keyed by "the type" | **Specified** | Records are structural, so the runtime attributes a live record to a named type by its exact field set, and refuses the reload when two changed types share one. The census runs after a full collection, so "no live value uses it" is exact. An explicit `Reload.migrate` rewrites values that old code may still read, so it waits for coherence (no active code of the running version) rather than breaking running code. A refusal is all or nothing (Z0960). |
+| 55 | Option fields need a default to be omitted | **Changed** | An `Option<T>` field without a default starts as `None` on construction, which is exactly what a reload gives a newly added `Option` field (§11.4). One rule, two places. |
 
 ---
 
@@ -354,6 +356,8 @@ attr        ::= '#' ident ('(' args ')')?
 fnDecl      ::= 'fn' name '(' params? ')' ('->' type ('!' row)?)? block 'end'
 typeDecl    ::= 'type' Name typeParams? ( '=' 'distinct'? type | typeBody 'end' )
 typeBody    ::= ( ctorDecl | fieldDecl | fnSig )*            -- variants | record | ability
+fieldDecl   ::= name ':' type ('=' expr)?                     -- a default (§3.3)
+binding     ::= name (':' type)? '=' expr
 effectDecl  ::= 'effect' Name typeParams? opSig* 'end'
 handlerDecl ::= 'handler' Name ('(' params ')')? ':' type block? clause* 'end'
 clause      ::= 'fn' opRef '(' patterns? ')' ('with' name)? block 'end'
@@ -415,9 +419,10 @@ type Settings
 end
 
 s = Settings({ theme: "dark" })    -- the type name constructs and fills defaults
+s = Settings(theme: "dark")        -- the same, with named arguments
 ```
 
-Field defaults are what make most state migrations automatic (§11.4).
+Field defaults are what make most state migrations automatic (§11.4). A default is a pure expression, evaluated afresh at every construction (each one is compiled as a function, so a generic default is instantiated per use, and a reload runs the *new* code's defaults). A field of type `Option<T>` without a default starts as `None`, the same value a reload gives a newly added `Option` field. A literal record of the right shape is also a `Settings`, and annotations work on bindings: `s: Settings = { theme: "x", fontSize: 1, animations: true }`.
 
 ## 3.4 Variants
 
@@ -1090,24 +1095,30 @@ Explicit keys (`ui.signal(0, key: "counter")`) settle the rare cases the matcher
 
 - UI state cells, handler instances, fibers and `Ref`s are all values held by the runtime. Code holds no state. There is no global mutable state (§12.1), so nothing is lost when code changes.
 - **Closures** created in generation *g* hold a slot ID and an *environment layout hash*. When they are invoked after a reload: if the new code's environment layout matches, they run the new code. If it doesn't, they keep running *g*'s code (draining) and are reported in the reload panel.
-- **When a state type changes**, the runtime compares the old type with the new:
+- **When a state type changes**, the runtime compares the old declaration with the new one *and the live values*. It runs a full collection first, so every object it counts is reachable, and the census is exact. A record value belongs to a named record type by its exact field set (records are structural). A variant value carries its constructor's identity, which is stable across generations while the constructor's fields are unchanged.
 
 | Change | Behaviour |
 |---|---|
-| Field added with a default | automatic |
+| Field added with a default | automatic: every live value gets the *new* code's default |
 | Field added with an `Option` type | automatic (`None`) |
 | Variant constructor added | automatic |
-| Field removed | **destructive**: needs confirmation in the tool, or a `Reload.migrate` |
-| Variant constructor removed | automatic *if no live value uses it*. The check is precise because the runtime scans the live values of that type. Otherwise a migration is needed. |
-| Field renamed or retyped | **ambiguous**: an explicit `Reload.migrate` is needed |
+| Field removed | **destructive**: refused while live values hold the field; otherwise a `Reload.migrate` |
+| Field retyped or renamed | **ambiguous**: refused while live values are affected; otherwise a `Reload.migrate` |
+| Variant constructor removed or changed | automatic *if no live value uses it* (the census is precise); otherwise refused |
+| Two changed record types with the same old fields | refused: their live values can't be told apart |
+| Any change with no live values of the type | automatic: there is nothing to migrate |
 
 ```
 Reload.migrate(Settings) do |old|
-    { ...old, animations: true }
+    { theme: old.theme, fontSize: old.size, animations: true }
 end
 ```
 
-Destructive and ambiguous migrations never happen silently. The affected scope keeps running the old generation until the migration is supplied or a reset is confirmed.
+`old` gets a structural type inferred from what the block reads, so the new code never needs the old declaration. Before anything is published, the runtime checks that the old values have every field the block reads, with the same types.
+
+**Coherence decides when a migration may run.** An automatic migration only *adds* fields. Code of the running version ignores fields it does not know, so it runs in place at once: live records are rebuilt where they are, and a record that still-draining old code builds later is migrated lazily the first time new code reads it. An explicit migration rewrites values that old code may still read in their old shape, so it runs only when no code of the running version is active: no user frame on a stack, in a suspended fiber or in a continuation, and no block created by old code still alive. Between the events of an embedding host (UI state in runtime cells), that is the normal state. A long-running loop on the old version blocks the migration, and the reload is refused with the reason.
+
+Refusal is all or nothing (Z0960): nothing is published, the running version continues, and every reason is reported. Destructive and ambiguous migrations therefore never happen silently.
 
 ## 11.5 Reloading running and suspended fibers
 
@@ -1413,17 +1424,17 @@ Each milestone ends with a measurable exit criterion. Benchmarking starts at M2,
 
 **Progress (2026-11-27).** Implemented and tested, with `docs/status.md` as the authoritative list:
 
-- **Front end.** The full surface syntax of §2, foreign-idiom recovery, modules with `import`/`export`, tuples, named arguments, aliases and `distinct` types.
+- **Front end.** The full surface syntax of §2, foreign-idiom recovery, modules with `import`/`export`, tuples, named arguments, aliases, `distinct` types, record field defaults and annotated bindings.
 - **Inference.** HM with rows and lexical effects, typed error unions with error polymorphism, static escape modes and capability classes (Z0420–Z0422), deferred method resolution, structural ordering, and idiom lints.
 - **T0.** The oracle.
 - **ZVM, the T1p portable interpreter.** Copy-out continuations, guaranteed loop specialization (§8.5) and a precise collector.
-- **Concurrency and reload.** Fibers and structured concurrency with a deterministic scheduler (both engines), and hot reload with §11.3 coherence.
+- **Concurrency and reload.** Fibers with typed, fail-fast supervision through a lexical `Spawn<E>` capability (§6.2) and a deterministic scheduler, in both engines. Hot reload with §11.3 coherence and §11.4 state migration (automatic, refused, or explicit with `Reload.migrate`).
 - **ZBC.** Images with a structural verifier.
 - **Host.** I/O root effects, and the `zl_*` embedding ABI with a host-driven scheduler.
 - **Tooling.** `zl fmt`/`fix`/`diff`/`mcp`/`dev`, and the §19 application running with its test.
-- **Verification.** About 110 regression checks, differential fuzzing of the VM against T0, collector stress under AddressSanitizer, and ZBC corruption fuzzing.
+- **Verification.** About 140 regression checks, differential fuzzing of the VM against T0, collector stress under AddressSanitizer, and ZBC corruption fuzzing.
 
-Not yet built: Perceus (§10), the generated T1, T2 and T3 tiers (§8.4), typed ZBC verification, abilities and Rose row mapping, linearity qualifiers, parallel workers and isolates (§6.4, §12.4), GumTree site IDs and state migrations (§11.2, §11.4), and the Lean mechanization (§15).
+Not yet built: Perceus (§10), the generated T1, T2 and T3 tiers (§8.4), typed ZBC verification, abilities and Rose row mapping, linearity qualifiers, parallel workers and isolates (§6.4, §12.4), GumTree site IDs (§11.2), Upgrade of suspended frames (§11.5), and the Lean mechanization (§15).
 
 | M | Deliverable | Exit criterion |
 |---|---|---|

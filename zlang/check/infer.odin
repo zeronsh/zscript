@@ -337,7 +337,8 @@ require_row :: proc(c: ^Checker, row: Type_Id, span: Span, what: string) {
 		if !unify(s, c.eff, row_ext(s, nd.name, nd.a, new_var(s, c.level, true))) {
 			n: Namer
 			d := err(c, "Z0404", span, "%s need `%s`, which is not available here (effects in scope: `%s`)", what, nd.name, type_string(s, c.eff, &n))
-			diag.with_help(d, "a function annotated with `! {...}` may only perform the listed effects")
+			if c.in_default != "" do diag.with_help(d, "`%s` is a field default: defaults are evaluated wherever a value is built, so they cannot perform effects", c.in_default)
+			else do diag.with_help(d, "a function annotated with `! {...}` may only perform the listed effects")
 		}
 		r = resolve(s, nd.b)
 	}
@@ -402,7 +403,8 @@ perform_op :: proc(c: ^Checker, effect, op_name: string, args: []^syntax.Expr, s
 	if !unify(s, c.eff, row_ext(s, effect, payload, new_var(s, c.level, true))) {
 		n: Namer
 		d := err(c, "Z0404", span, "`%s.%s` is not allowed here: the effects in scope are `%s`", effect, op_name, type_string(s, c.eff, &n))
-		diag.with_help(d, "a function annotated with `! {...}` may only perform the listed effects")
+		if c.in_default != "" do diag.with_help(d, "`%s` is a field default: defaults are evaluated wherever a value is built, so they cannot perform effects", c.in_default)
+		else do diag.with_help(d, "a function annotated with `! {...}` may only perform the listed effects")
 	}
 	return ret
 }
@@ -455,6 +457,9 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> Type_Id {
 				require_row(c, fn.b, e.span, fmt.tprintf("the effects of `%s`", name))
 			}
 			return fn.a
+		}
+		if ti, ok := c.types[name]; ok && ti.is_record {
+			if _, isctor := c.ctors[name]; !isctor do return infer_record_construct(c, e, v, name, ti)
 		}
 		if ci, ok := c.ctors[name]; ok {
 			v.kind = .Ctor
@@ -678,6 +683,118 @@ record_fits :: proc(s: ^Store, recv, want: Type_Id) -> bool {
 	return true
 }
 
+// `Settings({ theme: "dark" })` / `Settings(theme: "dark")` / `Settings()`: a record of the
+// named type with its field defaults filled in (spec §3.3). The call becomes the record
+// literal (defaults are calls of `Settings.$field`), so the engines see nothing new.
+@(private)
+infer_record_construct :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, name: string, ti: Type_Info) -> Type_Id {
+	s := &c.s
+	if len(v.args) > 1 {
+		d := err(c, "Z0303", e.span, "`%s` takes one record: `%s({ field: value })`", name, name)
+		_ = d
+		for a in v.args do infer(c, a)
+		return s.t_error
+	}
+	lit: syntax.Record_E
+	if len(v.args) == 1 {
+		if r, isr := v.args[0].v.(syntax.Record_E); isr do lit = r
+		else do lit = syntax.Record_E{spread = v.args[0]}
+	}
+	default_call :: proc(field: string, type_name: string, span: Span) -> ^syntax.Expr {
+		callee := new(syntax.Expr)
+		callee^ = syntax.Expr{span = span, v = syntax.Ident_E{name = default_key(type_name, field)}}
+		call := new(syntax.Expr)
+		call^ = syntax.Expr{span = span, v = syntax.Call_E{callee = callee}}
+		return call
+	}
+	none_expr :: proc(span: Span) -> ^syntax.Expr {
+		x := new(syntax.Expr)
+		x^ = syntax.Expr{span = span, v = syntax.Ident_E{name = "None"}}
+		return x
+	}
+	// an `Option` field without a default starts as `None` (as it does when a reload adds it)
+	is_option :: proc(f: syntax.Field_T) -> bool {
+		n, ok := f.ty.v.(syntax.Named_T)
+		return ok && n.name == "Option"
+	}
+	given := make(map[string]bool, 8, context.temp_allocator)
+	for f in lit.fields do given[f.name] = true
+	reported := false
+	if lit.spread == nil {
+		missing := make([dynamic]string, context.temp_allocator)
+		for f in ti.decl.fields {
+			if given[f.name] do continue
+			if f.default != nil {
+				append(&lit.fields, syntax.Field_Init{name = f.name, span = e.span, value = default_call(f.name, name, e.span)})
+			} else if is_option(f) {
+				append(&lit.fields, syntax.Field_Init{name = f.name, span = e.span, value = none_expr(e.span)})
+			} else {
+				append(&missing, f.name)
+			}
+		}
+		for f in lit.fields {
+			known := false
+			for df in ti.decl.fields do if df.name == f.name do known = true
+			if !known {
+				reported = true
+				d := err(c, "Z0309", f.span, "`%s` has no field `%s`", name, f.name)
+				cands := make([dynamic]string, context.temp_allocator)
+				for df in ti.decl.fields do append(&cands, df.name)
+				if sug := diag.suggest(f.name, cands[:]); sug != "" do diag.with_fix(d, fmt.tprintf("did you mean `%s`?", sug), f.span, sug, .Review)
+			}
+		}
+		if len(missing) > 0 {
+			reported = true
+			holes := make([dynamic]string, context.temp_allocator)
+			for m in missing do append(&holes, fmt.tprintf("%s: ?", m))
+			d := err(c, "Z0310", e.span, "`%s` needs %s (no default)", name, strings.join(missing[:], ", ", context.temp_allocator))
+			diag.with_help(d, "give the field a value, or a default in the type: `%s: Type = value`", missing[0])
+			if len(v.args) == 1 {
+				if r, isr := v.args[0].v.(syntax.Record_E); isr && len(r.fields) > 0 {
+					at := r.fields[len(r.fields) - 1].value.span.hi
+					diag.with_fix(d, "add the missing fields (each `?` is a typed hole)", Span{at, at}, fmt.tprintf(", %s", strings.join(holes[:], ", ", context.temp_allocator)), .Review)
+				}
+			}
+		}
+	}
+	e.v = lit
+	rec := &e.v.(syntax.Record_E)
+	t := infer_record(c, e, rec)
+	if rec.spread != nil {
+		// the spread's fields are known now: fill the defaults it does not provide
+		if rn := node(s, t); rn.kind == .Record {
+			have := row_labels(s, rn.a)
+			row := rn.a
+			for f in ti.decl.fields {
+				if (f.default == nil && !is_option(f)) || slice.contains(have[:], f.name) do continue
+				call := f.default != nil ? default_call(f.name, name, e.span) : none_expr(e.span)
+				append(&rec.fields, syntax.Field_Init{name = f.name, span = e.span, value = call})
+				row = row_ext(s, f.name, infer(c, call), row)
+			}
+			t = record(s, row)
+		}
+	}
+	want := instantiate_record_type(c, ti)
+	if !reported do expect_type(c, t, want, e.span, fmt.tprintf("a `%s`", name))
+	return want
+}
+
+// The source text of an annotation, for messages.
+@(private)
+ann_text :: proc(c: ^Checker, te: ^syntax.Type_Expr) -> string {
+	src := c.sink.sources[c.cur_file].text
+	if int(te.span.hi) <= len(src) && te.span.lo <= te.span.hi do return src[te.span.lo:te.span.hi]
+	return "?"
+}
+
+@(private)
+instantiate_record_type :: proc(c: ^Checker, ti: Type_Info) -> Type_Id {
+	if ti.record == 0 do return c.s.t_error
+	m := make(map[Type_Id]Type_Id, 4, context.temp_allocator)
+	for p in ti.params do m[p] = new_var(&c.s, c.level)
+	return inst_rec(&c.s, ti.record, c.level, &m)
+}
+
 // ---------------------------------------------------------------- lambdas
 
 // A named function passed where the expected function type declares latent effects
@@ -834,7 +951,16 @@ infer_block :: proc(c: ^Checker, v: ^syntax.Block_E, expected: Type_Id) -> Type_
 				expect_type(c, vt, l.ty, x.value.span, fmt.tprintf("the assignment to `%s` (a variable keeps its type)", x.name))
 			} else {
 				x.kind = .Declare
-				vt := infer(c, x.value)
+				vt: Type_Id
+				if x.ann != nil {
+					tvars := make(map[string]Type_Id, 4, context.temp_allocator)
+					at := type_from_ann(c, x.ann, &tvars)
+					vt = infer(c, x.value, at)
+					expect_type(c, vt, at, x.value.span, fmt.tprintf("`%s` (annotated `%s`)", x.name, ann_text(c, x.ann)))
+					vt = at
+				} else {
+					vt = infer(c, x.value)
+				}
 				if x.name != "_" do declare_local(c, x.name, vt, x.name_span)
 			}
 			if last do result = s.t_unit
