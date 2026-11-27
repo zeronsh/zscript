@@ -132,6 +132,9 @@ if [[ "$($ZL repl --json < tests/io/repl_json.in)" == "$(cat tests/io/repl_json.
 exe=$(mktemp)
 if $ZL build --exe -o "$exe" tests/run/args_help.zl >/dev/null && [[ "$("$exe" --help)" == "$(cat tests/run/args_help.out)" ]]; then pass=$((pass+1)); echo "PASS zl build --exe"; else fail=$((fail+1)); echo "FAIL zl build --exe"; fi
 if ! $ZL build --exe -o "$exe" tests/run/net_tcp.zl >/dev/null 2>&1 && $ZL build --exe --allow +Net -o "$exe" tests/run/net_tcp.zl >/dev/null && [[ "$("$exe")" == "$(cat tests/run/net_tcp.out)" ]]; then pass=$((pass+1)); echo "PASS zl build --exe grants"; else fail=$((fail+1)); echo "FAIL zl build --exe grants"; fi
+# zlrt, the runtime without the compiler, runs images (and is the base of executables)
+$ZL build tests/run/frontier.zl -o "$exe.zbc" >/dev/null
+if [[ -x bin/zlrt ]] && [[ "$(bin/zlrt "$exe.zbc")" == "$(cat tests/run/frontier.out)" ]]; then pass=$((pass+1)); echo "PASS zlrt"; else fail=$((fail+1)); echo "FAIL zlrt"; fi
 # an image with a `#!` line runs directly (`zl app.zbc`)
 $ZL build tests/run/frontier.zl -o "$exe.zbc" >/dev/null && { printf '#!/usr/bin/env zl\n'; cat "$exe.zbc"; } > "$exe.sh.zbc"
 if [[ "$($ZL "$exe.sh.zbc")" == "$(cat tests/run/frontier.out)" ]]; then pass=$((pass+1)); echo "PASS shebang image"; else fail=$((fail+1)); echo "FAIL shebang image"; fi

@@ -35,10 +35,14 @@ embedded_image :: proc() -> (data: []u8, ok: bool) {
 	return data, true
 }
 
-// Writes `image` appended to a copy of this runtime as the executable `out`.
+// Writes `image` appended to a copy of the runtime as the executable `out`. The runtime is
+// `zlrt` (the runtime without the compiler) when it sits next to this `zl`; otherwise `zl`
+// itself, which runs images the same way.
 write_exe :: proc(image: []u8, out: string) -> bool {
 	path, perr := os.get_executable_path(context.allocator)
 	if perr != nil do return false
+	rt := strings.concatenate({strings.trim_suffix(path, "zl"), "zlrt"})
+	if strings.has_suffix(path, "/zl") && os.exists(rt) do path = rt
 	runtime_bytes, err := os.read_entire_file(path, context.allocator)
 	if err != nil do return false
 	// a runtime that is itself a built executable: keep only the runtime part
