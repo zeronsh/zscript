@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "../native"
 
 // Host I/O root effects (`Fs`, `Env`). Results are `Result`/`Option` values built from the
 // program's own constructors, so the prelude wrappers can turn failures into `Fail<IoError>`.
@@ -51,6 +52,25 @@ native_io :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 			return ctor_val(vm, "Result.Ok", UNIT), true
 		case "exists":
 			return vbool(os.exists(as_str(args[0]))), true
+		case "tryOpen":
+			path := as_str(args[0])
+			id, kind, msg := native.open(path, as_str(args[1]))
+			switch kind {
+			case .None:          return ctor_val(vm, "Result.Ok", ctor_val(vm, "File.FileHandle", vint(i64(id)))), true
+			case .Not_Found:     return ctor_val(vm, "Result.Err", ctor_val(vm, "IoError.FileNotFound", vstr(path))), true
+			case .Access_Denied: return ctor_val(vm, "Result.Err", ctor_val(vm, "IoError.AccessDenied", vstr(path))), true
+			case .Failed:        return ctor_val(vm, "Result.Err", ctor_val(vm, "IoError.IoFailed", vstr(strings.concatenate({path, ": ", msg}, context.temp_allocator)))), true
+			}
+		case "readLine":
+			line, ok, used := native.read_line(file_id(args[0]), context.temp_allocator)
+			if !used do return closed_file(vm)
+			if !ok do return ctor_val(vm, "Option.None"), true
+			return ctor_val(vm, "Option.Some", vstr(line)), true
+		case "tryWriteTo":
+			msg, used := native.write(file_id(args[0]), as_str(args[1]))
+			if !used do return closed_file(vm)
+			if msg != "" do return ctor_val(vm, "Result.Err", ctor_val(vm, "IoError.IoFailed", vstr(msg))), true
+			return ctor_val(vm, "Result.Ok", UNIT), true
 		case "tryList":
 			dir := as_str(args[0])
 			entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
@@ -101,4 +121,34 @@ native_io :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 	}
 	fail(vm, "Z0911", "internal: no native implementation of `%s.%s`", effect, op)
 	return UNIT, false
+}
+
+// The handle number inside a `File` value (`FileHandle(Int)`).
+file_id :: proc(v: Val) -> int {
+	return int(as_ctor(v).args[0].i)
+}
+
+@(private)
+closed_file :: proc(vm: ^VM) -> (Val, bool) {
+	fail(vm, "Z0921", "this file is already closed")
+	return UNIT, false
+}
+
+// Closes every native resource inside `v` (spec §6.5): a `File`, or one inside a record,
+// variant or list. The checker inserts this where an owner's scope ends.
+close_resources :: proc(v: Val) {
+	#partial switch v.tag {
+	case .Ctor:
+		c := as_ctor(v)
+		if c.ctor.name == "File.FileHandle" {
+			native.close(int(c.args[0].i))
+			return
+		}
+		for a in c.args do close_resources(a)
+	case .Rec:
+		r := as_rec(v)
+		for x in r.vals do close_resources(x)
+	case .List:
+		for x in as_list(v).items do close_resources(x)
+	}
 }

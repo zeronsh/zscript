@@ -1,0 +1,74 @@
+-- Resources (spec §5.5, §6.5): a File has one owner and closes when the owner's scope ends,
+-- on every exit path. Open descriptors are counted through /proc/self/fd.
+fn openFds()
+    listDir("/proc/self/fd").len()
+end
+
+testPath = "/tmp/zl_resources_test.txt"
+
+fn firstLine(path)
+    f = File.open(path) -- closed when firstLine returns
+    f.readLine().unwrapOr("")
+end
+
+fn keep(path)
+    f = File.open(path)
+    f -- moved to the caller, which now owns it
+end
+
+fn maybeKeep(path, k)
+    f = File.open(path)
+    if k then Some(f) else None end -- closed here only when it was not moved
+end
+
+fn readAll(f: File)
+    -- lent: the caller still owns `f`
+    match f.readLine() with
+        Some(line) then [line] ++ readAll(f)
+        None then []
+    end
+end
+
+type Fail2
+    Broken
+end
+
+fn failsHalfway(path)
+    f = File.open(path)
+    print(f.readLine())
+    fail(Broken) -- the scope ends by unwinding: `f` still closes
+end
+
+fn work()
+    out = File.create(testPath)
+    out.write("alpha\nbeta\ngamma\n")
+    out.close()
+    base = openFds()
+    print(firstLine(testPath))
+    print(openFds() - base)
+    g = keep(testPath)
+    print(openFds() - base)
+    print(readAll(g))
+    h = maybeKeep(testPath, false)
+    print("{h.isSome()} {openFds() - base}")
+    k = maybeKeep(testPath, true)
+    print("{k.isSome()} {openFds() - base}")
+    handle failsHalfway(testPath) with
+        fn Fail.raise(Broken) print("broken") end
+    end
+    print(openFds() - base)
+    pair = { name: "log", file: File.append(testPath) }
+    pair.file.write("delta\n")
+    print(openFds() - base)
+end
+
+fn main()
+    handle
+        base = openFds()
+        work()
+        print("after: {openFds() - base}")
+        print(readFile(testPath).split("\n").len())
+    with
+        fn Fail.raise(e) print("failed: {e}") end
+    end
+end

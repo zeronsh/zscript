@@ -127,6 +127,12 @@ Checker :: struct {
 	types:        map[string]Type_Info,
 	ctors:        map[string]Ctor_Info,          // by key `Type.Ctor`
 	ctor_names:   map[string][dynamic]string,    // bare name → keys
+	// linearity (linear.odin)
+	kind_sums:         map[string]Kind_Sum,
+	sinks:             map[string][]bool, // fn key → which parameters it moves
+	closed_intros:     map[rawptr]bool,   // owners whose closes were inserted
+	resource_captures: [dynamic]Resource_Capture,
+	linear_rewrote:    bool,
 	effects:      map[string]Effect_Info,
 	handlers:     map[string]Handler_Info,
 	methods:      map[string][dynamic]string, // method name → owner type names
@@ -666,6 +672,9 @@ register_builtins :: proc(c: ^Checker) {
 	builtin(c, "ref_set", {con(s, "Ref", r3), r3}, U)
 	// `ensure`'s primitive: the cleanup runs when the calling frame is left (spec §6.5)
 	builtin(c, "cleanup_push", {fun(s, {}, U, new_var(s, c.level, true))}, U)
+	// closes every native resource in a value: inserted where an owner's scope ends (§6.5)
+	rc := gv(c)
+	builtin(c, "resource_close", {rc}, U)
 	builtin(c, "str_len", {S}, I)
 	builtin(c, "str_slice", {S, I, I}, S)
 	builtin(c, "str_split", {S, S}, list_of(s, S))
@@ -801,19 +810,34 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 
 	// tests
 	for t in c.tests {
-		c.sink.current = c.user_file
-		c.cur_file = c.user_file
-		c.level = 1
-		c.eff = new_var(&c.s, c.level, true)
-		mark := push_scope(c)
-		infer(c, t.body)
-		pop_scope(c, mark)
-		solve_num_constraints(c)
-		check_root_row(c, c.eff, t.span, fmt.tprintf("test \"%s\"", t.name), t.body)
-		c.level = 0
+		for attempt in 0 ..< 2 {
+			diag_mark := len(c.sink.diags)
+			err_mark := c.sink.error_count
+			c.sink.current = c.user_file
+			c.cur_file = c.user_file
+			c.level = 1
+			c.eff = new_var(&c.s, c.level, true)
+			clear(&c.num_cs)
+			mark := push_scope(c)
+			infer(c, t.body)
+			pop_scope(c, mark)
+			solve_num_constraints(c)
+			check_root_row(c, c.eff, t.span, fmt.tprintf("test \"%s\"", t.name), t.body)
+			c.level = 0
+			cmark := len(c.constraints)
+			rewrote := linear_test(c, t.body)
+			solve_constraints(c, cmark)
+			if !rewrote || attempt == 1 do break
+			// closes of resources were inserted: infer the test again
+			resize(&c.sink.diags, diag_mark)
+			c.sink.error_count = err_mark
+		}
 	}
 
-	if c.sink.error_count == 0 do run_escape(c, modules)
+	if c.sink.error_count == 0 {
+		run_escape(c, modules)
+		check_resource_captures(c)
+	}
 	if c.sink.error_count == 0 {
 		for m in modules {
 			if m.file == 0 do continue // the prelude may use builtins directly
@@ -1128,7 +1152,7 @@ collect_expr :: proc(e: ^syntax.Expr, refs: ^map[string]bool, bound: ^map[string
 infer_scc :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int) {
 	clear(&c.method_hints)
 	cmark := len(c.constraints)
-	for _ in 0 ..< 3 {
+	for _ in 0 ..< 6 {
 		diag_mark := len(c.sink.diags)
 		err_mark := c.sink.error_count
 		hole_mark := len(c.holes)
@@ -1153,8 +1177,11 @@ infer_scc :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int) {
 				learned = true
 			}
 		}
-		if !learned do break
-		// discard the failed pass: its diagnostics and holes are recomputed
+		rewrote := c.linear_rewrote
+		c.linear_rewrote = false
+		if !learned && !rewrote do break
+		// discard the pass: its diagnostics and holes are recomputed (after a hint, or after
+		// closes of resources were inserted into the code)
 		resize(&c.constraints, cmark)
 		resize(&c.sink.diags, diag_mark)
 		c.sink.error_count = err_mark
@@ -1180,6 +1207,7 @@ infer_scc_pass :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int) {
 		}
 	}
 	constraints_mark := len(c.constraints)
+	for i in scc do delete_key(&c.fn_constraints, nodes[i].key) // recomputed by this pass
 	for i in scc {
 		n := nodes[i]
 		c.cur_file = n.file
@@ -1222,6 +1250,7 @@ infer_scc_pass :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int) {
 			g.done = true
 		}
 	}
+	if linear_scc(c, nodes, scc) do c.linear_rewrote = true
 	solve_constraints(c, constraints_mark)
 	c.cur_decl = ""
 }

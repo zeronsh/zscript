@@ -64,6 +64,17 @@ effect Fs
     tryWrite(path: String, text: String) -> Result<Unit, IoError>
     exists(path: String) -> Bool
     tryList(dir: String) -> Result<List<String>, IoError>
+    tryOpen(path: String, mode: String) -> Result<File, IoError>
+    readLine(file: File) -> Option<String>
+    tryWriteTo(file: File, text: String) -> Result<Unit, IoError>
+end
+
+--- An open file. A `File` is a resource (spec §6.5): it has one owner, and it closes itself
+--- when the owner's scope ends, on every exit path. Passing it to a function lends it;
+--- returning or storing it moves it, and a moved file can't be used again. `f.close()`
+--- closes it early. Get one from `File.open` or `File.create`.
+type File
+    FileHandle(Int)
 end
 
 --- Why a file operation failed.
@@ -648,6 +659,48 @@ fn listDir(dir)
         Ok(names) then names
         Err(e) then fail(e)
     end
+end
+
+--- Opens a file for reading, or `Fail<IoError>`: `f = File.open("in.txt")`.
+fn File.open(path: String) -> File ! {Fs, Fail<IoError>}
+    match Fs.tryOpen(path, "r") with
+        Ok(f) then f
+        Err(e) then fail(e)
+    end
+end
+
+--- Creates (or truncates) a file for writing, or `Fail<IoError>`.
+fn File.create(path: String) -> File ! {Fs, Fail<IoError>}
+    match Fs.tryOpen(path, "w") with
+        Ok(f) then f
+        Err(e) then fail(e)
+    end
+end
+
+--- Opens a file for appending, creating it if needed, or `Fail<IoError>`.
+fn File.append(path: String) -> File ! {Fs, Fail<IoError>}
+    match Fs.tryOpen(path, "a") with
+        Ok(f) then f
+        Err(e) then fail(e)
+    end
+end
+
+--- The next line without its line terminator, or `None` at the end of the file.
+fn File.readLine(f: File) -> Option<String> ! {Fs}
+    Fs.readLine(f)
+end
+
+--- Writes text, or `Fail<IoError>`. Add `"\n"` yourself for lines.
+fn File.write(f: File, text: String) -> Unit ! {Fs, Fail<IoError>}
+    match Fs.tryWriteTo(f, text) with
+        Ok(_) then ()
+        Err(e) then fail(e)
+    end
+end
+
+--- Closes the file now instead of when its owner's scope ends. It can't be used afterwards.
+fn File.close(f: File)
+    resource_close(f)
 end
 
 -- ------------------------------------------------------------------ Map

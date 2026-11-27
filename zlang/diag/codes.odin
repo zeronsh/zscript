@@ -131,6 +131,33 @@ which one is meant. A constructor belongs to its type, so qualify it:
 A bare name is fine when it is unique, when the expected type decides it
 (e: DbError = Timeout(5), a pattern against a known scrutinee), or when the
 current file declares it.`},
+	{"Z0447", "use of a moved resource", `A resource (a File, or a value holding one) has one owner. Returning it,
+storing it, binding it to another name or passing it to a function that keeps it
+moves it, and the old name can't be used afterwards:
+    f = File.open(path)
+    line = f.readLine()     -- lend it first
+    archive(f)              -- then move it`},
+	{"Z0448", "resource moved from where it is not owned", `Only the owner of a resource may move it. A block passed to a loop may run
+many times, so it can't move what it captures; a pattern binder or a lambda
+parameter is lent; a field can't be moved out on its own. Use the resource where
+it is lent, and move whole values from the scope that owns them.`},
+	{"Z0449", "resource copied or dropped", `This code would copy a resource or drop it without closing: a generic function
+that duplicates or ignores its argument, indexing (which copies), a handler
+argument, a Ref, a channel, or a closure that outlives the owner. Keep the
+resource with its owner and pass what you read from it:
+    lines = readAll(f)      -- not keepForLater(f)`},
+	{"Z0450", "resource never closed", `Nothing owns this resource, so nothing would close it: a value made and not
+bound, or a pattern that matches part of a value with _. Bind it to a name, and
+its scope closes it on every exit path:
+    f = File.open(path)
+    print(f.readLine())`},
+	{"Z0451", "resource name reassigned", `A name that holds a resource owns it for its whole scope; reassigning would
+lose track of what to close. Use a new name:
+    first = File.open(a)
+    second = File.open(b)`},
+	{"Z0452", "forged resource", `Resource values (File) wrap handles that only the runtime creates. Their
+constructors can't be used or matched in user code. Use the API instead:
+    f = File.open(path)`},
 	{"Z0230", "no such module member", `The module has no top-level function or value with this name. ` + "`zl sig module.zl`" + ` lists them.`},
 	{"Z0231", "not exported", `When a module has export({ ... }), only the listed names are visible as alias.name.
 Add the name to the export list, or use what the module exports.`},
@@ -374,6 +401,13 @@ divergent event; that is where the behaviour changed.`},
 	{"Z0920", "memory budget exceeded (defect)", `zl run --max-memory N (or a host's budget) caps the memory that survives a
 collection. The program kept more live data than that. Together with --fuel and
 --allow, a budget lets untrusted code run safely (spec §12.4).`},
+	{"Z0921", "file used after close (defect)", `The checker proves that a File is used only while its owner holds it and is
+closed exactly once (spec §6.5). This defect is the run-time backstop for what
+that proof does not cover yet: a file captured by a first-class closure or a
+spawned fiber that runs after the owning scope ended. Keep such work inside the
+scope that opened the file:
+    f = File.open(path)
+    lines = readAll(f)          -- not Async.spawn(() => readAll(f))`},
 	{"Z0911", "internal evaluator error", `This is a bug in the T0 evaluator; please report it with the program.`},
 }
 

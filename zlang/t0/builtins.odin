@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 
 builtin_arity :: proc(name: string) -> int {
 	switch name {
-	case "ref_new", "ref_get", "cleanup_push", "str_codes", "str_from_codes":
+	case "ref_new", "ref_get", "cleanup_push", "str_codes", "str_from_codes", "resource_close":
 		return 1
 	case "ref_set", "compare":
 		return 2
@@ -54,6 +54,9 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 		return args[0].(^Ref_V).value, true
 	case "ref_set":
 		args[0].(^Ref_V).value = args[1]
+		return Unit_V{}, true
+	case "resource_close":
+		close_resources(args[0])
 		return Unit_V{}, true
 	case "cleanup_push":
 		return Unit_V{}, true // T0 implements `ensure` itself (a Cleanup frame)
@@ -214,7 +217,13 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 // Operations of root effects, implemented by the host.
 native_op :: proc(m: ^Machine, effect, op: string, args: []Value, span: diag.Span) -> (Value, bool) {
 	if effect == "Fs" || effect == "Env" || effect == "UiCells" {
-		if v, ok := native_io(effect, op, args); ok do return v, true
+		if v, ok := native_io(effect, op, args); ok {
+			if str, iss := v.(string); iss && str == CLOSED_FILE {
+				fail(m, "Z0921", span, "this file is already closed")
+				return nil, false
+			}
+			return v, true
+		}
 	}
 	if effect == "Console" && op == "print" {
 		strings.write_string(&m.out, args[0].(string))

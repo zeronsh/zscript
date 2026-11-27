@@ -3,6 +3,7 @@ package t0
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "../native"
 
 // Host I/O root effects for the reference evaluator (identical to zvm/io.odin).
 
@@ -52,6 +53,25 @@ native_io :: proc(effect, op: string, args: []Value) -> (Value, bool) {
 			return ctor("Result.Ok", Unit_V{}), true
 		case "exists":
 			return os.exists(args[0].(string)), true
+		case "tryOpen":
+			path := args[0].(string)
+			id, kind, msg := native.open(path, args[1].(string))
+			switch kind {
+			case .None:          return ctor("Result.Ok", ctor("File.FileHandle", i64(id))), true
+			case .Not_Found:     return ctor("Result.Err", ctor("IoError.FileNotFound", path)), true
+			case .Access_Denied: return ctor("Result.Err", ctor("IoError.AccessDenied", path)), true
+			case .Failed:        return ctor("Result.Err", ctor("IoError.IoFailed", strings.concatenate({path, ": ", msg}))), true
+			}
+		case "readLine":
+			line, ok, used := native.read_line(file_id(args[0]))
+			if !used do return closed_file()
+			if !ok do return ctor("Option.None"), true
+			return ctor("Option.Some", line), true
+		case "tryWriteTo":
+			msg, used := native.write(file_id(args[0]), args[1].(string))
+			if !used do return closed_file()
+			if msg != "" do return ctor("Result.Err", ctor("IoError.IoFailed", msg)), true
+			return ctor("Result.Ok", Unit_V{}), true
 		case "tryList":
 			dir := args[0].(string)
 			entries, err := os.read_all_directory_by_path(dir, context.allocator)
@@ -101,4 +121,34 @@ native_io :: proc(effect, op: string, args: []Value) -> (Value, bool) {
 		}
 	}
 	return nil, false
+}
+
+@(private)
+file_id :: proc(v: Value) -> int {
+	return int(v.(^Ctor_V).args[0].(i64))
+}
+
+// A use of a closed `File` (outside what the checker proves, spec §6.5): native_op turns it
+// into defect Z0921.
+CLOSED_FILE :: "$closed"
+
+@(private)
+closed_file :: proc() -> (Value, bool) {
+	return CLOSED_FILE, true
+}
+
+// Closes every native resource inside `v` (spec §6.5), as zvm.close_resources does.
+close_resources :: proc(v: Value) {
+	#partial switch x in v {
+	case ^Ctor_V:
+		if x.name == "File.FileHandle" {
+			native.close(int(x.args[0].(i64)))
+			return
+		}
+		for a in x.args do close_resources(a)
+	case ^Record_V:
+		for f in x.vals do close_resources(f)
+	case ^List_V:
+		for e in x.items do close_resources(e)
+	}
 }

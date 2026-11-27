@@ -31,11 +31,13 @@ Constraint :: struct {
 	span:    Span,
 	file:    int,
 	decl:    string, // the top-level declaration being inferred when it arose
+	why:     string, // for `$Unrestricted`: what the code does with the value
 }
 
 Fn_Constraint :: struct {
 	var:     Type_Id, // a generic variable of the function's type
 	ability: string,
+	why:     string,
 }
 
 // Gives every ability's methods their types (after all types are registered).
@@ -118,7 +120,9 @@ instantiate_global :: proc(c: ^Checker, key: string, ty: Type_Id, span: Span) ->
 	t := inst_rec(&c.s, ty, c.level, &m)
 	for fc in cs {
 		if nv, ok := m[fc.var]; ok {
-			append(&c.constraints, Constraint{ty = nv, ability = fc.ability, span = span, file = c.cur_file, decl = c.cur_decl})
+			why := fc.why
+			if fc.ability == UNRESTRICTED do why = fmt.tprintf("`%s` %s", key, fc.why)
+			append(&c.constraints, Constraint{ty = nv, ability = fc.ability, span = span, file = c.cur_file, decl = c.cur_decl, why = why})
 		}
 	}
 	return t
@@ -131,6 +135,10 @@ solve_constraints :: proc(c: ^Checker, from: int) {
 	for i in from ..< len(c.constraints) {
 		k := c.constraints[i]
 		c.sink.current = k.file
+		if k.ability == UNRESTRICTED {
+			solve_unrestricted(c, k)
+			continue
+		}
 		r := resolve(s, k.ty)
 		nd := s.nodes[r]
 		#partial switch nd.kind {
@@ -192,9 +200,11 @@ constraint_suffix :: proc(c: ^Checker, key: string, n: ^Namer) -> string {
 	cs, has := c.fn_constraints[key]
 	if !has || len(cs) == 0 do return ""
 	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, " where ")
-	for fc, i in cs {
-		if i > 0 do strings.write_string(&b, ", ")
+	shown := 0
+	for fc in cs {
+		if strings.has_prefix(fc.ability, "$") do continue // hidden: linearity (§5.5) shows only in errors
+		strings.write_string(&b, shown == 0 ? " where " : ", ")
+		shown += 1
 		fmt.sbprintf(&b, "%s: %s", type_string(&c.s, fc.var, n), fc.ability)
 	}
 	return strings.to_string(b)

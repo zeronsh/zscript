@@ -1,0 +1,11 @@
+-- expect-codes: Z0449
+-- a closure that is returned outlives the scope that owns the file
+fn spawnIt(p)
+    f = File.open(p)
+    g = () => f.readLine()
+    g
+end
+
+fn main()
+    print(1)
+end

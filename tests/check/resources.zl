@@ -1,0 +1,59 @@
+-- expect-codes: Z0447 Z0448 Z0449 Z0450 Z0451 Z0452
+fn consume(f: File)
+    f.close()
+end
+
+fn twice(x)
+    [x, x]
+end
+
+fn afterMove(p)
+    f = File.open(p)
+    consume(f)
+    f.readLine()
+end
+
+fn inBlock(p)
+    f = File.open(p)
+    [1, 2].each do |_|
+        consume(f)
+    end
+end
+
+fn temp(p)
+    File.open(p).readLine()
+end
+
+fn dup(p)
+    f = File.open(p)
+    twice(f)
+end
+
+fn reassign(p)
+    f = File.open(p)
+    f = File.open(p)
+    f.readLine()
+end
+
+fn forge()
+    FileHandle(3)
+end
+
+fn lent(f: File)
+    print("{f.readLine()}")
+end
+
+fn spawnIt(p)
+    f = File.open(p)
+    g = () => f.readLine()
+    g
+end
+
+fn idx(p)
+    fs = [File.open(p)]
+    fs[0]
+end
+
+fn main()
+    print(1)
+end

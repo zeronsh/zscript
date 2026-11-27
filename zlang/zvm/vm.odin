@@ -1321,7 +1321,7 @@ builtin_arity :: proc(name: string) -> int {
 	switch name {
 	case "compare":
 		return 2
-	case "show", "panic", "assert", "list_len", "str_len", "str_chars", "str_trim", "to_float", "to_int", "sqrt", "floor", "str_to_upper", "str_to_lower", "ref_new", "ref_get", "cleanup_push", "str_codes", "str_from_codes":
+	case "show", "panic", "assert", "list_len", "str_len", "str_chars", "str_trim", "to_float", "to_int", "sqrt", "floor", "str_to_upper", "str_to_lower", "ref_new", "ref_get", "cleanup_push", "str_codes", "str_from_codes", "resource_close":
 		return 1
 	case "list_get", "list_push", "str_split", "str_join", "str_contains", "ref_set", "str_index_of", "str_starts_with", "str_ends_with", "parallel_map":
 		return 2
@@ -1520,6 +1520,9 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		return UNIT, true
 	case "parallel_map":
 		return parallel_map(vm, args[0], args[1])
+	case "resource_close":
+		close_resources(args[0])
+		return UNIT, true
 	case "cleanup_push":
 		// the calling frame (`ensure`'s) runs this when it is left, however that happens
 		vm.frames[len(vm.frames) - 1].cleanup = as_clo(args[0])

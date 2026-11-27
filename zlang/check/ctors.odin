@@ -44,6 +44,20 @@ is_ctor_name :: proc(c: ^Checker, name: string) -> bool {
 // candidate, so checking continues with one root cause. `span` covers the name alone (the
 // fix replaces it).
 resolve_ctor :: proc(c: ^Checker, name: string, span: Span, expected: Type_Id = 0) -> (key: string, found: bool) {
+	key, found = resolve_ctor_name(c, name, span, expected)
+	if found && c.cur_file != 0 {
+		// a native resource's constructor wraps a host handle: only the prelude builds or
+		// opens one, so user code can't forge or inspect handles (spec §12.4)
+		if ci := c.ctors[key]; is_resource_type(c, ci.type_name) {
+			d := err(c, "Z0452", span, "`%s` values come from the runtime; `%s` can't be built or taken apart here", ci.type_name, ci.name)
+			diag.with_help(d, "open one with `%s.open(path)` or `%s.create(path)`", ci.type_name, ci.type_name)
+		}
+	}
+	return
+}
+
+@(private)
+resolve_ctor_name :: proc(c: ^Checker, name: string, span: Span, expected: Type_Id = 0) -> (key: string, found: bool) {
 	if strings.index_byte(name, '.') >= 0 {
 		if _, ok := c.ctors[name]; ok do return name, true
 		return "", false

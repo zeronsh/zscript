@@ -130,6 +130,8 @@ Lambda_E :: struct {
 	latent:   [dynamic]string, // (checker) effects supplied by the callee, not captured
 	captured: [dynamic]string, // (checker) effects captured from the creation site
 	first:    bool,            // (escape pass) the value escapes: stored, returned or packed
+	once:     bool,            // (checker) inserted to close a resource: runs exactly once, inline
+	closer:   bool,            // (checker) the inserted cleanup that closes a resource
 }
 
 Binary_E :: struct {
