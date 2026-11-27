@@ -79,7 +79,7 @@ rm -f "$fixtmp"
 # ZBC: every plain run test behaves the same from a verified bytecode image
 zbctmp=$(mktemp --suffix=.zbc)
 for f in tests/run/*.zl; do
-  grep -q "run-args\|expect-exit" "$f" && continue
+  grep -q "run-args\|expect-exit\|expect-stderr" "$f" && continue # plain runs: stdout only, nothing on stderr
   if $ZL build "$f" -o "$zbctmp" >/dev/null 2>&1 && [[ "$($ZL run "$zbctmp" 2>&1)" == "$(cat "${f%.zl}.out")" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $f (zbc)"; fi
 done
 rm -f "$zbctmp"
