@@ -133,6 +133,17 @@ single_bool :: proc(e: ^syntax.Expr) -> (bool, bool) {
 
 @(private)
 lint_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, src: string) {
+	// `use x = xs.each()`: the rest of the block becomes a loop body, which a reader of the
+	// flat code doesn't expect (spec §2.4)
+	if n := len(v.args); n > 0 && v.kind == .Global {
+		if lam, ok := v.args[n - 1].v.(syntax.Lambda_E); ok && lam.from_use {
+			switch v.target {
+			case "List.each", "List.map", "List.filter", "List.flatMap", "loop", "while", "for":
+				d := diag.warning(c.sink, "Z0608", e.span, "`use` with `%s` runs the rest of the block once per iteration", v.target)
+				diag.with_help(d, "write the loop with an explicit `do ... end` block, so the repeated code is visibly inside it")
+			}
+		}
+	}
 	// internal builtins called directly: use the method
 	if v.kind == .Builtin && len(v.args) > 0 && !v.injected {
 		for pair in METHOD_FORMS {

@@ -163,7 +163,8 @@ format_source :: proc(src: string) -> (string, bool) {
 			case .Match:
 				append(&stack, Entry{kind = .Match, indent = indent})
 			case .Handle:
-				append(&stack, Entry{kind = .Handle, indent = indent})
+				// `use handle H` opens nothing: the rest of the block is its body (spec §2.4)
+				if prev != .Use do append(&stack, Entry{kind = .Handle, indent = indent})
 			case .With:
 				if len(stack) > 0 && stack[len(stack) - 1].kind == .Match do stack[len(stack) - 1].in_arms = true
 			case .Then:

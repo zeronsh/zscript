@@ -66,6 +66,7 @@ What a standalone or embedded script can use today, against §20. Every row not 
 
 | §20 entry | Status |
 |---|---|
+| `use` (§2.4) | Implemented in the parser as pure desugaring: `use [names =] expr` and `use handle H1, h2` take the rest of the block; Z0128 (nothing after it), Z0608 (over a loop), Z0111 at the top level; the formatter treats `use handle` as opening nothing. |
 | Bitwise and shift operators (§2.1) | Implemented: `& \| ^ ~ << >> >>>` on `Int` with Rust precedence; `>>`/`>>>` are joined from adjacent `>` tokens so nested generics still close; shifts outside 0–63 are defect Z0922. |
 | Shebang lines (§2.1) | Implemented. |
 | Hex, binary and octal literals, `_` separators, exponents (§2.1) | Implemented; out-of-range literals are Z0106. |

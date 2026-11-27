@@ -1,0 +1,9 @@
+-- expect-codes: Z0608
+fn looped(xs)
+    use x = xs.each()
+    print(x)
+end
+
+fn main()
+    looped([1, 2])
+end

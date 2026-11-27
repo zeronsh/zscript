@@ -132,6 +132,7 @@ Lambda_E :: struct {
 	first:    bool,            // (escape pass) the value escapes: stored, returned or packed
 	once:     bool,            // (checker) inserted to close a resource: runs exactly once, inline
 	closer:   bool,            // (checker) the inserted cleanup that closes a resource
+	from_use: bool,            // the rest of a block after `use` (spec §2.4)
 }
 
 Binary_E :: struct {

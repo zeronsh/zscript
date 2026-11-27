@@ -114,6 +114,13 @@ parse_item :: proc(p: ^Parser) -> (Item, bool) {
 		return parse_effect_decl(p), true
 	case .Handler:
 		return parse_handler_decl(p), true
+	case .Use:
+		// Rust's and C#'s `use`/`using` import: Zlang imports modules as values. (`use` inside a
+		// function body flattens a callback, spec §2.4.)
+		d := diag.error(p.sink, "Z0111", t.span, "modules are imported as values: `name = import(\"path\")`")
+		diag.with_help(d, "inside a function body, `use` flattens a callback (`use Async.scope()`); at the top level, import a module with `name = import(\"path\")`")
+		skip_line(p)
+		return nil, false
 	case .Ident:
 		if text(p, t) == "test" && peek(p, 1).kind == .LParen {
 			return parse_test(p), true
@@ -774,6 +781,11 @@ parse_block_ex :: proc(p: ^Parser, terms: Terminators, arm_mode: bool) -> ^Expr 
 			break
 		}
 		if arm_mode && line_is_arm(p) do break
+		if k == .Use {
+			// `use` takes the rest of the block (spec §2.4)
+			if s := parse_use(p, terms, arm_mode); s != nil do append(&b.stmts, s)
+			break
+		}
 		kind_before := peek(p).kind
 		if foreign_statement(p) do continue
 		if peek(p).kind != kind_before do continue // token rewritten during recovery: re-dispatch
@@ -1063,6 +1075,97 @@ parse_postfix :: proc(p: ^Parser) -> ^Expr {
 			return e
 		}
 	}
+}
+
+// A handler reference (`Postgres(url)`) or a handler value (`db`, `makeDb(url)`).
+@(private)
+parse_handler_item :: proc(p: ^Parser, h: ^Handle_E) -> bool {
+	if at(p, .Upper) {
+		t := advance(p)
+		r := Handler_Ref{name = text(p, t), span = t.span}
+		if accept(p, .LParen) {
+			for !at(p, .RParen) && !at(p, .EOF) {
+				append(&r.args, parse_expr(p))
+				if !accept(p, .Comma) do break
+			}
+			close := expect(p, .RParen, "")
+			r.span = diag.span_join(t.span, close.span)
+		}
+		append(&h.items, r)
+		return true
+	}
+	if at(p, .Ident) {
+		// a handler value: a name, a call or a field (`with db`, `with makeDb(url)`)
+		t := peek(p)
+		x := parse_postfix(p)
+		append(&h.items, Handler_Val{name = text(p, t), span = x.span, value = x})
+		return true
+	}
+	return false
+}
+
+// `use` flattens a callback (spec §2.4). It takes the rest of the enclosing block:
+//   use expr               →  expr do <rest> end
+//   use a, b = expr        →  expr do |a, b| <rest> end
+//   use handle H1, h2      →  handle <rest> with H1 h2 end
+@(private)
+parse_use :: proc(p: ^Parser, terms: Terminators, arm_mode: bool) -> ^Expr {
+	start := advance(p)
+	if at(p, .Handle) {
+		advance(p)
+		h := Handle_E{}
+		for !at(p, .Newline) && !at(p, .EOF) {
+			if !parse_handler_item(p, &h) {
+				d := diag.error(p.sink, "Z0110", peek(p).span, "`use handle` takes handler names and handler values: `use handle Postgres(url), cache`")
+				diag.with_help(d, "inline clauses (`fn Fail.raise(e) ... end`) belong in a visible `handle ... with ... end`, where the handled code is in view")
+				skip_line(p)
+				break
+			}
+			accept(p, .Comma)
+		}
+		head_end := prev_span(p)
+		rest := parse_use_rest(p, terms, arm_mode, start.span)
+		h.body = rest
+		return new_expr(diag.span_join(start.span, head_end), h)
+	}
+	params: [dynamic]Param
+	// `use a, b = expr`: names, then `=`
+	i := 0
+	for peek(p, i).kind == .Ident && (peek(p, i + 1).kind == .Comma || peek(p, i + 1).kind == .Assign) {
+		if peek(p, i + 1).kind == .Assign {
+			for j := 0; j <= i; j += 2 {
+				t := peek(p, j)
+				append(&params, Param{name = text(p, t), span = t.span})
+			}
+			for _ in 0 ..= i + 1 do advance(p)
+			break
+		}
+		i += 2
+	}
+	e := parse_expr(p)
+	head_end := prev_span(p)
+	rest := parse_use_rest(p, terms, arm_mode, start.span)
+	lam := new_expr(rest.span, Lambda_E{params = params, body = rest, is_block = true, from_use = true})
+	if c, ok := &e.v.(Call_E); ok {
+		append(&c.args, lam)
+	} else {
+		c := Call_E{callee = e}
+		append(&c.args, lam)
+		e = new_expr(e.span, c)
+	}
+	e.span = diag.span_join(start.span, head_end)
+	return e
+}
+
+@(private)
+parse_use_rest :: proc(p: ^Parser, terms: Terminators, arm_mode: bool, use_span: Span) -> ^Expr {
+	end_of_stmt(p)
+	rest := parse_block_ex(p, terms, arm_mode)
+	if b, ok := rest.v.(Block_E); ok && len(b.stmts) == 0 {
+		d := diag.error(p.sink, "Z0128", use_span, "`use` needs code after it in the same block: that code becomes its body")
+		diag.with_help(d, "call it directly instead: `f() do ... end`, or move the statements that should run inside it below the `use`")
+	}
+	return rest
 }
 
 @(private)
@@ -1389,27 +1492,7 @@ parse_handle :: proc(p: ^Parser) -> ^Expr {
 			append(&h.items, c)
 			continue
 		}
-		if at(p, .Upper) {
-			t := advance(p)
-			r := Handler_Ref{name = text(p, t), span = t.span}
-			if accept(p, .LParen) {
-				for !at(p, .RParen) && !at(p, .EOF) {
-					append(&r.args, parse_expr(p))
-					if !accept(p, .Comma) do break
-				}
-				close := expect(p, .RParen, "")
-				r.span = diag.span_join(t.span, close.span)
-			}
-			append(&h.items, r)
-			continue
-		}
-		if at(p, .Ident) {
-			// a handler value: a name, a call or a field (`with db`, `with makeDb(url)`)
-			t := peek(p)
-			x := parse_postfix(p)
-			append(&h.items, Handler_Val{name = text(p, t), span = x.span, value = x})
-			continue
-		}
+		if parse_handler_item(p, &h) do continue
 		d := diag.error(p.sink, "Z0110", peek(p).span, "expected a handler name or an `fn Effect.op(...) ... end` clause")
 		diag.with_help(d, "e.g. `handle run() with LiveUsers fn Fail.raise(e) default end end`")
 		skip_line(p)

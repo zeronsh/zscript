@@ -281,6 +281,21 @@ Rules worth knowing:
 - To handle a callback's failures, declare them latent in the parameter's type: `fn report(body: () -> a ! {Fail<e>})`. Without the annotation, the callback's failures belong to the code that created it.
 - `print(x)` is `Console.print(show(x))`.
 
+## Flattening callbacks with `use`
+
+When the rest of a function runs inside a callback or a handler, `use` keeps it flat. It takes the rest of the block as the callback (spec §2.4):
+
+```
+fn main()
+    use handle LiveUsers, Logger          -- handle <rest> with LiveUsers Logger end
+    use ensure(=> print("done"))          -- ensure(=> ...) do <rest> end
+    use n, word = pairs()                 -- pairs() do |n, word| <rest> end
+    print(greet(n))
+end
+```
+
+Use it for scopes, cleanups, transactions and handlers. Don't use it over a loop (`use x = xs.each()`, Z0608): write the loop as a `do` block so the repeated code is visibly inside it. Inline clauses (`fn Fail.raise(e) ... end`) stay in `handle ... with ... end`.
+
 ## Concurrency
 
 Plain calls never need `await`: a function that sleeps or waits simply suspends. Fibers run inside an `Async.scope`, which returns only when all of them have finished. If a fiber fails, the scope cancels the others and re-raises the failure with its exact type.

@@ -1,0 +1,11 @@
+-- expect-codes: Z0128 Z0111
+use std::io
+
+fn trailing()
+    print("before")
+    use Async.scope()
+end
+
+fn main()
+    trailing()
+end

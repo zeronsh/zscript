@@ -167,6 +167,13 @@ digits). \{ writes a literal brace, since { starts an interpolation. Raw strings
 (integers), e (floats) or ? (debug: strings quoted). Precision means decimal
 places for a Float and maximum length for a String.
     "{price:.2}"   "{name:<12}"   "{id:08x}"   "{ratio:+.3e}"   "{s:?}"`},
+	{"Z0128", "use without a body", `use takes the rest of its block as the callback's body (spec §2.4), so it
+must be followed by code in the same block:
+    fn run(path)
+        use f = withFile(path)
+        f.readLine()
+    end
+With nothing after it, call the function directly: withFile(path) do |f| ... end.`},
 	{"Z0230", "no such module member", `The module has no top-level function or value with this name. ` + "`zl sig module.zl`" + ` lists them.`},
 	{"Z0231", "not exported", `When a module has export({ ... }), only the listed names are visible as alias.name.
 Add the name to the export list, or use what the module exports.`},
@@ -349,6 +356,11 @@ the results afterwards.
 	{"Z0940", "host call refused (embedding)", `zl_call checks arguments against the function's inferred parameter types before
 running anything: the host boundary is typed (spec §12.2). Pass the right zl_value tag,
 or check the signature with zl sig.`},
+	{"Z0608", "use over a loop", `use x = xs.each() makes the rest of the block a loop body, which flat code hides.
+Write the loop as a visible block:
+    xs.each do |x|
+        ...
+    end`},
 	{"Z0601", "redundant boolean comparison", `Write cond, not cond == true; write not cond, not cond == false.`},
 	{"Z0602", "negated comparison", `Write a != b instead of not (a == b).`},
 	{"Z0603", "if returning its condition", `if c then true else false end is just c.`},

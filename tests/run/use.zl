@@ -1,0 +1,37 @@
+-- `use` flattens callbacks and handlers (spec §2.4): each `use` takes the rest of its block.
+effect Log
+    line(text: String) -> Unit
+end
+
+handler Printer: Log
+    fn Log.line(t) print("log: {t}") end
+end
+
+fn withTag(tag: String, body: () -> a) -> a
+    print("<{tag}>")
+    r = body()
+    print("</{tag}>")
+    r
+end
+
+fn pairs(f: (Int, String) -> a) -> a
+    f(7, "seven")
+end
+
+fn work()
+    use handle Printer
+    use withTag("outer")
+    use n, word = pairs()
+    use ensure(=> print("cleanup"))
+    Log.line("{n} is {word}")
+    found = escape do |ret|
+        use ensure(=> print("inner cleanup"))
+        [1, 2, 3].each do |x| if x == 2 then ret(x) end end
+        0
+    end
+    "found {found}"
+end
+
+fn main()
+    print(work())
+end

@@ -14,8 +14,8 @@ Tok :: enum u8 {
 	Int,
 	Float,
 	String,
-	// 12 keywords
-	Fn, Do, End, If, Then, Else, Match, With, Type, Effect, Handler, Handle,
+	// 13 keywords
+	Fn, Do, End, If, Then, Else, Match, With, Type, Effect, Handler, Handle, Use,
 	// literal / operator words
 	True, False, And, Or, Not,
 	// punctuation
@@ -50,6 +50,7 @@ keyword :: proc(w: string) -> (Tok, bool) {
 	case "effect":  return .Effect, true
 	case "handler": return .Handler, true
 	case "handle":  return .Handle, true
+	case "use":     return .Use, true
 	case "true":    return .True, true
 	case "false":   return .False, true
 	case "and":     return .And, true

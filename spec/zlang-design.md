@@ -123,6 +123,7 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 74 | TLS strategy unstated | **Specified (§20.2)** | The platform's TLS (SChannel, Network.framework, OpenSSL or LibreSSL via `dlopen`): no binary cost, the OS certificate store, OS security updates. BearSSL by build flag where no system library exists. |
 | 75 | `Json.decode` waited on general `Row.map` (§5.6) | **Specified (§20.3)** | Typed JSON and argument parsing are derived by type-directed elaboration from the expected type, for records, variants, primitives, lists, string-keyed maps and options. No annotations (unlike `serde`'s derive). |
 | 76 | Packages: manifest and resolution unstated (§12.1) | **Specified (§20.6)** | A `package.zl` manifest that is a pure Zlang record; dependencies pinned by content hash with no version solver (Zig, Nix); a lockfile; module-qualified type identity; single-file images and executables (`zl build --exe`). |
+| 77 | Nesting one level per callback (scopes, transactions, cleanups, handlers) | **Added: `use` (§2.4)** | A 13th keyword. `use [names =] expr` passes the rest of the block as the callback; `use handle H` handles the rest of the block. It is pure desugaring into an ordinary `do` block, so escape modes, effects and linearity apply unchanged (Gleam's `use`). It is not `with`, which ends multi-line `handle` bodies. Inline clauses are excluded, because their answer would replace the rest of the block. |
 
 ---
 
@@ -181,7 +182,7 @@ Every feature has a defined cost when it is unused, when it is statically resolv
 
 ## 2.1 Lexical structure
 
-**Keywords (12, reserved):** `fn do end if then else match with type effect handler handle`
+**Keywords (13, reserved):** `fn do end if then else match with type effect handler handle use`
 
 **Literal and operator words (reserved):** `true false and or not`
 
@@ -297,6 +298,25 @@ ui.button("Send", send)              -- pass a function directly
 while(=> i < n) do i = i + 1 end     -- `=> e` is a zero-argument thunk
 ```
 
+**`use`: flattening callbacks.** Code that runs inside a callback (a scope, a transaction, a cleanup, a handler) nests one level per callback. `use` flattens it: it takes *the rest of the enclosing block* as the callback.
+
+```
+fn importOrders(path)
+    use handle Postgres(url), Logger         -- handle <rest> with Postgres(url) Logger end
+    use tx = Database.transaction()          -- Database.transaction() do |tx| <rest> end
+    use ensure(=> Log.line("import done"))   -- ensure(=> ...) do <rest> end
+    rows = readCsv(path)
+    rows.each do |r| tx.insert(r) end
+end
+```
+
+- `use expr` becomes `expr do <rest> end`, and `use a, b = expr` becomes `expr do |a, b| <rest> end`. If `expr` is not a call, it is called with the block as its only argument. Everything is ordinary after that: the block's mode (second-class or first-class) is inferred as for any block, so `use Async.retry(attempts: 3)` works even though the block runs more than once. No at-most-once qualifier is needed.
+- `use handle H1, h2` becomes `handle <rest> with H1 h2 end`. It takes handler references and handler values. Inline clauses are not allowed after `use`: a clause's answer replaces the value of the entire rest of the block, which is control flow at a distance, so clauses stay in the visible `handle … with … end` form.
+- `use` must be followed by code in the same block (Z0128). `use x = xs.each()` compiles, but it makes the rest of the block a loop body, so the idiom lint (Z0608) asks for an explicit `do` block instead.
+- At the top level, `use` is not an import. Rust's and C#'s `use path` there gets the foreign-idiom diagnostic Z0111, which points to `name = import("path")`.
+
+It is a keyword of its own rather than a second meaning of `with`, because `with` ends the body of a multi-line `handle`, so `with Foo()` inside one would be ambiguous to the parser and to a reader. Prior art: Gleam's `use`, which is this exact desugaring; Koka's `with` statement; OCaml's binding operators (`let*`); Roc's backpassing.
+
 **Escape modes (inferred).** Every function-typed parameter is either **second-class**, meaning it is only called or passed on to other second-class parameters, or **first-class**, meaning it may be stored, returned or captured by something that escapes. The mode is inferred from the callee's body and is part of its signature. Effekt calls the second-class kind *blocks*, and Swift distinguishes non-escaping from `@escaping` closures.
 
 Why it matters:
@@ -402,6 +422,7 @@ matchExpr   ::= 'match' expr 'with' (pattern ('if' expr)? 'then' block)* 'end'
 ctorRef     ::= Upper ('.' Upper)?                         -- `Some`, `NetError.Timeout` (§3.4)
 ifExpr      ::= 'if' expr 'then' block ('else' block)? 'end'
 doBlock     ::= 'do' ('|' params '|')? block 'end'
+useStmt     ::= 'use' ( 'handle' handlerItem (','? handlerItem)* | (name (',' name)* '=')? expr )   -- the rest of the block is the body (§2.4)
 lambda      ::= ident '=>' expr | '(' params ')' '=>' expr | '=>' expr | '.' ident
 ```
 
@@ -1276,7 +1297,7 @@ Items marked **(bootstrap)** are implemented in the current `zl`. Items marked *
 
 ## 13.1 One obvious way
 
-The language decisions elsewhere in this spec already serve this pillar: 12 keywords, no shadowing, unused variables as errors, no implicit conversions, capitalization that is meaningful to the lexer, one lambda form per situation (§2.4), loops as library functions instead of keyword variants, and errors as effects instead of three competing mechanisms. On top of that:
+The language decisions elsewhere in this spec already serve this pillar: 13 keywords, no shadowing, unused variables as errors, no implicit conversions, capitalization that is meaningful to the lexer, one lambda form per situation (§2.4), loops as library functions instead of keyword variants, and errors as effects instead of three competing mechanisms. On top of that:
 
 - **The canonical style guide is part of the toolchain.** `zl idioms` prints it **(bootstrap)**. It is versioned with the compiler, so it can't drift from the language the way web docs do.
 - **A canonical formatter with zero options** (`zl fmt`) **(bootstrap)**. Model output comes in many styles, and the formatter collapses them into one.
@@ -1408,7 +1429,7 @@ These are **targets**, not measurements. Each will be evaluated on named referen
 | Area | Decision |
 |---|---|
 | Implementation | Odin. No LLVM, no Luau. |
-| Syntax | Lua-inspired, 12 keywords, `end`-terminated, free-form with one newline rule, lexical capitalization |
+| Syntax | Lua-inspired, 13 keywords, `end`-terminated, free-form with one newline rule, lexical capitalization; `use` flattens callbacks and handlers |
 | Variables | Mutable value semantics; immutable values; reassignable locals; no shadowing |
 | Iteration | Library functions taking blocks; guaranteed specialization; guaranteed tail calls |
 | Types | HM with levels plus rows (scoped labels), restrictable variants, abilities, Rose-style row mapping |
