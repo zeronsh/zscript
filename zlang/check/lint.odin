@@ -19,6 +19,7 @@ lint_module :: proc(c: ^Checker, m: ^syntax.Module, src: string) {
 		case ^syntax.Test_Decl:
 			lint_expr(c, it.body, src)
 		case ^syntax.Handler_Decl:
+			lint_expr(c, it.init_expr, src)
 			for cl in it.clauses do lint_expr(c, cl.body, src)
 		}
 	}

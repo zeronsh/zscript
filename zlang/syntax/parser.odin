@@ -2,6 +2,7 @@ package syntax
 
 import "../diag"
 import "core:fmt"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 
@@ -395,6 +396,31 @@ parse_handler_decl :: proc(p: ^Parser) -> ^Handler_Decl {
 	hd.effect = parse_type(p)
 	eff_name := ""
 	if n, ok := hd.effect.v.(Named_T); ok do eff_name = n.name
+	// initialization: statements before the first clause
+	init := Block_E{}
+	init_start := peek(p).span
+	for {
+		skip_nl(p)
+		if at(p, .End) || at(p, .EOF) || at(p, .Fn) do break
+		before := p.pos
+		st := parse_stmt(p)
+		if st != nil do append(&init.stmts, st)
+		if p.pos == before do advance(p)
+		if l, isl := st.(^Let_S); isl {
+			is_param := false
+			for prm in hd.params do if prm.name == l.name do is_param = true
+			if !is_param && !slice.contains(hd.init_names[:], l.name) && l.name != "_" do append(&hd.init_names, l.name)
+		}
+	}
+	if len(init.stmts) > 0 {
+		rec := Record_E{}
+		for name in hd.init_names {
+			ref := new_expr(init_start, Ident_E{name = name})
+			append(&rec.fields, Field_Init{name = name, span = init_start, value = ref})
+		}
+		append(&init.stmts, new_expr(prev_span(p), rec))
+		hd.init_expr = new_expr(diag.span_join(init_start, prev_span(p)), init)
+	}
 	for {
 		skip_nl(p)
 		if at(p, .End) || at(p, .EOF) do break
@@ -1321,6 +1347,13 @@ parse_handle :: proc(p: ^Parser) -> ^Expr {
 				r.span = diag.span_join(t.span, close.span)
 			}
 			append(&h.items, r)
+			continue
+		}
+		if at(p, .Ident) {
+			// a handler value: a name, a call or a field (`with db`, `with makeDb(url)`)
+			t := peek(p)
+			x := parse_postfix(p)
+			append(&h.items, Handler_Val{name = text(p, t), span = x.span, value = x})
 			continue
 		}
 		d := diag.error(p.sink, "Z0110", peek(p).span, "expected a handler name or an `fn Effect.op(...) ... end` clause")

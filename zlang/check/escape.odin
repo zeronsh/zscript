@@ -263,7 +263,11 @@ esc_expr :: proc(x: ^Esc, e: ^syntax.Expr, pos: Pos) {
 			}
 			if nf, ok := c.needs_first[v.target]; ok {
 				for l, origin in nf {
-					esc_resolve(x, l, e.span, fmt.tprintf("`%s` stores a callback", v.target), origin)
+					what := fmt.tprintf("`%s` stores a callback", v.target)
+					if strings.has_suffix(v.target, ".$new") {
+						what = fmt.tprintf("the handler value `%s` keeps its operations", v.target[:len(v.target) - 5])
+					}
+					esc_resolve(x, l, e.span, what, origin)
 				}
 			}
 		case .Value, .Unresolved:
@@ -321,6 +325,9 @@ esc_handle :: proc(x: ^Esc, e: ^syntax.Expr, v: ^syntax.Handle_E, pos: Pos) {
 			eff := h.decl.effect.v.(syntax.Named_T).name
 			append(&frames, Hframe{effect = eff, scoped = handler_scoped(h.decl.clauses[:], eff), span = it.span, name = it.name})
 			for a in it.args do esc_expr(x, a, .Escaping)
+		case syntax.Handler_Val:
+			esc_expr(x, it.value, .Neutral)
+			if it.effect != "" do append(&frames, Hframe{effect = it.effect, scoped = false, span = it.span, name = it.name})
 		case ^syntax.Clause:
 			if it.effect == "" do continue
 			append(&inline_clauses, it)
@@ -540,6 +547,7 @@ run_escape :: proc(c: ^Checker, modules: []^syntax.Module) {
 			if b.decl != nil {
 				esc_expr(x, b.decl.body, .Escaping)
 			} else if b.hd != nil {
+				esc_expr(x, b.hd.init_expr, .Neutral)
 				for cl in b.hd.clauses do esc_expr(x, cl.body, .Escaping)
 			} else if b.test != nil {
 				esc_expr(x, b.test.body, .Neutral)

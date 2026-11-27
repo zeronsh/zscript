@@ -101,6 +101,7 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 53 | Printed types are documentation only | **Strengthened** | Everything `zl sig` prints parses as an annotation: `Fail<A \| B>` is accepted syntax. A named function passed where a block with latent effects is expected means the block `(x) => f(x)`. A typed `Fail` clause around a call of a parameter declared `Fail<e>` extends that union instead of warning. Agents can copy what the tools show. |
 | 54 | Migrating live values of a changed type (§11.4): rules keyed by "the type" | **Specified** | Records are structural, so the runtime attributes a live record to a named type by its exact field set, and refuses the reload when two changed types share one. The census runs after a full collection, so "no live value uses it" is exact. An explicit `Reload.migrate` rewrites values that old code may still read, so it waits for coherence (no active code of the running version) rather than breaking running code. A refusal is all or nothing (Z0960). |
 | 55 | Option fields need a default to be omitted | **Changed** | An `Option<T>` field without a default starts as `None` on construction, which is exactly what a reload gives a newly added `Option` field (§11.4). One rule, two places. |
+| 56 | First-class handler values: a new runtime object kind (§4.4) | **Specified** | A service handler value is a *record of closures*, one per operation, built by a synthesized factory `H.$new(params)` that runs the initialization. The factory is checked lazily, the first time the handler is used as a value. Installing the value turns each closure into a tail clause that keeps the capabilities it captured. Calling `db.find(42)` is a field call. No new runtime object kind exists, the escape analysis covers values unchanged (Z0421), and ZBC gains only a clause kind. |
 
 ---
 
@@ -359,9 +360,9 @@ typeBody    ::= ( ctorDecl | fieldDecl | fnSig )*            -- variants | recor
 fieldDecl   ::= name ':' type ('=' expr)?                     -- a default (§3.3)
 binding     ::= name (':' type)? '=' expr
 effectDecl  ::= 'effect' Name typeParams? opSig* 'end'
-handlerDecl ::= 'handler' Name ('(' params ')')? ':' type block? clause* 'end'
+handlerDecl ::= 'handler' Name ('(' params ')')? ':' type block? clause* 'end'   -- block: initialization (§4.3)
 clause      ::= 'fn' opRef '(' patterns? ')' ('with' name)? block 'end'
-handleExpr  ::= 'handle' (expr | NEWLINE block) 'with' (handlerRef | name '=' expr | clause)* 'end'
+handleExpr  ::= 'handle' (expr | NEWLINE block) 'with' (handlerRef | valueExpr | clause)* 'end'   -- valueExpr: a handler value (§4.4)
 matchExpr   ::= 'match' expr 'with' (pattern ('if' expr)? 'then' block)* 'end'
 ifExpr      ::= 'if' expr 'then' block ('else' block)? 'end'
 doBlock     ::= 'do' ('|' params '|')? block 'end'

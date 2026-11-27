@@ -1,0 +1,17 @@
+connecting to mem://one
+  log mem://one: put a
+  log mem://one: get a
+Some(1)
+None
+connecting to mem://primary
+connecting to mem://replica
+  log mem://replica: put b
+  log mem://primary: put a
+  log mem://primary: get a
+Some(1)
+  log mem://replica: get b
+Some(2)
+  log mem://primary: get b
+None
+connecting to mem://quiet
+Some(1)

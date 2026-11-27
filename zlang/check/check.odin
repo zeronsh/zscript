@@ -107,6 +107,7 @@ Hole_Info :: struct {
 
 Checker :: struct {
 	in_default:   string, // inferring the default of this record field (`Settings.fontSize`)
+	modules:      []^syntax.Module,
 	s:            Store,
 	sink:         ^diag.Sink,
 	level:        u32,
@@ -635,6 +636,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 	c.user_file = user_file
 	if len(c.root_effects) == 0 do c.root_effects = ROOT_EFFECTS
 	register_builtins(c)
+	c.modules = modules
 	for d in c.sink.diags {
 		if d.severity == .Error && len(d.code) >= 3 && d.code[:3] == "Z01" do c.syntax_broken[d.file] = true
 	}
@@ -679,9 +681,15 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 			collect_expr(fd.body, &refs, &bound)
 		case .Handler:
 			hd := c.handlers[n.key].decl
+			if hd.init_expr != nil {
+				bound := make(map[string]int, 8, context.temp_allocator)
+				for p in hd.params do bound[p.name] = 1
+				collect_expr(hd.init_expr, &refs, &bound)
+			}
 			for cl in hd.clauses {
 				bound := make(map[string]int, 8, context.temp_allocator)
 				for p in hd.params do bound[p.name] = 1
+				for nm in hd.init_names do bound[nm] = 1
 				for p in cl.params do bound[p.name] = 1
 				if cl.resume != "" do bound[cl.resume] = 1
 				collect_expr(cl.body, &refs, &bound)
@@ -1006,6 +1014,8 @@ collect_expr :: proc(e: ^syntax.Expr, refs: ^map[string]bool, bound: ^map[string
 			case syntax.Handler_Ref:
 				refs[it.name] = true
 				for a in it.args do collect_expr(a, refs, b)
+			case syntax.Handler_Val:
+				collect_expr(it.value, refs, b)
 			case ^syntax.Clause:
 				names := make([dynamic]string, context.temp_allocator)
 				for p in it.params {
@@ -1386,9 +1396,15 @@ origin_walk :: proc(c: ^Checker, e: ^syntax.Expr, label: string, skip_handled: b
 			case ^syntax.Clause:
 				if h.effect == label do handles = true
 				if sp, ok := origin_walk(c, h.body, label, skip_handled); ok do return sp, true
+			case syntax.Handler_Val:
+				if h.effect == label do handles = true
 			case syntax.Handler_Ref:
 				if hi, ok := c.handlers[h.name]; ok && hi.decl != nil {
 					if n, isn := hi.decl.effect.v.(syntax.Named_T); isn && n.name == label do handles = true
+					// the handler's initialization runs here: its effects enter at this reference
+					if sn := node(&c.s, hi.scheme); sn.kind == .Con && len(sn.args) >= 6 {
+						for l in row_labels(&c.s, sn.args[5]) do if l == label do return h.span, true
+					}
 				}
 			}
 		}

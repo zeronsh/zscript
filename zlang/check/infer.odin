@@ -188,6 +188,14 @@ infer_ident :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Ident_E) -> Type_Id
 			return t
 		}
 	}
+	if _, ish := c.handlers[v.name]; ish {
+		if _, isctor := c.ctors[v.name]; !isctor {
+			// `cache = LiveUsers`: a handler with no parameters, used as a value
+			callee := syntax.new_expr(e.span, syntax.Ident_E{name = v.name})
+			e.v = syntax.Call_E{callee = callee}
+			return infer_handler_value(c, e, &e.v.(syntax.Call_E), callee.v.(syntax.Ident_E).name)
+		}
+	}
 	if ci, ok := c.ctors[v.name]; ok {
 		v.res = .Ctor
 		return instantiate(s, ci.scheme, c.level)
@@ -306,7 +314,7 @@ infer_field :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Field_E) -> Type_Id
 			return infer_lambda(c, e, &e.v.(syntax.Lambda_E), 0)
 		}
 	}
-	ot := infer(c, v.object)
+	ot := unwrap_handler(c, infer(c, v.object))
 	on := node(s, ot)
 	if on.kind == .Con {
 		key := fmt.tprintf("%s.%s", on.name, v.name)
@@ -461,6 +469,9 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> Type_Id {
 		if ti, ok := c.types[name]; ok && ti.is_record {
 			if _, isctor := c.ctors[name]; !isctor do return infer_record_construct(c, e, v, name, ti)
 		}
+		if _, ish := c.handlers[name]; ish {
+			if _, isctor := c.ctors[name]; !isctor do return infer_handler_value(c, e, v, name)
+		}
 		if ci, ok := c.ctors[name]; ok {
 			v.kind = .Ctor
 			v.target = name
@@ -536,7 +547,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> Type_Id {
 		}
 		// method call: x.f(args)
 		ot := infer(c, cv.object)
-		if t, handled := try_method(c, e, v, &cv, ot); handled do return t
+		if t, handled := try_method(c, e, v, &cv, unwrap_handler(c, ot)); handled do return t
 	}
 	// call of a function value
 	ft := infer(c, v.callee)
@@ -793,6 +804,108 @@ instantiate_record_type :: proc(c: ^Checker, ti: Type_Info) -> Type_Id {
 	m := make(map[Type_Id]Type_Id, 4, context.temp_allocator)
 	for p in ti.params do m[p] = new_var(&c.s, c.level)
 	return inst_rec(&c.s, ti.record, c.level, &m)
+}
+
+// ---------------------------------------------------------------- handler values (§4.4)
+
+// The record of closures inside a handler value: `primary.find(42)` calls one of them.
+@(private)
+unwrap_handler :: proc(c: ^Checker, t: Type_Id) -> Type_Id {
+	n := node(&c.s, t)
+	if n.kind == .Con && n.name == "Handler" && len(n.args) == 2 do return n.args[1]
+	return t
+}
+
+// `Postgres(url)` used as a value: a service handler instance (`Handler<Database>`). It runs
+// the handler's initialization now and captures what its operations need here, like a
+// closure. Install it with `handle app() with primary end`, or call `primary.find(42)`.
+@(private)
+infer_handler_value :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, name: string) -> Type_Id {
+	s := &c.s
+	h := c.handlers[name]
+	hd := h.decl
+	n, isn := hd.effect.v.(syntax.Named_T)
+	ei, found := c.effects[n.name]
+	if !isn || !found {
+		for a in v.args do infer(c, a)
+		return s.t_error
+	}
+	// only service handlers are first-class: control would outlive its prompt
+	why := ""
+	for cl in hd.clauses {
+		if cl.resume != "" do why = fmt.tprintf("its `%s` clause resumes explicitly (`with resume`)", cl.op)
+		if cl.op == "value" do why = "it has a `value` clause"
+		for pt in cl.pats do if _, isb := pt.v.(syntax.Bind_P); !isb && pt != nil do why = fmt.tprintf("its `%s` clause matches a pattern", cl.op)
+	}
+	for op_name in ei.op_order do if ei.ops[op_name].never do why = fmt.tprintf("`%s.%s` never returns (it aborts)", n.name, op_name)
+	if why != "" {
+		d := err(c, "Z0432", e.span, "handler `%s` can't be a value: %s", name, why)
+		diag.with_help(d, "only service handlers (every clause returns to the operation) are values; install this one where it is used: `handle work() with %s%s end`", name, len(hd.params) > 0 ? "(...)" : "")
+		for a in v.args do infer(c, a)
+		return s.t_error
+	}
+	key := ensure_handler_factory(c, name)
+	v.callee.v = syntax.Ident_E{name = key}
+	t := infer_call(c, e, v)
+	return con(s, "Handler", con(s, n.name), t)
+}
+
+// `Postgres.$new(url)`: runs the initialization and returns a record with one closure per
+// operation. Built and inferred the first time the handler is used as a value; its
+// dependencies (the handler and what it calls) are already inferred by then.
+@(private)
+ensure_handler_factory :: proc(c: ^Checker, name: string) -> string {
+	s := &c.s
+	key := fmt.aprintf("%s.$new", name)
+	if _, ok := c.globals[key]; ok do return key
+	h := c.handlers[name]
+	hd := h.decl
+	eff := hd.effect.v.(syntax.Named_T).name
+	ed := c.effects[eff].decl
+	fd := new(syntax.Fn_Decl)
+	fd^ = syntax.Fn_Decl{name = "$new", owner = name, span = hd.span, name_span = hd.span}
+	for p in hd.params do append(&fd.params, syntax.Param{name = p.name, span = p.span, ann = p.ann})
+	blk := syntax.Block_E{}
+	if hd.init_expr != nil {
+		ib := hd.init_expr.v.(syntax.Block_E)
+		for st in ib.stmts[:len(ib.stmts) - 1] do append(&blk.stmts, st)
+	}
+	rec := syntax.Record_E{}
+	for cl in hd.clauses {
+		lam := syntax.Lambda_E{body = cl.body}
+		for p, i in cl.params {
+			prm := syntax.Param{name = p.name, span = p.span}
+			// the operation's parameter types (when the effect has no type parameters)
+			if ed != nil && len(ed.params) == 0 {
+				for op in ed.ops do if op.name == cl.op && i < len(op.params) do prm.ann = op.params[i].ann
+			}
+			append(&lam.params, prm)
+		}
+		append(&rec.fields, syntax.Field_Init{name = cl.op, span = cl.span, value = syntax.new_expr(cl.span, lam)})
+	}
+	append(&blk.stmts, syntax.new_expr(hd.span, rec))
+	fd.body = syntax.new_expr(hd.span, blk)
+	c.globals[key] = Global{kind = .Fn, fn_decl = fd, file = h.file}
+	for m in c.modules do if m.file == h.file do append(&m.items, fd)
+	// inferred on its own: the caller's locals are invisible, and one level deeper so it
+	// generalizes like any top-level function
+	saved_locals := c.locals
+	c.locals = make([dynamic]Local)
+	saved_level, saved_eff, saved_file, saved_cur := c.level, c.eff, c.cur_file, c.sink.current
+	c.level = saved_level + 1
+	c.cur_file = h.file
+	c.sink.current = h.file
+	g := &c.globals[key]
+	ps := make([]Type_Id, len(fd.params))
+	for _, j in ps do ps[j] = new_var(s, c.level)
+	g.ty = fun(s, ps, new_var(s, c.level), new_var(s, c.level, true))
+	infer_fn(c, fd, g.ty)
+	generalize(s, g.ty, saved_level)
+	g.done = true
+	delete(c.locals)
+	c.locals = saved_locals
+	c.level, c.eff, c.cur_file, c.sink.current = saved_level, saved_eff, saved_file, saved_cur
+	return key
 }
 
 // ---------------------------------------------------------------- lambdas
@@ -1199,7 +1312,7 @@ infer_handler_decl :: proc(c: ^Checker, h: ^Handler_Info) {
 	if !ok || !found {
 		d := err(c, "Z0203", hd.effect.span, "`%s` is not an effect", ok ? n.name : "?")
 		_ = d
-		h.scheme = con(s, "$handler", s.t_error, s.t_error, s.t_error, s.t_error, s.t_error)
+		h.scheme = con(s, "$handler", s.t_error, s.t_error, s.t_error, s.t_error, s.t_error, s.t_error)
 		return
 	}
 	tvars := make(map[string]Type_Id, 4, context.temp_allocator)
@@ -1220,6 +1333,22 @@ infer_handler_decl :: proc(c: ^Checker, h: ^Handler_Info) {
 		if p.ann != nil do expect_type(c, pts[i], type_from_ann(c, p.ann, &tvars), p.ann.span, "a handler parameter")
 		p.ty = pts[i]
 		declare_local(c, p.name, pts[i], p.span, true)
+	}
+	// initialization (spec §4.3): runs where the handler is installed, so its effects are the
+	// installation's; its locals are in scope for every clause
+	init_row := s.t_empty_row
+	if hd.init_expr != nil {
+		init_row = new_var(s, c.level, true)
+		saved := c.eff
+		c.eff = init_row
+		it := infer(c, hd.init_expr)
+		c.eff = saved
+		if rn := node(s, it); rn.kind == .Record {
+			for name in hd.init_names {
+				ft, _ := row_find(s, rn.a, name)
+				if l := declare_local(c, name, ft, hd.init_expr.span); l != nil do l.used = true
+			}
+		}
 	}
 	have := make(map[string]bool, 8, context.temp_allocator)
 	named_fail := make([dynamic]^syntax.Clause, context.temp_allocator)
@@ -1266,7 +1395,7 @@ infer_handler_decl :: proc(c: ^Checker, h: ^Handler_Info) {
 		d := err(c, "Z0405", hd.effect.span, "handler `%s` does not implement every operation of `%s`", hd.name, n.name)
 		missing_ops_fix(c, d, n.name, have, hd.span.hi - 3, false)
 	}
-	h.scheme = con(s, "$handler", eargs, r_in, r_out, needs, con_slice(s, "$params", pts))
+	h.scheme = con(s, "$handler", eargs, r_in, r_out, needs, con_slice(s, "$params", pts), init_row)
 	hd.scheme = h.scheme
 }
 
@@ -1308,12 +1437,46 @@ infer_handle :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Handle_E) -> Type_
 				expect_type(c, at, pn.args[i], a.span, fmt.tprintf("argument %d of handler `%s`", i + 1, ref.name))
 			}
 		}
+		// the handler's initialization runs here, with the capabilities of this site
+		if len(sn.args) >= 6 do require_row(c, sn.args[5], ref.span, fmt.tprintf("the initialization of `%s`", ref.name))
 		if _, dupe := inst_index[hn.name]; dupe {
 			err(c, "Z0406", ref.span, "two handlers for `%s` in one `handle`; nest them in separate `handle` expressions to choose the order explicitly", hn.name)
 			continue
 		}
 		inst_index[hn.name] = len(insts)
 		append(&insts, Instance{effect = hn.name, eargs = sn.args[0], r_in = sn.args[1], r_out = sn.args[2], needs = sn.args[3], is_named = true, has_value = h.has_value, handler = ref.name})
+	}
+	// handler values (§4.4): service instances created earlier, whose needs they captured
+	for &item in v.items {
+		hv, ok := &item.(syntax.Handler_Val)
+		if !ok do continue
+		t := infer(c, hv.value)
+		tn := node(s, t)
+		if tn.kind == .Error do continue
+		if tn.kind != .Con || tn.name != "Handler" || len(tn.args) != 2 {
+			n: Namer
+			d := err(c, "Z0433", hv.span, "this is not a handler value (it has type `%s`)", type_string(s, t, &n))
+			diag.with_help(d, "a handler value comes from a service handler (`%s = LiveUsers`, `%s = Postgres(url)`); a handler is listed by its capitalized name: `with LiveUsers`", hv.name, hv.name)
+			continue
+		}
+		effect := node(s, tn.args[0]).name
+		hv.effect = effect
+		if _, dupe := inst_index[effect]; dupe {
+			err(c, "Z0406", hv.span, "two handlers for `%s` in one `handle`; nest them in separate `handle` expressions to choose the order explicitly", effect)
+			continue
+		}
+		ei := c.effects[effect]
+		eargs := fresh_eargs(c, effect)
+		if rn := node(s, tn.args[1]); rn.kind == .Record {
+			for op_name in ei.op_order {
+				op := ei.ops[op_name]
+				params, ret := op_signature(c, effect, &op, eargs)
+				if ft, has := row_find(s, rn.a, op_name); has do unify(s, ft, fun(s, params, ret, new_var(s, c.level, true)))
+			}
+		}
+		r := new_var(s, c.level)
+		inst_index[effect] = len(insts)
+		append(&insts, Instance{effect = effect, eargs = eargs, r_in = r, r_out = r, needs = s.t_empty_row, is_named = true, handler = hv.name})
 	}
 	// inline clauses, grouped by effect
 	for &item in v.items {

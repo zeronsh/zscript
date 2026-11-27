@@ -131,6 +131,11 @@ write_type :: proc(b: ^strings.Builder, s: ^Store, t: Type_Id, n: ^Namer) {
 	case .Var:
 		strings.write_string(b, var_name(n, s, t))
 	case .Con:
+		if nd.name == "Handler" && len(nd.args) == 2 {
+			// a handler value: `Handler<Database>` (its record of operations is an implementation detail)
+			fmt.sbprintf(b, "Handler<%s>", node(s, nd.args[0]).name)
+			return
+		}
 		strings.write_string(b, nd.name)
 		if nd.name == "Error" {
 			// Error<A | B>: the union of error types a catch-all clause received

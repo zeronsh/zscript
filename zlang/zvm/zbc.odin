@@ -492,6 +492,7 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 			n26 := r_count(&r)
 			for _ in 0 ..< n26 {
 				cd := Clause_Desc{op = r_str(&r), kind = Clause_Kind(r_u8(&r))}
+				if u8(cd.kind) > u8(Clause_Kind.Value) do r.bad = true
 				cd.slot = int(r_u32(&r))
 				cd.src = r_clause(&r)
 				append(&id.clauses, cd)

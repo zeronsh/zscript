@@ -1,0 +1,31 @@
+-- expect-codes: Z0421
+-- A handler value captures what its operations need where it is made. Here `Strict` needs
+-- `Fail`, and the only `Fail` is the scoped one of the surrounding `handle`, which ends
+-- before the value is used: refused statically.
+effect Counter
+    next() -> Int
+end
+
+type Stop
+    Stop
+end
+
+handler Strict: Counter
+    fn next()
+        fail(Stop)
+    end
+end
+
+handler Zero: Counter
+    fn next() 0 end
+end
+
+fn keep()
+    handle Strict with
+        fn Fail.raise(Stop) Zero end
+    end
+end
+
+fn main()
+    print(handle Counter.next() with keep() end)
+end

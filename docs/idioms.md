@@ -219,6 +219,27 @@ fn main()
 end
 ```
 
+A handler may take parameters and start with initialization statements. They run where the handler is installed, and their locals serve every operation:
+
+```
+handler Db(url: String): Store
+    conn = connect(url)                 -- its effects are the installation's
+    fn get(key) conn.lookup(key) end
+    fn put(key, value) conn.write(key, value) end
+end
+
+handle app() with Db("mem://") end
+```
+
+A *service* handler, one whose every clause returns to the operation, is also a value. Two instances coexist, and a value captures what its operations need where it is made:
+
+```
+primary = Db(url1)
+replica = Db(url2)
+replica.get("k")                        -- call an operation directly
+handle app() with primary end           -- or install it
+```
+
 Advanced handlers take the continuation with `with resume` and may call it zero, one or many times:
 
 ```

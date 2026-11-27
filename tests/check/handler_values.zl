@@ -1,0 +1,25 @@
+-- expect-codes: Z0205 Z0432 Z0401 Z0433
+effect Counter
+    next() -> Int
+end
+
+handler Choose: Counter
+    fn next() with resume
+        resume(1) + resume(2)
+    end
+end
+
+handler Zero: Counter
+    fn next() 0 end
+end
+
+fn twice()
+    Counter.next() + Counter.next()
+end
+
+fn main()
+    print(handle twice() with Choose end)
+    c = Choose
+    x = 5
+    print(handle twice() with x end)
+end

@@ -477,6 +477,18 @@ collect_sigs :: proc(s: ^Session) -> [dynamic]Sig {
 			n: check.Namer
 			eff_name := it.effect.v.(syntax.Named_T).name
 			eb := strings.builder_make()
+			if len(hn.args) >= 5 {
+				// parameters, as for a function: `Db(String)`
+				pn := check.node(&c.s, hn.args[4])
+				if len(pn.args) > 0 {
+					strings.write_byte(&eb, '(')
+					for a, i in pn.args {
+						if i > 0 do strings.write_string(&eb, ", ")
+						strings.write_string(&eb, check.type_string(&c.s, a, &n))
+					}
+					strings.write_string(&eb, ") -> ")
+				}
+			}
 			strings.write_string(&eb, eff_name)
 			if len(hn.args) >= 4 {
 				ea := check.node(&c.s, hn.args[0])
@@ -492,6 +504,10 @@ collect_sigs :: proc(s: ^Session) -> [dynamic]Sig {
 				for l in needs do append(&sg.effects, strings.clone(l))
 				if len(needs) > 0 {
 					fmt.sbprintf(&eb, " needs %s", check.type_string(&c.s, hn.args[3], &n))
+				}
+				// the initialization's effects: performed where the handler is installed
+				if len(hn.args) >= 6 && len(check.row_labels(&c.s, hn.args[5])) > 0 {
+					fmt.sbprintf(&eb, " ! %s", check.type_string(&c.s, hn.args[5], &n))
 				}
 			}
 			sg.type_s = strings.to_string(eb)

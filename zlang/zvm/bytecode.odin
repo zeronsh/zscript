@@ -89,6 +89,8 @@ Clause_Kind :: enum u8 {
 	Tail,    // value returns to the perform site
 	Abort,   // value becomes the handle's result
 	Control, // receives the continuation
+	Value,   // tail, implemented by a handler value's closure: it runs with the capabilities
+	         // it captured where the value was created (spec §4.4)
 }
 
 Clause_Desc :: struct {

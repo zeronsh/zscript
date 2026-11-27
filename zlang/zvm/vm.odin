@@ -1010,6 +1010,8 @@ perform :: proc(vm: ^VM, caps: ^Caps, effect, op: string, args: []Val, dest: int
 	switch cl.kind {
 	case .Tail:
 		return push_frame(vm, cl.clo.proto, cl.clo, args, dest, inst.clause_caps)
+	case .Value:
+		return push_frame(vm, cl.clo.proto, cl.clo, args, dest, closure_caps(cl.clo, inst.clause_caps))
 	case .Abort, .Control:
 		pi := -1
 		search: for i := len(vm.frames) - 1; i >= 0; i -= 1 {

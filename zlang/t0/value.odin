@@ -97,6 +97,7 @@ Instance :: struct {
 	env:          ^Env,  // lexical environment of the clauses
 	clause_caps:  ^Caps, // capabilities the clauses see (deep handler: outer + siblings)
 	native:       bool,
+	fns:          map[string]Value, // a handler value's operations (closures), spec §4.4
 }
 
 lookup_cap :: proc(caps: ^Caps, effect: string) -> ^Instance {

@@ -227,6 +227,16 @@ type (spec §6.2). The program's root has no one to re-raise to.
 
 Or handle the failure inside the fiber:
     Async.spawn do handle fetch(1) with fn Fail.raise(e) 0 end end end`},
+	{"Z0432", "handler that can't be a value", `Only service handlers are values: every clause returns to the operation (no
+'with resume', no aborting operation, no value clause, no patterns). A value may
+be stored and outlive the place it was made; control flow can't.
+
+    db = Postgres(url)              -- a service handler: fine
+    handle app() with db end
+    handle app() with Retry(3) end  -- a control handler: install it where it is used`},
+	{"Z0433", "not a handler value", `A lowercase name in 'handle ... with' must hold a handler value made from a
+service handler (db = Postgres(url)). List a handler by its capitalized name:
+'handle app() with LiveUsers end'.`},
 	{"Z0940", "host call refused (embedding)", `zl_call checks arguments against the function's inferred parameter types before
 running anything: the host boundary is typed (spec §12.2). Pass the right zl_value tag,
 or check the signature with zl sig.`},

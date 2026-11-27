@@ -217,14 +217,19 @@ compile_entry :: proc(p: ^Program, chk: ^check.Checker, body: ^syntax.Expr, file
 compile_named_handler :: proc(p: ^Program, chk: ^check.Checker, hd: ^syntax.Handler_Decl, file: int) {
 	nh := p.named[hd.name]
 	nh.effect = hd.effect.v.(syntax.Named_T).name
-	nh.nparams = len(hd.params)
-	// a pseudo parent whose registers are the handler's parameters
+	// the instance window: the parameters, then the locals of the initialization (§4.3)
+	nh.nparams = len(hd.params) + len(hd.init_names)
+	// a pseudo parent whose registers are that window
 	parent := new(FnC)
 	parent^ = FnC{p = p, chk = chk, proto = new(Proto), file = file, pseudo = true}
 	boxed := make(map[string]bool)
 	parent.boxed = &boxed
 	for prm in hd.params {
 		append(&parent.locals, Slot{name = prm.name, reg = parent.next})
+		parent.next += 1
+	}
+	for name in hd.init_names {
+		append(&parent.locals, Slot{name = name, reg = parent.next})
 		parent.next += 1
 	}
 	for cl in hd.clauses {
@@ -499,6 +504,8 @@ box_walk :: proc(e: ^syntax.Expr, inside: ^[dynamic]map[string]bool, bi: ^Box_In
 			switch it in item {
 			case syntax.Handler_Ref:
 				for a in it.args do box_walk(a, inside, bi)
+			case syntax.Handler_Val:
+				box_walk(it.value, inside, bi)
 			case ^syntax.Clause:
 				extra := make([dynamic]string, context.temp_allocator)
 				if it.resume != "" do append(&extra, it.resume)
@@ -1284,7 +1291,9 @@ compile_handle :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Handle_E, dest: int)
 		case ^syntax.Clause:
 			nslots += 1
 		case syntax.Handler_Ref:
-			nslots += len(it.args)
+			nslots += f.p.named[it.name].nparams // arguments, then initialization locals
+		case syntax.Handler_Val:
+			nslots += 1 + len(f.chk.effects[it.effect].op_order) // the value, then one closure per operation
 		}
 	}
 	mark := f.next
@@ -1313,10 +1322,40 @@ compile_handle :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Handle_E, dest: int)
 		case syntax.Handler_Ref:
 			nh := f.p.named[it.name]
 			append(&desc.insts, Inst_Desc{effect = nh.effect, named = nh, arg_slot = slot})
+			first := slot
 			for a in it.args {
 				compile_expr(f, a, base + slot, false)
 				slot += 1
 			}
+			if h, ok := f.chk.handlers[it.name]; ok && h.decl.init_expr != nil {
+				// run the initialization here, with the parameters bound to their window
+				// slots, then unpack its record of locals into the rest of the window
+				hd := h.decl
+				nloc := len(f.locals)
+				for prm, i in hd.params do append(&f.locals, Slot{name = prm.name, reg = base + first + i})
+				tmp := alloc_n(f, 1)
+				compile_expr(f, hd.init_expr, tmp, false)
+				resize(&f.locals, nloc)
+				for name in hd.init_names {
+					emit(f, .GetField, base + slot, tmp, str_const(f, name), hd.init_expr.span)
+					slot += 1
+				}
+			}
+		case syntax.Handler_Val:
+			// a handler value is a record of closures, one per operation: install them as
+			// tail clauses that keep the capabilities they captured
+			vreg := base + slot
+			compile_expr(f, it.value, vreg, false)
+			slot += 1
+			id := Inst_Desc{effect = it.effect}
+			for op in f.chk.effects[it.effect].op_order {
+				emit(f, .GetField, base + slot, vreg, str_const(f, op), it.span)
+				src := new(syntax.Clause)
+				src^ = syntax.Clause{effect = it.effect, op = op, span = it.span}
+				append(&id.clauses, Clause_Desc{op = op, kind = .Value, slot = slot, src = src})
+				slot += 1
+			}
+			append(&desc.insts, id)
 		}
 	}
 	append(&f.p.handles, desc)

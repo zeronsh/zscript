@@ -1,0 +1,74 @@
+-- Handlers with initialization (spec §4.3) and handler values (spec §4.4).
+
+effect Store
+    get(key: String) -> Option<Int>
+    put(key: String, value: Int) -> Unit
+end
+
+effect Log
+    log(line: String) -> Unit
+end
+
+type DbError
+    Unreachable(String)
+end
+
+fn connect(url)
+    if url == "" then fail(Unreachable(url)) end
+    print("connecting to {url}")
+    Ref.new([])
+end
+
+--- Initialization runs where the handler is installed; its locals serve every operation.
+handler Db(url: String): Store
+    cells = connect(url)
+    fn get(key)
+        Log.log("{url}: get {key}")
+        cells.get().find(p => p._0 == key).map(p => p._1)
+    end
+    fn put(key, value)
+        Log.log("{url}: put {key}")
+        cells.set(cells.get().push((key, value)))
+    end
+end
+
+handler Printer: Log
+    fn log(line) print("  log {line}") end
+end
+
+handler Quiet: Log
+    fn log(_line) () end
+end
+
+fn app()
+    Store.put("a", 1)
+    Store.get("a")
+end
+
+fn guarded(url)
+    handle
+        handle app() with Db(url) Printer end
+    with
+        fn Fail.raise(Unreachable(_u)) None end
+    end
+end
+
+fn main()
+    print(guarded("mem://one"))
+    print(guarded(""))
+    -- two instances of one service, each with its own state; their `Log` is captured
+    -- where they are made
+    handle
+        primary = Db("mem://primary")
+        replica = Db("mem://replica")
+        replica.put("b", 2)
+        print(handle app() with primary end)
+        print(replica.get("b"))
+        print(primary.get("b"))
+        quiet = handle Db("mem://quiet") with Quiet end
+        print(handle app() with quiet end)
+    with
+        Printer
+        fn Fail.raise(Unreachable(_u)) () end
+    end
+end

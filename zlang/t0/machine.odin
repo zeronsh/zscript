@@ -26,6 +26,7 @@ Frame_Kind :: enum u8 {
 	Index_Idx,
 	Interp,
 	Handle_Args, // evaluating named handler arguments
+	Handle_Init, // evaluating a named handler's initialization (spec §4.3)
 	Prompt,      // installed handler
 	Return_Global, // value of a top-level constant being computed
 	Fiber_Root,    // bottom frame of a fiber
@@ -41,6 +42,13 @@ Frame :: struct {
 	val:   Value,
 	inst:  ^Instance,
 	name:  string,
+	install: ^Install, // Handle_Init: the instances being prepared
+}
+
+// Named handler instances prepared for a `handle`, initialized one by one before installing.
+Install :: struct {
+	named: [dynamic]^Instance, // one per named handler, in item order
+	decls: [dynamic]^syntax.Handler_Decl,
 }
 
 Defect :: struct {
@@ -324,7 +332,7 @@ eval_step :: proc(m: ^Machine, st: ^State) {
 			if ref, ok := item.(syntax.Handler_Ref); ok do for a in ref.args do append(&args, a)
 		}
 		if len(args) == 0 {
-			install_handlers(m, st, e, &v, nil, env, k)
+			prepare_install(m, st, e, &v, nil, env, k)
 		} else {
 			go(st, args[0], env, push(k, Frame{kind = .Handle_Args, env = env, expr = e, idx = 1}))
 		}
@@ -578,7 +586,16 @@ apply_frame :: proc(m: ^Machine, st: ^State, f: ^Frame) {
 			go(st, args[f.idx], f.env, push(k, Frame{kind = .Handle_Args, env = f.env, expr = e, idx = f.idx + 1, vals = vals}))
 			return
 		}
-		install_handlers(m, st, e, he, vals, f.env, k)
+		prepare_install(m, st, e, he, vals, f.env, k)
+	case .Handle_Init:
+		// the initialization's record of locals: bind them for the clauses
+		ins := f.install
+		if rec, ok := v.(^Record_V); ok {
+			for name in ins.decls[f.idx].init_names {
+				if fv, has := record_get(rec, name); has do env_define(ins.named[f.idx].env, name, fv)
+			}
+		}
+		continue_install(m, st, e, &e.v.(syntax.Handle_E), ins, f.idx + 1, f.env, k)
 	case .Prompt:
 		inst := f.inst
 		if inst.value_clause != nil {
@@ -719,30 +736,69 @@ apply_value :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, f: Value, args: []
 
 // ---------------------------------------------------------------- effects
 
+// Builds the named handler instances (parameters bound), then runs their initializations.
 @(private)
-install_handlers :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, he: ^syntax.Handle_E, args: []Value, env: ^Env, k: ^Frame) {
-	insts: [dynamic]^Instance
+prepare_install :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, he: ^syntax.Handle_E, args: []Value, env: ^Env, k: ^Frame) {
+	ins := new(Install)
 	arg_i := 0
+	for item in he.items {
+		ref, ok := item.(syntax.Handler_Ref)
+		if !ok do continue
+		hd := m.handlers[ref.name]
+		inst := new(Instance)
+		inst.effect = hd.effect.v.(syntax.Named_T).name
+		henv := new_env(m, m.globals, nil)
+		for p in hd.params {
+			env_define(henv, p.name, args[arg_i])
+			arg_i += 1
+		}
+		inst.env = henv
+		for cl in hd.clauses {
+			if cl.op == "value" do inst.value_clause = cl // `value` is reserved: never an op
+			else {
+				list := inst.clauses[cl.op]
+				append(&list, cl)
+				inst.clauses[cl.op] = list
+			}
+		}
+		append(&ins.named, inst)
+		append(&ins.decls, hd)
+	}
+	continue_install(m, st, e, he, ins, 0, env, k)
+}
+
+// Runs the next initialization (with the handle site's capabilities), or installs.
+@(private)
+continue_install :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, he: ^syntax.Handle_E, ins: ^Install, from: int, env: ^Env, k: ^Frame) {
+	for i in from ..< len(ins.named) {
+		hd := ins.decls[i]
+		if hd.init_expr == nil do continue
+		ienv := new_env(m, ins.named[i].env, env.caps)
+		go(st, hd.init_expr, ienv, push(k, Frame{kind = .Handle_Init, env = env, expr = e, idx = i, install = ins}))
+		return
+	}
+	install_handlers(m, st, e, he, ins.named[:], env, k)
+}
+
+@(private)
+install_handlers :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, he: ^syntax.Handle_E, named: []^Instance, env: ^Env, k: ^Frame) {
+	insts: [dynamic]^Instance
+	named_i := 0
 	inline: map[string]^Instance
 	value_clause: ^syntax.Clause
 	for item in he.items {
 		switch it in item {
 		case syntax.Handler_Ref:
-			hd := m.handlers[it.name]
+			append(&insts, named[named_i])
+			named_i += 1
+		case syntax.Handler_Val:
+			// a record of closures, one per operation; they keep their captured capabilities
 			inst := new(Instance)
-			inst.effect = hd.effect.v.(syntax.Named_T).name
-			henv := new_env(m, m.globals, nil)
-			for p in hd.params {
-				env_define(henv, p.name, args[arg_i])
-				arg_i += 1
-			}
-			inst.env = henv
-			for cl in hd.clauses {
-				if cl.op == "value" do inst.value_clause = cl // `value` is reserved: never an op
-				else {
-					list := inst.clauses[cl.op]
-					append(&list, cl)
-					inst.clauses[cl.op] = list
+			inst.effect = it.effect
+			inst.env = env
+			if rec, ok := eval_ident(m, it.value, &it.value.v.(syntax.Ident_E), env).(^Record_V); ok {
+				for name in rec.names {
+					if fv, has := record_get(rec, name); has do inst.fns[name] = fv
 				}
 			}
 			append(&insts, inst)
@@ -855,6 +911,10 @@ perform_caps :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, effect, op: strin
 	}
 	if inst.native && (effect == "Async" || effect == "Spawn") {
 		native_async(m, st, e, op, args, k, caps)
+		return
+	}
+	if fn, isv := inst.fns[op]; isv {
+		apply_value(m, st, e, fn, args, inst.clause_caps != nil ? new_env(m, m.globals, inst.clause_caps) : m.globals, k)
 		return
 	}
 	if inst.native {

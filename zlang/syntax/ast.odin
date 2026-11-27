@@ -202,6 +202,16 @@ Handler_Ref :: struct {
 Handle_Item :: union {
 	Handler_Ref,
 	^Clause,
+	Handler_Val,
+}
+
+// `handle app() with primary end`: a handler *value* (spec §4.4), a service handler
+// created earlier with `primary = Postgres(url)`.
+Handler_Val :: struct {
+	name:   string,
+	span:   Span,
+	value:  ^Expr,  // the name as an expression (resolved by the checker)
+	effect: string, // (checker) the effect it handles
 }
 
 Handle_E :: struct {
@@ -370,6 +380,11 @@ Handler_Decl :: struct {
 	params:  [dynamic]Param,
 	effect:  ^Type_Expr, // Named_T
 	clauses: [dynamic]^Clause,
+	// initialization (spec §4.3): statements before the clauses, run where the handler is
+	// installed. `init_expr` is that block ending in a record of `init_names`, the locals the
+	// clauses can use.
+	init_expr:  ^Expr,
+	init_names: [dynamic]string,
 	doc:     string,
 	scheme:  Type_Id, // (checker)
 }

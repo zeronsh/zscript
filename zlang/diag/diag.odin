@@ -81,6 +81,18 @@ add_source :: proc(s: ^Sink, path, text: string) -> int {
 }
 
 emit :: proc(s: ^Sink, sev: Severity, code: string, span: Span, message: string) -> ^Diagnostic {
+	// the same diagnostic twice (a body checked in two roles) is reported once
+	for i := len(s.diags) - 1; i >= max(0, len(s.diags) - 256); i -= 1 {
+		d := &s.diags[i]
+		if d.code == code && d.span == span && d.file == s.current && d.message == message {
+			scratch := new(Diagnostic) // fixes and notes added to a duplicate go nowhere
+			scratch^ = d^
+			scratch.fixes = nil
+			scratch.notes = nil
+			scratch.labels = nil
+			return scratch
+		}
+	}
 	append(&s.diags, Diagnostic{code = code, severity = sev, message = message, file = s.current, span = span})
 	if sev == .Error do s.error_count += 1
 	return &s.diags[len(s.diags) - 1]
