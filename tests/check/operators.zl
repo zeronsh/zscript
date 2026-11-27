@@ -1,0 +1,14 @@
+-- expect-codes: Z0305 Z0219
+type V2
+    V(Int)
+end
+
+fn V2.add(a, b: V2) -> V2 ! {Console}
+    print("adding")
+    a
+end
+
+fn main()
+    print(V(1) * V(2))
+    print(V(1) + V(2))
+end

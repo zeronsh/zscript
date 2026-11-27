@@ -95,6 +95,7 @@ Num_C :: struct {
 	span: Span,
 	kind: Num_Kind,
 	file: int,
+	expr: ^syntax.Expr, // .Num: the arithmetic expression (an operator method may replace it)
 }
 
 Ambiguous :: struct {
@@ -835,6 +836,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 		if d.severity == .Error && len(d.code) >= 3 && d.code[:3] == "Z01" do c.syntax_broken[d.file] = true
 	}
 	for m in modules do synthesize_defaults(m)
+	for m in modules do synthesize_distinct_ops(c, m)
 	for m in modules do register_decls(c, m)
 	for m in modules do resolve_type_decls(c, m)
 	for m in modules do resolve_effect_decls(c, m)
@@ -1250,8 +1252,11 @@ collect_expr :: proc(e: ^syntax.Expr, refs: ^map[string]bool, bound: ^map[string
 	case syntax.Binary_E:
 		collect_expr(v.lhs, refs, b)
 		collect_expr(v.rhs, refs, b)
+		// arithmetic may call a type's operator method (`T.add`, spec §3.8)
+		if m := operator_method(v.op, false); m != "" do refs[fmt.tprintf(".%s", m)] = true
 	case syntax.Unary_E:
 		collect_expr(v.operand, refs, b)
+		if v.op == .Minus do refs[".neg"] = true
 	case syntax.If_E:
 		collect_expr(v.cond, refs, b)
 		collect_expr(v.then_b, refs, b)
@@ -1583,6 +1588,9 @@ solve_num_constraints :: proc(c: ^Checker) {
 		if nd.kind == .Error do continue
 		ok := false
 		name := nd.kind == .Con ? nd.name : ""
+		if nc.kind == .Num && name != "Int" && name != "Float" && name != "" && nc.expr != nil {
+			if operator_call(c, nc, t, name) do continue
+		}
 		switch nc.kind {
 		case .Num:    ok = name == "Int" || name == "Float"
 		case .Ord:    ok = nd.kind != .Fun
@@ -1596,6 +1604,18 @@ solve_num_constraints :: proc(c: ^Checker) {
 			case .Num:
 				d := err(c, "Z0305", nc.span, "arithmetic needs `Int` or `Float`, found `%s`", ts)
 				if name == "String" do diag.with_help(d, "concatenate strings with `++` or interpolation: \"{a}{b}\"")
+				else if ti, isty := c.types[name]; isty && !ti.is_record && len(ti.ctors) > 0 && nc.expr != nil {
+					m := ""
+					unary := false
+					#partial switch v in nc.expr.v {
+					case syntax.Binary_E: m = operator_method(v.op, false)
+					case syntax.Unary_E:  m = operator_method(v.op, true); unary = true
+					}
+					if m != "" {
+						if unary do diag.with_help(d, "give `%s` the operator: `fn %s.%s(a) -> %s ... end` (spec §3.8)", name, name, m, name)
+						else do diag.with_help(d, "give `%s` the operator: `fn %s.%s(a, b: %s) -> %s ... end` (spec §3.8)", name, name, m, name, name)
+					}
+				}
 			case .Ord:
 				err(c, "Z0305", nc.span, "functions cannot be ordered (found `%s`)", ts)
 			case .Concat:
@@ -1910,4 +1930,170 @@ has_label :: proc(c: ^Checker, fty: Type_Id, label: string) -> bool {
 	if fnode.kind != .Fun do return false
 	for l in row_labels(&c.s, fnode.b) do if l == label do return true
 	return false
+}
+
+// ---------------------------------------------------------------- operators as abilities (spec §3.8)
+
+// The method an arithmetic operator calls on a type other than `Int` and `Float`.
+operator_method :: proc(op: syntax.Tok, unary: bool) -> string {
+	if unary do return op == .Minus ? "neg" : ""
+	#partial switch op {
+	case .Plus:    return "add"
+	case .Minus:   return "sub"
+	case .Star:    return "mul"
+	case .Slash:   return "div"
+	case .Percent: return "rem"
+	}
+	return ""
+}
+
+// `a + b` at a type with `fn T.add(a, b)`: becomes that call. The method must take and return
+// the type and be pure (an operator never performs effects).
+@(private)
+operator_call :: proc(c: ^Checker, nc: Num_C, t: Type_Id, name: string) -> bool {
+	e := nc.expr
+	unary := false
+	op: syntax.Tok
+	args := make([dynamic]^syntax.Expr)
+	#partial switch v in e.v {
+	case syntax.Binary_E:
+		op = v.op
+		append(&args, v.lhs, v.rhs)
+	case syntax.Unary_E:
+		op = v.op
+		unary = true
+		append(&args, v.operand)
+	case:
+		return false
+	}
+	method := operator_method(op, unary)
+	if method == "" do return false
+	key := fmt.aprintf("%s.%s", name, method)
+	g, ok := c.globals[key]
+	if !ok || g.kind != .Fn do return false
+	s := &c.s
+	saved := c.sink.current
+	c.sink.current = nc.file
+	defer c.sink.current = saved
+	ft := node(s, instantiate(s, g.ty, c.level))
+	good := ft.kind == .Fun && len(ft.args) == len(args)
+	if good {
+		for a in ft.args do if !unify(s, a, t) do good = false
+		if !unify(s, ft.a, t) do good = false
+	}
+	if !good {
+		n: Namer
+		d := err(c, "Z0219", nc.span, "`%s` can't be an operator: it must take %s `%s` and return one", key, unary ? "one" : "two", type_string(s, t, &n))
+		_ = d
+		return true
+	}
+	if len(row_labels(s, ft.b)) > 0 {
+		d := err(c, "Z0219", nc.span, "`%s` performs effects, so it can't implement an operator", key)
+		diag.with_help(d, "operators are pure; call the method by name where effects are needed: `a.%s(b)`", method)
+		return true
+	}
+	call := syntax.Call_E{callee = syntax.new_expr(e.span, syntax.Ident_E{name = key, res = .Global_Fn, key = key}), kind = .Global, target = key}
+	for a in args do append(&call.args, a)
+	e.v = call
+	return true
+}
+
+// `type Meters = distinct Float` keeps its base type's arithmetic (spec §3.7): `Meters.add`
+// and the other operator methods are written for it, unless the program wrote its own.
+synthesize_distinct_ops :: proc(c: ^Checker, m: ^syntax.Module) {
+	n := len(m.items)
+	for i in 0 ..< n {
+		td, ok := m.items[i].(^syntax.Type_Decl)
+		if !ok || len(td.ctors) != 1 || td.ctors[0].name != td.name || len(td.ctors[0].fields) != 1 || len(td.params) > 0 do continue
+		base, isn := td.ctors[0].fields[0].v.(syntax.Named_T)
+		if !isn || (base.name != "Int" && base.name != "Float") do continue
+		has :: proc(m: ^syntax.Module, owner, name: string) -> bool {
+			for it in m.items {
+				if fd, isf := it.(^syntax.Fn_Decl); isf && fd.owner == owner && fd.name == name do return true
+			}
+			return false
+		}
+		T := td.name
+		src := ""
+		bin := [?][2]string{{"add", "+"}, {"sub", "-"}, {"mul", "*"}, {"div", "/"}, {"rem", "%"}}
+		for b in bin {
+			if has(m, T, b[0]) do continue
+			src = fmt.tprintf("%sfn %s.%s(a: %s, b: %s) -> %s\n    match a with\n        %s(x) then\n            match b with\n                %s(y) then %s(x %s y)\n            end\n    end\nend\n", src, T, b[0], T, T, T, T, T, T, b[1])
+		}
+		if !has(m, T, "neg") {
+			src = fmt.tprintf("%sfn %s.neg(a: %s) -> %s\n    match a with\n        %s(x) then %s(-x)\n    end\nend\n", src, T, T, T, T, T)
+		}
+		if src == "" do continue
+		// spans of synthesized code point at the type declaration
+		sub := syntax.parse_module(strings.clone(src), c.sink, m.file)
+		for it in sub.items {
+			if fd, isf := it.(^syntax.Fn_Decl); isf {
+				fd.span = td.span
+				fd.name_span = td.span
+				reset_spans(fd.body, td.span)
+				append(&m.items, fd)
+			}
+		}
+	}
+}
+
+// Points every expression and pattern in `e` at `span` (for synthesized code).
+@(private)
+reset_spans :: proc(e: ^syntax.Expr, span: Span) {
+	if e == nil do return
+	e.span = span
+	switch &v in e.v {
+	case syntax.Ident_E, syntax.Int_E, syntax.Float_E, syntax.Str_E, syntax.Bool_E, syntax.Unit_E, syntax.Hole_E:
+	case syntax.Interp_E:
+		for x in v.parts do reset_spans(x, span)
+	case syntax.List_E:
+		for x in v.elems do reset_spans(x, span)
+	case syntax.Record_E:
+		reset_spans(v.spread, span)
+		for f in v.fields do reset_spans(f.value, span)
+	case syntax.Field_E:
+		reset_spans(v.object, span)
+	case syntax.Index_E:
+		reset_spans(v.object, span)
+		reset_spans(v.index, span)
+	case syntax.Call_E:
+		reset_spans(v.callee, span)
+		for a in v.args do reset_spans(a, span)
+	case syntax.Lambda_E:
+		reset_spans(v.body, span)
+	case syntax.Binary_E:
+		reset_spans(v.lhs, span)
+		reset_spans(v.rhs, span)
+	case syntax.Unary_E:
+		reset_spans(v.operand, span)
+	case syntax.If_E:
+		reset_spans(v.cond, span)
+		reset_spans(v.then_b, span)
+		reset_spans(v.else_b, span)
+	case syntax.Match_E:
+		reset_spans(v.scrutinee, span)
+		for &a in v.arms {
+			reset_pat(a.pat, span)
+			reset_spans(a.guard, span)
+			reset_spans(a.body, span)
+		}
+	case syntax.Block_E:
+		for st in v.stmts {
+			switch x in st {
+			case ^syntax.Expr:    reset_spans(x, span)
+			case ^syntax.Let_S:   x.span = span; x.name_span = span; reset_spans(x.value, span)
+			case ^syntax.Fn_Decl: reset_spans(x.body, span)
+			}
+		}
+	case syntax.Handle_E:
+		reset_spans(v.body, span)
+	}
+	reset_pat :: proc(p: ^syntax.Pattern, span: Span) {
+		if p == nil do return
+		p.span = span
+		#partial switch &v in p.v {
+		case syntax.Ctor_P:
+			for a in v.args do reset_pat(a, span)
+		}
+	}
 }

@@ -195,6 +195,15 @@ data: records, variants, numbers, strings, booleans, lists, string-keyed maps,
 options, tuples and Bytes. Annotate the binding:
     user: User = Json.decode(body)
     opts: Opts = Args.parse()`},
+	{"Z0219", "invalid operator method", `An arithmetic operator on a type calls its method (spec §3.8): + is T.add,
+- is T.sub, * is T.mul, / is T.div, % is T.rem, prefix - is T.neg. The method
+takes the type (two of them, or one for neg), returns it, and performs no
+effects:
+    fn Vec2.add(a, b: Vec2) -> Vec2
+        match a with
+            V(x1, y1) then match b with V(x2, y2) then V(x1 + x2, y1 + y2) end
+        end
+    end`},
 	{"Z0230", "no such module member", `The module has no top-level function or value with this name. ` + "`zl sig module.zl`" + ` lists them.`},
 	{"Z0231", "not exported", `When a module has export({ ... }), only the listed names are visible as alias.name.
 Add the name to the export list, or use what the module exports.`},

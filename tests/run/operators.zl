@@ -1,0 +1,38 @@
+-- Operators as abilities (spec §3.8): `+ - * / %` and prefix `-` call `T.add` … `T.neg` on a
+-- variant type that defines them; a `distinct` number keeps its base type's arithmetic.
+type Vec2
+    V(Float, Float)
+end
+
+fn Vec2.add(a, b: Vec2) -> Vec2
+    match a with
+        V(x1, y1) then
+            match b with
+                V(x2, y2) then V(x1 + x2, y1 + y2)
+            end
+    end
+end
+
+fn Vec2.neg(a) -> Vec2
+    match a with
+        V(x, y) then V(-x, -y)
+    end
+end
+
+type Meters = distinct Float
+
+type Count = distinct Int
+
+fn total(xs: List<Meters>) -> Meters
+    xs.fold(Meters(0.0), (acc, x) => acc + x)
+end
+
+fn main()
+    print(V(1.0, 2.0) + V(3.0, 4.0))
+    print(-V(1.0, -2.0))
+    print(Meters(1.5) + Meters(2.0) * Meters(2.0))
+    print(total([Meters(1.0), Meters(2.5)]))
+    print(Count(7) % Count(4) - Count(1))
+    print(-Count(3))
+    print(1 + 2 * 3)
+end
