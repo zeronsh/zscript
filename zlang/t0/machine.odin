@@ -346,6 +346,11 @@ run :: proc(m: ^Machine, e: ^syntax.Expr, env: ^Env, k: ^Frame) -> (Value, bool)
 			return nil, false
 		}
 		m.steps += 1
+		if sig := native.take_signal(); sig != 0 {
+			// SIGINT/SIGTERM: cancel with cleanups, exit 128 + the signal (spec §20.1)
+			fail(m, "exit", st.eval ? st.expr.span : {}, "%d", native.signal_status(sig))
+			continue
+		}
 		if m.fuel >= 0 && m.steps > m.fuel {
 			fail(m, "Z0908", st.eval ? st.expr.span : {}, "out of fuel after %d steps", m.fuel)
 			return nil, false

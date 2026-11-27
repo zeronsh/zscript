@@ -1,0 +1,50 @@
+-- expect-codes: Z0449 Z0449 Z0449 Z0449
+-- A fiber spawned into an `Async.scope` inside a resource's scope may borrow it (the scope
+-- ends first, spec §6.2); every other closure that outlives the owner may not (spec §5.5).
+fn inScope(path: String) -> Option<String> ! {Fs, Async, Fail<IoError>}
+    f = File.open(path)
+    n = Ref.new(None)
+    Async.scope do
+        Async.spawn do n.set(f.readLine()) end
+        ()
+    end
+    n.get()
+end
+
+-- owned inside the scope's body: closed when the body ends, while the fiber may still run
+fn ownedInBody(path: String) -> Unit ! {Fs, Async, Fail<IoError>}
+    Async.scope do
+        g = File.open(path)
+        Async.spawn do g.readLine() end
+        ()
+    end
+end
+
+-- not in a scope: the fiber outlives the function
+fn unscoped(path: String) -> Fiber<Option<String>> ! {Fs, Async, Spawn<IoError>, Fail<IoError>}
+    h = File.open(path)
+    Async.spawn do h.readLine() end
+end
+
+-- a block inside a stored closure still captures through it
+fn nested(path: String) -> () -> Unit ! {Async, Fail<IoError>} ! {Fs, Async, Fail<IoError>}
+    k = File.open(path)
+    => [1].each do |_i|
+        _line = k.readLine()
+        ()
+    end
+end
+
+-- a `handle` serving Spawn stands between: its fibers may go anywhere
+fn handled(path: String) -> Unit ! {Fs, Async, Fail<IoError>}
+    m = File.open(path)
+    Async.scope do
+        handle Async.spawn do m.readLine() end with
+            fn Spawn.start(b) Async.spawn(b) end
+        end
+        ()
+    end
+end
+
+fn main()
+end

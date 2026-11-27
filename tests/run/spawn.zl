@@ -1,0 +1,42 @@
+-- run-args: --allow +Process
+-- Process.spawn (spec §20.2): a running child's stdout and stderr are read line by line while
+-- other fibers run; its stdin is written and closed; `wait` gives its status; a child still
+-- running when its scope ends is killed and reaped.
+fn missing()
+    m = Process.spawn("definitely-not-a-program-zl", [])
+    print(m.wait())
+end
+
+fn main()
+    c = Process.spawn("sh", ["-c", "while read l; do echo \"got $l\"; done; echo bye >&2; exit 4"])
+    c.write("one\ntwo\n".toBytes())
+    c.closeStdin()
+    print(c.readLine())
+    print(c.readLine())
+    print(c.readLine())
+    print(c.readErrLine())
+    print(c.wait())
+    -- reading waits only this fiber: the other one keeps running meanwhile
+    slow = Process.spawn("sh", ["-c", "sleep 0.2; echo late"])
+    Async.scope do
+        Async.spawn do print("meanwhile") end
+        print(slow.readLine())
+    end
+    print(slow.wait())
+    -- killed: 128 + SIGKILL
+    k = Process.spawn("sleep", ["30"])
+    k.kill()
+    print(k.wait())
+    -- waiting with a limit: `None` while it still runs, then its status
+    s = Process.spawn("sleep", ["5"])
+    print(s.waitFor(50.ms()))
+    s.kill()
+    print(s.waitFor(5.seconds()))
+    -- never waited for: closed (killed, reaped) when `main` ends
+    _forgotten = Process.spawn("sleep", ["30"])
+    handle missing() with
+        fn Fail.raise(ProgramNotFound(n)) print("not found: {n}") end
+        fn Fail.raise(e) print("other {e}") end
+    end
+    print("done")
+end

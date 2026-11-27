@@ -6,6 +6,7 @@ import "../check"
 import "../diag"
 import "../driver"
 import "../format"
+import "../native"
 import "../syntax"
 import "../t0"
 import "../zvm"
@@ -24,7 +25,7 @@ VERSION :: "0.2.0-bootstrap"
 USAGE :: `zl — the Zlang toolchain (bootstrap: front end + T0 reference evaluator)
 
 usage:
-  zl run   <file.zl> [--json] [--fuel N] [--engine vm|t0] [--allow Console,Async,Fs,Env] [--trace out.jsonl] [--replay trace.jsonl] [--max-memory 64M] [-- args…]
+  zl run   <file.zl> [--json] [--fuel N] [--engine vm|t0] [--virtual-time] [--allow Console,Async,Fs,Env] [--trace out.jsonl] [--replay trace.jsonl] [--max-memory 64M] [-- args…]
                                            type-check, then run fn main() (bytecode VM by default)
   zl dev   <file.zl>                       run with live reload: save the file to swap code in, state kept
   zl check <file.zl> [--json]              diagnostics only (holes are reported, not errors)
@@ -47,7 +48,17 @@ usage:
 
 // Execution engine: "vm" (the bytecode VM, default) or "t0" (the reference evaluator).
 engine := "vm"
-real_time := false // `--real-time`: Async.sleep really sleeps (default: a virtual clock)
+// Time (spec §6.6, §20.1): `zl run` waits for the wall clock, because a script's sleeps and
+// timeouts meet real programs, pipes and people. Tests and replays use a virtual clock that
+// jumps to the next deadline, so they are fast and reproducible. `--real-time` and
+// `--virtual-time` choose explicitly.
+time_mode := ""
+
+// Whether this execution waits in real time (`body` is a test's, when set).
+uses_real_time :: proc(body: ^syntax.Expr) -> bool {
+	if time_mode != "" do return time_mode == "real"
+	return body == nil && replay_path == ""
+}
 
 // Hot reload (spec §11). `--reload-with v2.zl --reload-at T` swaps in v2 when the virtual
 // clock reaches T (deterministic; for tests). `zl dev` watches the file instead.
@@ -124,6 +135,7 @@ execute :: proc(s: ^Session, body: ^syntax.Expr, fuel: i64) -> Run_Result {
 	if engine == "t0" {
 		m := make_machine(s)
 		m.fuel = fuel
+		m.sched.real_time = uses_real_time(body)
 		ok: bool
 		v: t0.Value
 		if body == nil do v, ok = t0.call_main(m, "main")
@@ -137,7 +149,7 @@ execute :: proc(s: ^Session, body: ^syntax.Expr, fuel: i64) -> Run_Result {
 	zvm.vm_init(vm, s.program)
 	vm.fuel = fuel
 	vm.max_memory = max_memory
-	vm.sched.real_time = real_time
+	vm.sched.real_time = uses_real_time(body)
 	vm.stream_out = stream_output
 	if trace_path != "" {
 		if trace_path == "-" {
@@ -251,8 +263,8 @@ main :: proc() {
 			i += 1
 			continue
 		}
-		if a == "--real-time" {
-			real_time = true
+		if a == "--real-time" || a == "--virtual-time" {
+			time_mode = a == "--real-time" ? "real" : "virtual"
 			continue
 		}
 		if a == "--engine" && i + 1 < len(args) {
@@ -414,6 +426,8 @@ make_machine :: proc(s: ^Session) -> ^t0.Machine {
 
 cmd_run :: proc(args: []string, json: bool, fuel: i64) -> int {
 	if len(args) < 1 {fmt.eprint(USAGE); return 2}
+	// SIGINT/SIGTERM cancel the program with cleanups, then exit 128 + the signal (spec §20.1)
+	native.install_signal_handlers()
 	if strings.has_suffix(args[0], ".zbc") do return run_zbc(args[0], json, fuel)
 	s, ok := load(args[0], json)
 	if !ok do return 2
@@ -429,13 +443,19 @@ cmd_run :: proc(args: []string, json: bool, fuel: i64) -> int {
 		}
 		return 1
 	}
+	g := s.checker.globals["main"]
+	fnode := check.node(&s.checker.s, g.ty)
+	return run_session(s, check.row_labels(&s.checker.s, fnode.b)[:], json, fuel)
+}
+
+// Runs a loaded program's `main` (from source or a ZBC image) under the `--allow` grants
+// checked against `labels`, the effects `main` performs; reports and returns the exit status.
+run_session :: proc(s: ^Session, labels: []string, json: bool, fuel: i64) -> int {
 	if !allow_set {
 		// without `--allow`, everything is granted except new authority over the machine
 		// (spec §20.2), which a script names: `#!/usr/bin/env -S zl run --allow Process`
-		g := s.checker.globals["main"]
-		fnode := check.node(&s.checker.s, g.ty)
 		needed := make([dynamic]string, context.temp_allocator)
-		for l in check.row_labels(&s.checker.s, fnode.b) do if slice.contains(check.NAMED_GRANTS, l) && !slice.contains(extra_grants[:], l) do append(&needed, l)
+		for l in labels do if slice.contains(check.NAMED_GRANTS, l) && !slice.contains(extra_grants[:], l) do append(&needed, l)
 		if len(needed) > 0 {
 			list := strings.join(needed[:], ",", context.temp_allocator)
 			if json {
@@ -449,10 +469,8 @@ cmd_run :: proc(args: []string, json: bool, fuel: i64) -> int {
 	}
 	if allow_set {
 		// capability-scoped run (spec §13.6): refuse before executing anything
-		g := s.checker.globals["main"]
-		fnode := check.node(&s.checker.s, g.ty)
 		denied := make([dynamic]string, context.temp_allocator)
-		for l in check.row_labels(&s.checker.s, fnode.b) {
+		for l in labels {
 			// starting fibers is part of the `Async` authority
 			if l == "Spawn" && slice.contains(allow_list[:], "Async") do continue
 			if l == "Fail" do continue // a checked `main` raises nothing (an empty union remains)
@@ -842,6 +860,12 @@ cmd_build :: proc(args: []string, out: string) -> int {
 		return 1
 	}
 	p := zvm.compile_program(&s.checker, s.modules[:], s.checker.file_prefix)
+	if g, has := s.checker.globals["main"]; has {
+		// the image keeps what `main` needs, so running it checks the same grants
+		fnode := check.node(&s.checker.s, g.ty)
+		for l in check.row_labels(&s.checker.s, fnode.b) do append(&p.main_effects, l)
+		p.has_main = true
+	}
 	srcs := make([dynamic]zvm.Source_File)
 	for src in s.sink.sources do append(&srcs, zvm.Source_File{path = src.path, text = src.text})
 	data := zvm.serialize(p, srcs[:])
@@ -866,25 +890,16 @@ run_zbc :: proc(path: string, json: bool, fuel: i64) -> int {
 		fmt.eprintf("error[Z0950]: %s\n", msg)
 		return 2
 	}
-	vm := new(zvm.VM)
-	zvm.vm_init(vm, p)
-	vm.fuel = fuel
-	vm.stream_out = !json
-	_, ok := zvm.run_fn(vm, "main")
-	if d, has := vm.defect.?; has {
-		sink: diag.Sink
-		for sf in srcs do diag.add_source(&sink, sf.path, sf.text)
-		if d.file < len(sink.sources) {
-			src := &sink.sources[d.file]
-			lc := diag.line_col(src, d.span.lo)
-			fmt.eprintf("defect[%s]: %s\n  --> %s:%d:%d\n", d.code, d.message, src.path, lc.line, lc.col)
-		} else {
-			fmt.eprintf("defect[%s]: %s\n", d.code, d.message)
-		}
-		return d.code == "error" ? 1 : 70
+	if !p.has_main {
+		fmt.eprintln("error[Z0910]: no `fn main()` to run")
+		return 1
 	}
-	if json do fmt.printf(`{{"output":%q}}`+"\n", strings.to_string(vm.out))
-	return ok ? 0 : 70
+	// an image runs exactly like its source: same grants, exit statuses, time and reports
+	s := new(Session)
+	s.program = p
+	for sf in srcs do diag.add_source(&s.sink, sf.path, sf.text)
+	engine = "vm"
+	return run_session(s, p.main_effects[:], json, fuel)
 }
 
 // ---------------------------------------------------------------- fix

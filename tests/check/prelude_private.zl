@@ -1,0 +1,8 @@
+-- expect-codes: Z0201 Z0208
+-- The prelude's `_names` and `Type._methods` are its private helpers (spec §20): not callable
+-- from a program, and not listed among a type's methods.
+fn main()
+    c = Process.spawn("true", [])
+    print(c._slot())
+    print(_raw)
+end

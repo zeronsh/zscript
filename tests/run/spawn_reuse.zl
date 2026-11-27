@@ -1,0 +1,25 @@
+-- run-args: --allow +Process
+-- Closed children free their slots for new ones (a program that spawns forever stays bounded),
+-- and a handle that outlived its child (a `ChildStderr`) reads nothing, never a newer child.
+fn one(i: Int) -> Int ! {Process, Async, Fail<ProcessError | IoError>}
+    c = Process.spawn("sh", ["-c", "echo {i}"])
+    match c.readLine() with
+        Some(s) then s.toInt().unwrapOr(-1)
+        None then -1
+    end
+end
+
+fn stale() -> ChildStderr ! {Process, Async, Fail<ProcessError | IoError>}
+    c = Process.spawn("true", [])
+    c.stderr()
+end
+
+fn main()
+    total = Ref.new(0)
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].each do |i| total.set(total.get() + one(i)) end
+    print(total.get())
+    e = stale()
+    d = Process.spawn("sh", ["-c", "echo other >&2"])
+    print(e.readLine())
+    print(d.readErrLine())
+end

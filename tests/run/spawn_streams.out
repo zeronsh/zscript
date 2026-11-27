@@ -1,0 +1,10 @@
+out: HELLO
+out: STREAMS
+err: warn1
+err: warn2
+0
+["a", "b", "c"]
+10
+Some("15")
+Some("/tmp")
+Some("set")

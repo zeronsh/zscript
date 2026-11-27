@@ -1,0 +1,9 @@
+-- SIGINT/SIGTERM while every fiber waits on a child (spec §20.1): the poller wakes, the
+-- waiting fiber unwinds with its cleanups, the child is reaped, exit 128 + the signal.
+fn main()
+    c = Process.spawn("sleep", ["30"])
+    ensure(=> print("cleanup ran")) do
+        print("waiting")
+        print(c.readLine())
+    end
+end

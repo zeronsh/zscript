@@ -1093,7 +1093,7 @@ resolve_global :: proc(c: ^Checker, name: string) -> (string, Global, bool) {
 	}
 	if g, ok := c.globals[name]; ok {
 		// the prelude's `_names` are its private helpers
-		if g.file == 0 && c.cur_file != 0 && strings.has_prefix(name, "_") do return "", {}, false
+		if g.file == 0 && c.cur_file != 0 && is_private_name(name) do return "", {}, false
 		// another module's private names are not visible unqualified
 		qualified := strings.contains(name, ".")
 		if !qualified && g.file != c.cur_file && g.kind != .Builtin && c.file_prefix[g.file] != "" do return "", {}, false
@@ -2096,4 +2096,10 @@ reset_spans :: proc(e: ^syntax.Expr, span: Span) {
 			for a in v.args do reset_pat(a, span)
 		}
 	}
+}
+
+// `_name` or `Type._name`: a private helper of the module that declares it.
+is_private_name :: proc(name: string) -> bool {
+	dot := strings.last_index_byte(name, '.')
+	return strings.has_prefix(name[dot + 1:], "_")
 }

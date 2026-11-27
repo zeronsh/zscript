@@ -146,6 +146,8 @@ Op_Desc :: struct {
 }
 
 Program :: struct {
+	has_main:     bool,
+	main_effects: [dynamic]string, // what `main` performs: `zl run` checks grants against it
 	gen:       int,
 	val_cache: []Val,
 	val_state: []u8, // 0 = not computed, 1 = computing, 2 = done

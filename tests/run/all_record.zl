@@ -1,3 +1,4 @@
+-- run-args: --virtual-time
 -- Async.all over a record of thunks gives a record of their results (spec §5.6), concurrently,
 -- with fail-fast supervision.
 

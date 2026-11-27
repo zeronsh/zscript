@@ -17,7 +17,7 @@ import "core:strings"
 // in range; code cannot run off its end). The typed-register verification of §8.7, which
 // would make untrusted ZBC memory-safe, is not implemented yet: load only ZBC you built.
 
-ZBC_MAGIC :: "ZBC4" // 2: hand-written instances; 3: ability method table; 4: constructors keyed `Type.Ctor`
+ZBC_MAGIC :: "ZBC5" // 2: hand-written instances; 3: ability method table; 4: constructors keyed `Type.Ctor`; 5: `main`'s effects
 
 Source_File :: struct {
 	path, text: string,
@@ -233,6 +233,9 @@ serialize :: proc(p: ^Program, sources: []Source_File) -> []u8 {
 		w_i64(&w, i64(inst.compare))
 		w_i64(&w, i64(inst.eq))
 	}
+	w_bool(&w, p.has_main)
+	w_u32(&w, u32(len(p.main_effects)))
+	for l in p.main_effects do w_str(&w, l)
 	return w.buf[:]
 }
 
@@ -537,6 +540,9 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 		}
 		p.instances[name] = inst
 	}
+	p.has_main = r_bool(&r)
+	n_eff := r_count(&r)
+	for _ in 0 ..< n_eff do append(&p.main_effects, r_str(&r))
 	if r.bad do return nil, nil, fmt.aprintf("malformed ZBC (truncated or corrupt at byte %d)", r.pos)
 	if r.pos != len(data) do return nil, nil, "malformed ZBC (trailing bytes)"
 	p.val_cache = make([]Val, len(p.vals))

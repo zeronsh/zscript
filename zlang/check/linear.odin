@@ -34,7 +34,7 @@ import "core:fmt"
 // pattern is not supported (whole values move); handlers can't own resources yet; values
 // captured by first-class closures are checked after the escape pass, for concrete types.
 
-RESOURCE_TYPES := [?]string{"File"}
+RESOURCE_TYPES := [?]string{"File", "Child"}
 UNRESTRICTED :: "$Unrestricted"
 
 Kind_Sum :: struct {
@@ -209,7 +209,18 @@ Lv :: struct {
 	decl:        string,
 	unreachable: bool,
 	why:         string, // describes the current Copy position for messages
-	firsts:      [dynamic]^bool, // the enclosing closures' escape flags (set by the escape pass)
+	firsts:      [dynamic]First_Frame, // the enclosing closures (escape flags set by the escape pass)
+	scope_bodies: [dynamic]int, // depth of each enclosing `Async.scope` body; -1: a `handle` in between
+	spawning:    int,           // the next lambda is spawned into a scope whose body is at this depth
+}
+
+// A closure being walked. `scoped` > 0: it is spawned into the `Async.scope` whose body is at
+// that depth, so it ends before that scope returns (spec §6.2) and may borrow any resource
+// owned outside the body.
+First_Frame :: struct {
+	flag:   ^bool,
+	depth:  int,
+	scoped: int,
 }
 
 Resource_Capture :: struct {
@@ -336,9 +347,14 @@ use_track :: proc(lv: ^Lv, e: ^syntax.Expr, t: ^Track, pos: Use) {
 		}
 		return
 	}
-	if t.depth < lv.depth && t.lin.affine && lv.report && pos != .Consume && len(lv.firsts) > 0 {
-		// captured: fine for a block, an error for a closure that outlives the owner
-		append(&lv.c.resource_captures, Resource_Capture{first = lv.firsts[len(lv.firsts) - 1], name = t.name, span = e.span, file = lv.c.cur_file})
+	if t.depth < lv.depth && t.lin.affine && lv.report && pos != .Consume {
+		// captured: fine for a block, an error for any closure between the owner and here that
+		// outlives the owner (one spawned into an `Async.scope` inside the owner's scope doesn't)
+		for fr in lv.firsts {
+			if fr.depth <= t.depth do continue
+			if fr.scoped > t.depth do continue
+			append(&lv.c.resource_captures, Resource_Capture{first = fr.flag, name = t.name, span = e.span, file = lv.c.cur_file})
+		}
 	}
 	switch pos {
 	case .Borrow:
@@ -447,7 +463,8 @@ walk_lin :: proc(lv: ^Lv, e: ^syntax.Expr, pos: Use) {
 			walk_lin(lv, v.body, .Consume)
 			return
 		}
-		append(&lv.firsts, &v.first)
+		append(&lv.firsts, First_Frame{flag = &v.first, depth = lv.depth + 1, scoped = lv.spawning})
+		lv.spawning = 0
 		walk_fn_like(lv, v.params[:], v.body)
 		pop(&lv.firsts)
 		return
@@ -473,7 +490,17 @@ walk_lin :: proc(lv: ^Lv, e: ^syntax.Expr, pos: Use) {
 		walk_block(lv, &v, pos)
 		return
 	case syntax.Handle_E:
+		// a `handle` that may serve `Spawn` stands between its body and any enclosing scope
+		serves_spawn := false
+		for item in v.items {
+			switch it in item {
+			case ^syntax.Clause:      if it.effect == "Spawn" do serves_spawn = true
+			case syntax.Handler_Ref, syntax.Handler_Val: serves_spawn = true
+			}
+		}
+		if serves_spawn do append(&lv.scope_bodies, -1)
 		walk_lin(lv, v.body, pos)
+		if serves_spawn do pop(&lv.scope_bodies)
 		for item in v.items {
 			switch it in item {
 			case syntax.Handler_Ref:
@@ -500,7 +527,23 @@ walk_call :: proc(lv: ^Lv, e: ^syntax.Expr, v: ^syntax.Call_E) {
 		for a in v.args do walk_lin(lv, a, .Consume)
 	case .Global:
 		sinks := c.sinks[v.target]
-		for a, i in v.args do walk_lin(lv, a, i < len(sinks) && sinks[i] ? .Consume : .Borrow)
+		for a, i in v.args {
+			lam, is_lam := a.v.(syntax.Lambda_E)
+			switch {
+			case v.target == "Async.scope" && is_lam && len(v.args) == 1:
+				// its body: fibers it spawns end before the scope returns
+				append(&lv.scope_bodies, lv.depth + 1)
+				walk_lin(lv, a, .Borrow)
+				pop(&lv.scope_bodies)
+				continue
+			case v.target == "Async.spawn" && is_lam && len(lv.scope_bodies) > 0:
+				// the nearest `Spawn` handler is that scope's (when no `handle` is in between)
+				if top := lv.scope_bodies[len(lv.scope_bodies) - 1]; top > 0 do lv.spawning = top
+			}
+			_ = lam
+			walk_lin(lv, a, i < len(sinks) && sinks[i] ? .Consume : .Borrow)
+			lv.spawning = 0
+		}
 	case .Builtin:
 		switch v.target {
 		case "resource_close":
@@ -579,7 +622,7 @@ walk_block :: proc(lv: ^Lv, b: ^syntax.Block_E, pos: Use) {
 				declare_track(lv, s.name, s.value.ty, true, Intro{kind = .Let, name = s.name, key = s, block = b, index = i, span = s.name_span})
 			}
 		case ^syntax.Fn_Decl:
-			append(&lv.firsts, &s.first)
+			append(&lv.firsts, First_Frame{flag = &s.first, depth = lv.depth + 1})
 			walk_fn_like(lv, s.params[:], s.body)
 			pop(&lv.firsts)
 		}
@@ -892,6 +935,6 @@ check_resource_captures :: proc(c: ^Checker) {
 		if !rc.first^ do continue
 		c.sink.current = rc.file
 		d := err(c, "Z0449", rc.span, "`%s` is a resource, and this closure outlives the scope that owns it", rc.name)
-		diag.with_help(d, "use the resource where it is owned and capture what you read from it; a closure that is stored, returned or spawned can't hold a resource yet")
+		diag.with_help(d, "use the resource where it is owned, or spawn the fiber into an `Async.scope` inside its owner's scope (the scope ends first): `Async.scope do Async.spawn do ... end end`; a closure that is stored or returned can't hold a resource")
 	}
 }

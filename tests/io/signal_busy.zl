@@ -1,0 +1,12 @@
+-- SIGINT/SIGTERM during computation (spec §20.1): the engine notices at its next safepoint
+-- (a tail call is one), runs `ensure` cleanups, and exits 128 + the signal. Driven by run.sh.
+fn forever(n: Int) -> Int
+    if n < 0 then n else forever(n + 1) end
+end
+
+fn main()
+    ensure(=> print("cleanup ran")) do
+        print("busy")
+        print(forever(0))
+    end
+end

@@ -18,6 +18,13 @@ Replay_Event :: struct {
 	args:       []string, // shown, as in the trace
 	result:     json.Value,
 	line:       int,
+	// scheduling decisions that depended on the outside world (sched.odin): the operation
+	// suspended its fiber; it completed later and resumed it (in poll round `batch`); or, for
+	// `Async.wake`, a timer fired. `t` is the clock at that moment.
+	pending:    bool,
+	resumed:    bool,
+	batch:      int,
+	t:          i64,
 }
 
 // Effects whose results come from outside the program (and so are recorded and replayed).
@@ -41,6 +48,10 @@ load_replay :: proc(vm: ^VM, path: string) -> string {
 		res, has := o["result"]
 		if !has do continue
 		ev := Replay_Event{line = n + 1, result = res}
+		if b, isb := o["pending"].(json.Boolean); isb do ev.pending = bool(b)
+		if b, isb := o["resumed"].(json.Boolean); isb do ev.resumed = bool(b)
+		if x, isi := o["batch"].(json.Integer); isi do ev.batch = int(x)
+		if x, isi := o["t"].(json.Integer); isi do ev.t = i64(x)
 		if s, iss := o["effect"].(json.String); iss do ev.effect = string(s)
 		if s, iss := o["op"].(json.String); iss do ev.op = string(s)
 		if arr, isa := o["args"].(json.Array); isa {
@@ -65,7 +76,7 @@ replay_next :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 	}
 	ev := vm.replay[vm.replay_pos]
 	recorded_call := fmt.tprintf("%s.%s(%s)", ev.effect, ev.op, quoted(ev.args))
-	if ev.effect != effect || ev.op != op || !slice.equal(ev.args, live) {
+	if ev.effect != effect || ev.op != op || !slice.equal(ev.args, live) || ev.resumed {
 		fail(vm, "Z0919", "replay diverged at event %d (trace line %d): the recording has `%s`, this run performs `%s`", vm.replay_pos + 1, ev.line, recorded_call, call)
 		return UNIT, false
 	}
@@ -214,4 +225,27 @@ decode_val :: proc(vm: ^VM, j: json.Value) -> (Val, bool) {
 	}
 	_ = strconv.parse_int
 	return UNIT, false
+}
+
+// The recorded outcome of an operation that may wait: its result, or `waits` when it
+// suspended its fiber in the recording (its completion comes later, through the dispatcher).
+replay_op :: proc(vm: ^VM, effect, op: string, args: []Val) -> (v: Val, waits: bool, ok: bool) {
+	if vm.replay_pos < len(vm.replay) {
+		ev := vm.replay[vm.replay_pos]
+		if ev.pending {
+			// the same check as replay_next, then the fiber waits as it did
+			if _, okc := replay_next(vm, effect, op, args); !okc do return UNIT, false, false
+			return UNIT, true, true
+		}
+	}
+	v, ok = replay_next(vm, effect, op, args)
+	return v, false, ok
+}
+
+// The next recorded scheduling event the dispatcher must reproduce, if that is what comes next.
+replay_peek_sched :: proc(vm: ^VM) -> ^Replay_Event {
+	if !vm.replaying || vm.replay_pos >= len(vm.replay) do return nil
+	ev := &vm.replay[vm.replay_pos]
+	if ev.resumed || (ev.effect == "Async" && ev.op == "wake") do return ev
+	return nil
 }

@@ -1,8 +1,10 @@
 package t0
 
 import "../diag"
+import "../native"
 import "../syntax"
 import "core:fmt"
+import "core:time"
 
 // Fibers for the reference evaluator, with exactly the VM's semantics (zvm/sched.odin):
 // deterministic FIFO scheduling, a virtual clock, structured scopes, unbounded channels.
@@ -37,6 +39,7 @@ Fiber_T :: struct {
 	wait_fiber: ^Fiber_T,
 	wait_scope: ^Scope_T,
 	wait_next:  bool,
+	wait_io:    bool,
 	send_val:   Value,
 	pending_code: string,
 	parent:     ^Fiber_T, // the fiber that spawned this one (stack traces cross fibers)
@@ -79,6 +82,10 @@ Sched :: struct {
 	clock:       i64,
 	next_id:     int,
 	main_result: Value,
+	io_waits:    [dynamic]Io_Wait, // fibers waiting on descriptors (child pipes, exits)
+	real_time:   bool,             // timers wait for the wall clock (`zl run`); else virtual
+	start:       time.Tick,
+	started:     bool,
 }
 
 @(private)
@@ -109,6 +116,7 @@ run_main_fiber :: proc(m: ^Machine, e: ^syntax.Expr, env: ^Env) -> (Value, bool)
 	fb := new_fiber(m, nil)
 	fb.is_main = true
 	fb.state = .Running
+	m.sched.start, m.sched.started = time.tick_now(), true
 	m.sched.main = fb
 	m.sched.current = fb
 	root := push(nil, Frame{kind = .Fiber_Root})
@@ -223,6 +231,15 @@ unhook :: proc(m: ^Machine, fb: ^Fiber_T) {
 	if sc := fb.wait_scope; sc != nil && sc.waiter == fb do sc.waiter = nil
 	remove_fiber(&m.sched.timers, fb)
 	remove_fiber(&m.sched.queue, fb)
+	if fb.wait_io {
+		for w, i in m.sched.io_waits {
+			if w.fiber == fb {
+				ordered_remove(&m.sched.io_waits, i)
+				break
+			}
+		}
+		fb.wait_io = false
+	}
 	fb.wait_chan, fb.wait_fiber, fb.wait_scope = nil, nil, nil
 }
 
@@ -304,14 +321,35 @@ dispatch :: proc(m: ^Machine, st: ^State) {
 			start_fiber(m, st, fb)
 			return
 		}
-		if len(s.timers) > 0 {
-			best := 0
-			for t, i in s.timers do if t.wake_at < s.timers[best].wake_at do best = i
-			fb := s.timers[best]
-			ordered_remove(&s.timers, best)
-			if fb.state != .Waiting do continue
-			if fb.wake_at > s.clock do s.clock = fb.wake_at
-			make_ready(m, fb, Unit_V{})
+		if len(s.timers) > 0 || len(s.io_waits) > 0 {
+			// exactly the VM's protocol (zvm/sched.odin, `dispatch`)
+			if sig := native.take_signal(); sig != 0 {
+				signal_waiter(m, sig)
+				continue
+			}
+			best := -1
+			for t, i in s.timers do if best < 0 || t.wake_at < s.timers[best].wake_at do best = i
+			if best >= 0 && s.timers[best].state != .Waiting {
+				ordered_remove(&s.timers, best)
+				continue
+			}
+			if s.real_time do s.clock = max(s.clock, elapsed_ms(s))
+			due := best >= 0 && s.timers[best].wake_at <= s.clock
+			if !due && best >= 0 && !s.real_time && len(s.io_waits) == 0 {
+				s.clock = s.timers[best].wake_at
+				due = true
+			}
+			if due {
+				fb := s.timers[best]
+				ordered_remove(&s.timers, best)
+				make_ready(m, fb, Unit_V{})
+				continue
+			}
+			timeout := best >= 0 ? int(s.timers[best].wake_at - s.clock) : -1
+			t0 := time.tick_now()
+			if len(s.io_waits) > 0 do poll_io(m, timeout)
+			else if timeout > 0 do native.poll_readable(nil, timeout)
+			if !s.real_time do s.clock += i64(time.duration_milliseconds(time.tick_since(t0)))
 			continue
 		}
 		blocked := 0
@@ -337,6 +375,9 @@ start_fiber :: proc(m: ^Machine, st: ^State, fb: ^Fiber_T) {
 	m.sched.current = fb
 	fb.state = .Running
 	if fb.pending != "" {
+		// its frames are in fb.cont (cleanups run from there): the frames `st.k` still points
+		// at belong to whatever ran last, and must not have their cleanups run a second time
+		st.k = nil
 		fail(m, fb.pending_code != "" ? fb.pending_code : "Z0914", fb.blocked_at, "%s", fb.pending)
 		return
 	}
@@ -408,6 +449,15 @@ native_async :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, op: string, args:
 		fb.scope = sc
 		append(&s.queue, fb)
 		done(st, k, fb)
+	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill":
+		v, ok, fd := child_attempt(m, op, args)
+		if ok {
+			done(st, k, v)
+			return
+		}
+		append(&s.io_waits, Io_Wait{fiber = s.current, fd = fd, op = op, args = args})
+		s.current.wait_io = true
+		suspend(m, st, k, .Waiting, e.span)
 	case "fileRead", "fileReadLine", "fileWrite", "stdinRead", "stdinReadLine":
 		eff := "Fs"
 		nop := op
@@ -612,4 +662,114 @@ native_async :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, op: string, args:
 	case:
 		fail(m, "Z0911", e.span, "internal: unknown Async operation `%s`", op)
 	}
+}
+
+// ---------------------------------------------------------------- child processes and the poller
+
+// One attempt at a held-child operation (see zvm/sched.odin): done with a value, or blocked
+// on `fd` (-1: retry after a short wait).
+child_attempt :: proc(m: ^Machine, op: string, args: []Value, retry := false) -> (v: Value, done: bool, fd: int) {
+	id := int(args[0].(i64))
+	switch op {
+	case "childReadLine":
+		line, st, wfd := native.child_read_line(id, int(args[1].(i64)))
+		switch st {
+		case .Got:          return ctor("Option.Some", line), true, -1
+		case .Eof, .Closed: return ctor("Option.None"), true, -1
+		case .Would_Block:  return Unit_V{}, false, wfd
+		}
+	case "childRead":
+		data, st, wfd := native.child_read(id, int(args[1].(i64)), int(max(args[2].(i64), 1)))
+		switch st {
+		case .Got:          return ctor("Option.Some", ctor("Bytes.BytesData", data)), true, -1
+		case .Eof, .Closed: return ctor("Option.None"), true, -1
+		case .Would_Block:  return Unit_V{}, false, wfd
+		}
+	case "childWrite":
+		msg, st, wfd := native.child_write(id, args[1].(^Ctor_V).args[0].(string), !retry)
+		if st == .Would_Block do return Unit_V{}, false, wfd
+		if st == .Closed do return ctor("Result.Err", ctor("IoError.IoFailed", msg != "" ? msg : "the child's stdin is closed")), true, -1
+		return ctor("Result.Ok", Unit_V{}), true, -1
+	case "childCloseStdin":
+		native.child_close_stdin(id)
+	case "childKill":
+		native.child_kill(id)
+	case "childWait":
+		code, st, wfd := native.child_try_wait(id)
+		if st == .Would_Block do return Unit_V{}, false, wfd
+		return i64(code), true, -1
+	}
+	return Unit_V{}, true, -1
+}
+
+Io_Wait :: struct {
+	fiber: ^Fiber_T,
+	fd:    int,
+	op:    string,
+	args:  []Value,
+}
+
+// Nothing is runnable and fibers wait on descriptors: block until one is ready and retry those
+// operations (the VM's poller, exactly).
+poll_io :: proc(m: ^Machine, timeout_ms: int) {
+	s := &m.sched
+	fds := make([dynamic]int, context.temp_allocator)
+	writing := make([dynamic]bool, context.temp_allocator)
+	timed := false
+	for w in s.io_waits {
+		if w.fd >= 0 {
+			append(&fds, w.fd)
+			append(&writing, w.op == "childWrite")
+		} else do timed = true
+	}
+	timeout := timeout_ms
+	if timed do timeout = timeout < 0 ? 20 : min(timeout, 20)
+	ready := native.poll_fds(fds[:], writing[:], timeout)
+	if native.signal_received() != 0 do return
+	k := 0
+	i := 0
+	for i < len(s.io_waits) {
+		w := s.io_waits[i]
+		is_ready := w.fd < 0
+		if w.fd >= 0 {
+			is_ready = ready[k]
+			k += 1
+		}
+		if w.fiber.state != .Waiting {
+			ordered_remove(&s.io_waits, i)
+			continue
+		}
+		if is_ready {
+			v, done, fd := child_attempt(m, w.op, w.args, true)
+			if done {
+				ordered_remove(&s.io_waits, i)
+				w.fiber.wait_io = false
+				make_ready(m, w.fiber, v)
+				continue
+			}
+			s.io_waits[i].fd = fd
+		}
+		i += 1
+	}
+}
+
+elapsed_ms :: proc(s: ^Sched) -> i64 {
+	if !s.started {
+		s.start = time.tick_now()
+		s.started = true
+	}
+	return i64(time.duration_milliseconds(time.tick_since(s.start)))
+}
+
+// See zvm/sched.odin, `signal_waiter`.
+signal_waiter :: proc(m: ^Machine, sig: int) {
+	s := &m.sched
+	victim: ^Fiber_T
+	if len(s.io_waits) > 0 do victim = s.io_waits[0].fiber
+	else if len(s.timers) > 0 do victim = s.timers[0]
+	if victim == nil do return
+	unhook(m, victim)
+	victim.pending = fmt.aprintf("%d", native.signal_status(sig))
+	victim.pending_code = "exit"
+	make_ready(m, victim, Unit_V{})
 }

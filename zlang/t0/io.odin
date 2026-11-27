@@ -155,6 +155,21 @@ native_io :: proc(effect, op: string, args: []Value) -> (Value, bool) {
 		switch op {
 		case "pid":
 			return i64(os.get_pid()), true
+		case "trySpawn":
+			l := args[1].(^List_V)
+			argv := make([]string, len(l.items))
+			for x, i in l.items do argv[i] = x.(string)
+			el := args[3].(^List_V)
+			envs := make([]string, len(el.items))
+			for x, i in el.items do envs[i] = x.(string)
+			cmd := args[0].(string)
+			id, perr, msg := native.child_spawn(cmd, argv, args[2].(string), envs)
+			switch perr {
+			case .None:          return ctor("Result.Ok", ctor("Child.ChildHandle", i64(id))), true
+			case .Not_Found:     return ctor("Result.Err", ctor("ProcessError.ProgramNotFound", cmd)), true
+			case .Access_Denied: return ctor("Result.Err", ctor("ProcessError.NotPermitted", cmd)), true
+			case .Timed_Out, .Failed: return ctor("Result.Err", ctor("ProcessError.SpawnFailed", strings.concatenate({cmd, ": ", msg}))), true
+			}
 		case "tryRun":
 			l := args[1].(^List_V)
 			argv := make([]string, len(l.items))
@@ -234,6 +249,10 @@ close_resources :: proc(v: Value) {
 	case ^Ctor_V:
 		if x.name == "File.FileHandle" {
 			native.close(int(x.args[0].(i64)))
+			return
+		}
+		if x.name == "Child.ChildHandle" {
+			native.child_close(int(x.args[0].(i64)))
 			return
 		}
 		for a in x.args do close_resources(a)

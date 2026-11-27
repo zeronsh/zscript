@@ -57,6 +57,12 @@ effect Async
     status(fiber: Fiber<a>) -> String
     channel() -> Channel<a>
     channelBounded(capacity: Int) -> Channel<a>
+    childRead(child: Int, stream: Int, maxBytes: Int) -> Option<Bytes>
+    childReadLine(child: Int, stream: Int) -> Option<String>
+    childWrite(child: Int, data: Bytes) -> Result<Unit, IoError>
+    childCloseStdin(child: Int) -> Unit
+    childWait(child: Int) -> Int
+    childKill(child: Int) -> Unit
     fileRead(file: File, maxBytes: Int) -> Option<Bytes>
     fileReadLine(file: File) -> Option<String>
     fileWrite(file: File, data: Bytes) -> Result<Unit, IoError>
@@ -122,6 +128,7 @@ end
 --- end the whole program (cleanups still run). Granted only by name: `--allow Process`.
 effect Process
     tryRun(cmd: String, args: List<String>, stdin: String, cwd: String, env: List<String>, timeoutMs: Int) -> Result<RunData, ProcessError>
+    trySpawn(cmd: String, args: List<String>, cwd: String, env: List<String>) -> Result<Child, ProcessError>
     exit(code: Int) -> Never
     pid() -> Int
 end
@@ -145,6 +152,20 @@ type RunOptions
     cwd: String = "."
     env: Map<String, String> = Map.new()
     timeout: Option<Duration>
+end
+
+--- Options of `Process.spawn`. Its input is written while it runs (`c.write`), and a time
+--- limit is `c.waitFor(limit)`, so neither is an option here.
+type SpawnOptions
+    cwd: String = "."
+    env: Map<String, String> = Map.new()
+end
+
+--- A running child process (spec §20.2), from `Process.spawn`. A resource: when its owner's
+--- scope ends it is killed if it still runs and reaped, so none is left behind. It is a
+--- `Reader` of its stdout and a `Writer` to its stdin; reading waits only this fiber.
+type Child
+    ChildHandle(Int)
 end
 
 --- The raw result of `Process.tryRun`: exit status, stdout, stderr.
@@ -1335,7 +1356,7 @@ fn Async.race(bodies: List<() -> a ! {Fail<e>}>) -> a ! {Async, Fail<e>}
     end
 end
 
---- `Some(result)` if `body` finishes within `ms` milliseconds, else `None`.
+--- `Some(result)` if `body` finishes within `limit`, else `None`.
 fn Async.timeout(limit: Duration, body: () -> a ! {Fail<e>}) -> Option<a> ! {Async, Fail<e>}
     Async.race([=> Some(body()), => sleepThenNone(limit)])
 end
@@ -1504,6 +1525,102 @@ fn Process.run(cmd: String, args: List<String>, opts: RunOptions) -> Output ! {P
         Ok(RunData(code, out, err)) then { code: code, stdout: out, stderr: err }
         Err(e) then fail(e)
     end
+end
+
+--- Starts a program with piped stdin, stdout and stderr and returns at once; read and write
+--- it while it runs: `c = Process.spawn("tail", ["-f", log])`, then `c.eachLine do ... end`.
+fn Process.spawn(cmd: String, args: List<String>, opts: SpawnOptions) -> Child ! {Process, Fail<ProcessError>}
+    env = opts.env.keys().map(k => "{k}={opts.env.get(k).unwrapOr("")}")
+    match Process.trySpawn(cmd, args, opts.cwd, env) with
+        Ok(c) then c
+        Err(e) then fail(e)
+    end
+end
+
+--- The next line of the child's stdout, or `None` when it closes it.
+fn Child.readLine(c) -> Option<String> ! {Async, Fail<IoError>}
+    Async.childReadLine(c._slot(), 1)
+end
+
+--- Up to `maxBytes` of the child's stdout, or `None` at its end.
+fn Child.read(c, maxBytes: Int) -> Option<Bytes> ! {Async, Fail<IoError>}
+    Async.childRead(c._slot(), 1, maxBytes)
+end
+
+--- The next line of the child's stderr, or `None` when it closes it.
+fn Child.readErrLine(c) -> Option<String> ! {Async, Fail<IoError>}
+    Async.childReadLine(c._slot(), 2)
+end
+
+fn Child._slot(c) -> Int
+    match c with
+        ChildHandle(id) then id
+    end
+end
+
+--- The child's stderr as a `Reader` of its own (`c.stderr().eachLine do ... end`); it reads
+--- nothing more once the child is closed.
+fn Child.stderr(c) -> ChildStderr
+    match c with
+        ChildHandle(id) then ChildStderr(id)
+    end
+end
+
+--- The stderr pipe of a `Child` (see `Child.stderr`).
+type ChildStderr
+    ChildStderr(Int)
+end
+
+fn ChildStderr.read(e, maxBytes: Int) -> Option<Bytes> ! {Async, Fail<IoError>}
+    match e with
+        ChildStderr(id) then Async.childRead(id, 2, maxBytes)
+    end
+end
+
+fn ChildStderr.readLine(e) -> Option<String> ! {Async, Fail<IoError>}
+    match e with
+        ChildStderr(id) then Async.childReadLine(id, 2)
+    end
+end
+
+--- Writes to the child's stdin.
+fn Child.write(c, data: Bytes) -> Unit ! {Async, Fail<IoError>}
+    match Async.childWrite(c._slot(), data) with
+        Ok(_) then ()
+        Err(e) then fail(e)
+    end
+end
+
+--- Closes the child's stdin, so it sees the end of its input.
+fn Child.closeStdin(c) -> Unit ! {Async}
+    Async.childCloseStdin(c._slot())
+end
+
+--- Waits (this fiber only) for the child to exit; its status (128 + the signal if killed).
+fn Child.wait(c) -> Int ! {Async}
+    Async.childWait(c._slot())
+end
+
+--- Waits up to `limit` for the child to exit: `Some(status)`, or `None` if it still runs
+--- (then `c.kill()` it, or keep waiting). `Async.timeout` can't hold a `Child`, this can.
+fn Child.waitFor(c, limit: Duration) -> Option<Int>
+    Async.scope do
+        first = Channel.new()
+        waiter = Async.spawn do first.send(Some(c.wait())) end
+        timer = Async.spawn do
+            Async.sleep(limit)
+            first.send(None)
+        end
+        r = first.receive()
+        waiter.cancel()
+        timer.cancel()
+        r
+    end
+end
+
+--- Sends the child SIGKILL.
+fn Child.kill(c) -> Unit ! {Async}
+    Async.childKill(c._slot())
 end
 
 --- Entries of a directory, sorted, or `Fail<IoError>`.

@@ -145,7 +145,10 @@ it is lent, and move whole values from the scope that owns them.`},
 that duplicates or ignores its argument, indexing (which copies), a handler
 argument, a Ref, a channel, or a closure that outlives the owner. Keep the
 resource with its owner and pass what you read from it:
-    lines = readAll(f)      -- not keepForLater(f)`},
+    lines = readAll(f)      -- not keepForLater(f)
+A fiber may borrow it when it is spawned into an Async.scope inside the owner's
+scope, because the scope waits for it before the owner closes anything:
+    Async.scope do Async.spawn do c.write(data) end end`},
 	{"Z0450", "resource never closed", `Nothing owns this resource, so nothing would close it: a value made and not
 bound, or a pattern that matches part of a value with _. Bind it to a name, and
 its scope closes it on every exit path:

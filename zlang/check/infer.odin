@@ -294,7 +294,7 @@ field_type :: proc(c: ^Checker, obj: Type_Id, name: string, span: Span) -> Type_
 add_method_list :: proc(c: ^Checker, d: ^diag.Diagnostic, owner: string) {
 	ms := make([dynamic]string, context.temp_allocator)
 	for k in c.globals {
-		if strings.has_prefix(k, owner) && len(k) > len(owner) && k[len(owner)] == '.' do append(&ms, k[len(owner) + 1:])
+		if strings.has_prefix(k, owner) && len(k) > len(owner) && k[len(owner)] == '.' && !(c.globals[k].file == 0 && is_private_name(k)) do append(&ms, k[len(owner) + 1:])
 	}
 	slice.sort(ms[:])
 	if len(ms) > 0 do diag.with_note(d, "methods on `%s`: %s", owner, strings.join(ms[:], ", ", context.temp_allocator))
@@ -743,6 +743,10 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 				return s.t_error, true
 			}
 		}
+	}
+	// the prelude's `_methods` are its private helpers
+	if target != "" && c.cur_file != 0 && is_private_name(target) {
+		if g, ok := c.globals[target]; ok && g.file == 0 do target = ""
 	}
 	// 3. uniform call syntax: a global fn whose first parameter fits
 	if target == "" {

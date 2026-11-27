@@ -1,0 +1,31 @@
+-- run-args: --allow +Process
+-- Writing to a child never blocks the program (spec §20.2): a writer fiber feeds `cat` far more
+-- than a pipe holds while a reader fiber drains it, and a child that stopped reading makes the
+-- write fail with `IoError`, not kill the program.
+fn main()
+    c = Process.spawn("cat", [])
+    chunk = "0123456789abcdef".repeat(4096).toBytes() -- 64 KiB
+    got = Ref.new(0)
+    Async.scope do
+        Async.spawn do
+            [1, 2, 3, 4, 5, 6, 7, 8].each do |_i| c.write(chunk) end
+            c.closeStdin()
+        end
+        Async.spawn do
+            loop do
+                match c.read(65536) with
+                    Some(b) then got.set(got.get() + b.len())
+                    None then break()
+                end
+            end
+        end
+    end
+    print(got.get())
+    print(c.wait())
+    gone = Process.spawn("true", [])
+    print(gone.wait())
+    handle gone.write("too late".toBytes()) with
+        fn Fail.raise(IoFailed(m)) print("write failed: {m}") end
+        fn Fail.raise(e) print("other {e}") end
+    end
+end

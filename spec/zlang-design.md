@@ -133,6 +133,9 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 84 | Keywords can't name record fields | **Changed (§2.1)** | Field positions (`x.end`, `{ type: 1 }`, record type fields, `.end` accessors) accept keywords, because real data has fields named `end`, `type` and `match`, and a field position can't be mistaken for the keyword. A keyword still can't name a variable, so the pattern shorthand `{ end }` asks for `{ end: e }`. |
 | 85 | Typed decoding waited on general row mapping (§5.6) | **Implemented (§20.3)** | `Json.decode` and `Args.parse` take a hidden schema argument that the checker fills in from the expected type when the enclosing component is inferred, so decoding needs no reflection at run time and no annotation on the type. The schema covers records (defaults call the default functions, `Option` fields may be missing), variants, distinct types, tuples, lists, string-keyed maps, options and `Bytes`, and errors carry a JSON path. One decoder serves both: the command line becomes a JSON object first. Unknown or non-data types are Z0218 at compile time. |
 | 86 | An undetermined receiver is an error (§2.7) | **Changed** | It defaults to `List` when `List` has the method, like numeric defaulting to `Int`, because every std method added under an existing name (`Channel.each`) would otherwise break code that called it on an unannotated list. Other ambiguities remain Z0210. |
+| 87 | `zl run` used a virtual clock (§6.6) | **Changed** | `zl run` waits in real time; tests, replays and `--virtual-time` keep the virtual clock. A virtual clock under a script that runs real programs makes every timeout fire at once, so it was a caveat on every `Process` and `Net` program. Scheduling order is identical under both clocks, and a virtual clock that meets descriptors advances by the real time waited. |
+| 88 | A spawned closure can never hold a resource (§6.5) | **Changed** | A fiber spawned into an `Async.scope` inside the owner's scope may borrow it, because the scope outlives the fiber (Trio's nursery rule). The capture check also covers every closure between owner and use, which closes a hole where a block inside a stored closure escaped it. |
+| 89 | A `.zbc` image ran through a separate, thinner path | **Changed (§7, §20.1)** | The image records `main`'s effects, and running it goes through the same grant check, exit statuses, time and reports as source. A second path that skipped `--allow +Process` was a capability hole. |
 
 ---
 
@@ -857,6 +860,8 @@ end                                  -- both closed here, in reverse order
 
 **Resources owned by handlers.** A handler instance can own affine resources, as `Postgres` owns its connection. The *instance* is the owner, and the capabilities that refer to it are ordinary shared references. The resources close when the instance is dropped (prompt RC), so a connection can never be closed while a capability still refers to it. Using the resource through the handler's operations is serialized on the owning fiber.
 
+**Fibers that borrow resources.** A closure that outlives a resource's owner can't capture it (Z0449). A fiber spawned into an `Async.scope` that sits inside the owner's scope doesn't outlive the owner: the scope returns only after every fiber in it has ended, by finishing, failing or being cancelled with its cleanups run (§6.2). Such a fiber may borrow any resource owned outside the scope's body, so one fiber writes a child's stdin while another reads its stdout. The rule is lexical: the `Async.spawn` call must be inside the scope's body with no `handle` that could serve `Spawn` in between, and a resource owned inside the body is still refused, because the body's end closes it while its fibers may still run. Every closure between the owner and the use is checked, not only the innermost, so a block inside a stored closure can't smuggle a resource out. This is the Trio nursery argument applied to ownership, and it makes stage 1 linearity accept the streaming patterns of §20.2 without lifetimes or annotations.
+
 `Scope.onClose(f)` registers ad-hoc cleanup. Cleanup runs before the fibers that depend on the resource are released, and never after (structured concurrency guarantees the ordering).
 
 ## 6.6 Determinism and replay
@@ -867,6 +872,8 @@ All nondeterminism (time, randomness, I/O, scheduling decisions, host input) ent
 - **Time-travel debugging.** The debugger can step backwards by replaying from periodic checkpoints.
 - **Edit-and-replay.** After a hot reload, the tool can re-run a recorded session against the new generation and report the first point where its effect trace *diverges*. A bug report becomes a regression test.
 - **Simulation testing.** Swapping the root scheduler and the I/O handlers for deterministic simulated ones lets the test runner explore interleavings and inject faults reproducibly from a seed (FoundationDB, TigerBeetle VOPR).
+
+**Time.** The scheduler's clock is either *real* or *virtual*, and the scheduling order is the same in both: FIFO, then timers by deadline. `zl run` uses real time, because a script's sleeps and timeouts meet real programs, pipes and people: `Async.sleep(1.seconds())` waits a second, and `c.waitFor(5.seconds())` gives a child five. `zl test`, `--replay` and `--virtual-time` use a virtual clock that jumps straight to the next deadline when nothing else can run, so a test of retries with minute-long backoff takes microseconds and prints the same timestamps every time. A virtual clock still meets the outside world: when fibers wait on descriptors, the scheduler waits for the earliest of a descriptor and the next deadline, and the virtual clock advances by the real time spent waiting. An embedding host drives time itself (§12.3). A trace records the scheduling decisions that depended on the outside world: which operation suspended its fiber, which completions one poll resumed together, and when each timer fired with the clock's value. Replay follows those records instead of the clock and the poller, so it reproduces the interleaving and every reading of the clock exactly, without waiting.
 
 ---
 
@@ -1467,7 +1474,7 @@ These are **targets**, not measurements. Each will be evaluated on named referen
 | Determinism | All nondeterminism goes through handlers; record/replay; simulation testing |
 | Modules | Pure top-level, build-time evaluation, image snapshots, content-addressed packages |
 | Embedding | C ABI; host-driven; one wait handle |
-| Entry and exit | `main` returns `Unit` or a status and may raise (status 1); defects exit 70; `Process.exit` unwinds with cleanups; signals cancel the root scope |
+| Entry and exit | `main` returns `Unit` or a status and may raise (status 1); defects exit 70; `Process.exit` unwinds with cleanups; signals cancel the root scope; a `.zbc` image runs exactly like its source (grants, statuses, reports) |
 | Host capabilities | `Console`, `Stderr`, `Stdin`, `Fs` (+ pure `Path`), `Process`, `Signal`, `Clock`, `Random`, `Net`, `Http`, `Debug`, `Eval`, `Native`; all effects, all traced; blocking operations suspend fibers on the VM's poller |
 | TLS | Platform library loaded on demand; BearSSL by build flag as the fallback |
 | Operators | Bitwise operators with Rust precedence; arithmetic through `Add`/`Sub`/`Mul`/`Div`/`Rem`/`Neg` abilities |
@@ -1479,7 +1486,7 @@ These are **targets**, not measurements. Each will be evaluated on named referen
 | Verification | Lean 4 mechanized core plus differential and translation-validation testing |
 | Agent experience | JSON diagnostics with stable codes and span-edit fixes, foreign-idiom recovery, idiom lints and `zl fix`, typed holes, `sig`/`type`/`explain`/`idioms` views, `zl fmt`, fuel-bounded and `--allow`-scoped runs, effect traces, capability diffs (`zl diff`), and an MCP server (`zl mcp`) |
 | Errors (implemented stage) | Unions of error types keyed by head constructor, subtraction by exhaustive clauses, run-time forwarding, `Error<U>` re-raise for error polymorphism |
-| Concurrency surface | One root `Async` effect; deterministic scheduler with a virtual clock; channels; scopes; `retry`/`race`/`timeout` as library functions |
+| Concurrency surface | One root `Async` effect; deterministic scheduler, real time under `zl run` and a virtual clock under tests and replay; channels; scopes; `retry`/`race`/`timeout` as library functions; fibers in a scope may borrow the owner's resources |
 | Embedding | `zl_*` C ABI: host effects, typed calls, host-driven `zl_spawn`/`zl_step`/`zl_next_deadline`, hot reload |
 
 ---
@@ -1734,14 +1741,17 @@ type RunOptions = { stdin: String = "", cwd: String = ".",
 -- entirely: named arguments to a final parameter of a declared record type build that record
 -- with its defaults (§3.3)
 -- Process.run("git", ["log", "-1"], cwd: repo)
-Process.spawn(cmd, args, opts) -> Child              -- a resource (§6.5), same options
-child.writeStdin(text); child.closeStdin(); child.readLine() -> Option<String>
-child.readErrLine() -> Option<String>; child.wait() -> Int; child.kill()
+type SpawnOptions = { cwd: String = ".", env: Map<String, String> = Map.new() }
+Process.spawn(cmd, args, opts: SpawnOptions) -> Child  -- a resource (§6.5)
+child.write(bytes); writeText(child, text); child.closeStdin()  -- a Writer to its stdin
+child.readLine() -> Option<String>; child.read(n)     -- a Reader of its stdout
+child.stderr() -> ChildStderr                         -- a Reader of its stderr
+child.wait() -> Int; child.waitFor(limit) -> Option<Int>; child.kill()
 Process.exit(code: Int) -> Never
 Process.pid() -> Int
 ```
 
-Arguments are passed as a list, so there is no quoting and no injection. A script that wants a shell says so: `Process.run("sh", ["-c", line])`. A `Child` is a resource: if its owner's scope ends while it still runs, it is killed and reaped, so a script can't leak zombies. Reading and waiting suspend the fiber, not the thread (§20.2, asynchronous I/O). A nonzero exit status is data (`Output.code`), not an error. `ProcessError` covers failing to start the program (`ProgramNotFound`, `NotPermitted`, `SpawnFailed`) and exceeding `timeout` (`TimedOut`, after which the child is killed and reaped). Prior art: Python's `subprocess.run`, Rust's `std::process::Command`, Deno's `Deno.Command`.
+Arguments are passed as a list, so there is no quoting and no injection. A script that wants a shell says so: `Process.run("sh", ["-c", line])`. A `Child` is a resource: if its owner's scope ends while it still runs, it is killed and reaped, so a script can't leak zombies. `spawn` has its own options: input is written while the child runs and a time limit is `waitFor`, so options that would mean something different for a running child don't exist. Writes never block the program: data the pipe can't take yet waits in the child's buffer and the writing fiber waits for the pipe, so one fiber can feed a child while another drains it. A child that stopped reading makes the write fail with `IoError` instead of killing the program with `SIGPIPE`. Reading and waiting suspend the fiber, not the thread (§20.2, asynchronous I/O). A nonzero exit status is data (`Output.code`), not an error. `ProcessError` covers failing to start the program (`ProgramNotFound`, `NotPermitted`, `SpawnFailed`) and exceeding `timeout` (`TimedOut`, after which the child is killed and reaped). Prior art: Python's `subprocess.run`, Rust's `std::process::Command`, Deno's `Deno.Command`.
 
 **Fs and Path.** `Fs` is the filesystem; `Path` is pure string manipulation and needs no capability.
 

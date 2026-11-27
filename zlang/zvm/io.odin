@@ -154,6 +154,21 @@ native_io :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 		switch op {
 		case "pid":
 			return vint(i64(os.get_pid())), true
+		case "trySpawn":
+			l := as_list(args[1])
+			argv := make([]string, len(l.items), context.temp_allocator)
+			for x, i in l.items do argv[i] = as_str(x)
+			el := as_list(args[3])
+			envs := make([]string, len(el.items), context.temp_allocator)
+			for x, i in el.items do envs[i] = as_str(x)
+			cmd := as_str(args[0])
+			id, perr, msg := native.child_spawn(cmd, argv, as_str(args[2]), envs)
+			switch perr {
+			case .None:          return ctor_val(vm, "Result.Ok", ctor_val(vm, "Child.ChildHandle", vint(i64(id)))), true
+			case .Not_Found:     return ctor_val(vm, "Result.Err", ctor_val(vm, "ProcessError.ProgramNotFound", vstr(cmd))), true
+			case .Access_Denied: return ctor_val(vm, "Result.Err", ctor_val(vm, "ProcessError.NotPermitted", vstr(cmd))), true
+			case .Timed_Out, .Failed: return ctor_val(vm, "Result.Err", ctor_val(vm, "ProcessError.SpawnFailed", vstr(strings.concatenate({cmd, ": ", msg}, context.temp_allocator)))), true
+			}
 		case "tryRun":
 			l := as_list(args[1])
 			argv := make([]string, len(l.items), context.temp_allocator)
@@ -232,6 +247,10 @@ close_resources :: proc(v: Val) {
 		c := as_ctor(v)
 		if c.ctor.name == "File.FileHandle" {
 			native.close(int(c.args[0].i))
+			return
+		}
+		if c.ctor.name == "Child.ChildHandle" {
+			native.child_close(int(c.args[0].i))
 			return
 		}
 		for a in c.args do close_resources(a)

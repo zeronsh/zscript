@@ -1,6 +1,7 @@
 package zvm
 
 import "../diag"
+import "../native"
 import "base:runtime"
 import "core:fmt"
 import "core:time"
@@ -41,6 +42,7 @@ Fiber :: struct {
 	wait_fiber: ^Fiber,
 	wait_scope: ^Scope_O,
 	wait_next:  bool,         // waiting in `next` (gets an Option), not `receive`
+	wait_io:    bool,         // waiting in the scheduler's poller
 	send_val:   Val,          // the value a sender blocked on a full channel will send
 	pending_code: string,     // the code of `pending` ("" is Z0914)
 	parent:     ^Fiber,    // the fiber that spawned this one (stack traces cross fibers)
@@ -83,6 +85,8 @@ Sched :: struct {
 	free_scopes: [dynamic]int,
 	clock:       i64,
 	real_time:   bool,
+	io_waits:    [dynamic]Io_Wait, // fibers waiting on descriptors (child pipes, exits)
+	poll_round:  int,              // completions of one poll resume together (record/replay)
 	host_driven: bool, // embedding: never sleep; report idle and let the host call back
 	idle:        bool, // set when dispatch stopped because only future timers remain
 	next_id:     int,
@@ -193,26 +197,62 @@ dispatch :: proc(vm: ^VM) -> (done: bool, result: Val) {
 			start_fiber(vm, fb)
 			return false, UNIT
 		}
-		if len(s.timers) > 0 {
-			best := 0
-			for t, i in s.timers do if t.wake_at < s.timers[best].wake_at do best = i
-			fb := s.timers[best]
-			ordered_remove(&s.timers, best)
-			if fb.state != .Waiting do continue
-			if fb.wake_at > s.clock && s.host_driven {
-				// the host drives time: hand control back until the deadline
-				append(&s.timers, fb)
+		if len(s.timers) > 0 || len(s.io_waits) > 0 {
+			if sig := native.take_signal(); sig != 0 {
+				signal_waiter(vm, sig)
+				continue
+			}
+			best := -1
+			for t, i in s.timers do if best < 0 || t.wake_at < s.timers[best].wake_at do best = i
+			if best >= 0 && s.timers[best].state != .Waiting {
+				ordered_remove(&s.timers, best)
+				continue
+			}
+			if vm.replaying {
+				// the recording says what the outside world did next
+				if ev := replay_peek_sched(vm); ev != nil {
+					if !replay_sched_event(vm, ev) do return true, UNIT
+					continue
+				}
+				if len(s.io_waits) > 0 && best < 0 {
+					w := s.io_waits[0]
+					vm.defect = Defect{code = "Z0919", message = fmt.aprintf("replay diverged: a fiber waits in `Process.%s`, but the recording has no completion for it", w.op), span = w.fiber.blocked_at, file = w.fiber.blocked_in}
+					return true, UNIT
+				}
+			}
+			// real time: the clock follows the wall clock (a virtual clock only jumps)
+			if s.real_time do s.clock = max(s.clock, elapsed_ms(s))
+			due := best >= 0 && s.timers[best].wake_at <= s.clock
+			if !due && best >= 0 && !s.real_time && !s.host_driven && len(s.io_waits) == 0 {
+				// virtual time with nothing outside the program to wait for: jump to the deadline
+				s.clock = s.timers[best].wake_at
+				due = true
+			}
+			if due {
+				fb := s.timers[best]
+				ordered_remove(&s.timers, best)
+				if vm.trace != nil {
+					// which timer fired, and when: replay follows it exactly
+					clock := vint(s.clock)
+					trace_effect(vm, "Async", "wake", []Val{vint(i64(fb.id))}, &clock)
+				}
+				make_ready(vm, fb, UNIT)
+				continue
+			}
+			// wait in real time, for a descriptor or the earliest deadline, whichever comes first;
+			// a host that drives the loop is never blocked (it is told the VM is idle)
+			timeout := best >= 0 ? int(s.timers[best].wake_at - s.clock) : -1
+			if s.host_driven do timeout = 0
+			before := len(s.queue)
+			t0 := time.tick_now()
+			if len(s.io_waits) > 0 do poll_io(vm, timeout)
+			else if timeout > 0 do native.poll_readable(nil, timeout) // a signal ends it early
+			// a virtual clock advances by the real time spent waiting on the outside world
+			if !s.real_time && !s.host_driven do s.clock += i64(time.duration_milliseconds(time.tick_since(t0)))
+			if s.host_driven && len(s.queue) == before {
 				s.idle = true
 				return true, UNIT
 			}
-			if fb.wake_at > s.clock {
-				if s.real_time {
-					elapsed := i64(time.duration_milliseconds(time.tick_since(s.start)))
-					if fb.wake_at > elapsed do time.sleep(time.Duration(fb.wake_at - elapsed) * time.Millisecond)
-				}
-				s.clock = fb.wake_at
-			}
-			make_ready(vm, fb, UNIT)
 			continue
 		}
 		blocked := 0
@@ -384,6 +424,16 @@ unhook :: proc(vm: ^VM, fb: ^Fiber) {
 	if sc := fb.wait_scope; sc != nil && sc.waiter == fb do sc.waiter = nil
 	remove_fiber(&vm.sched.timers, fb)
 	remove_fiber(&vm.sched.queue, fb)
+	if fb.wait_io {
+		for w, i in vm.sched.io_waits {
+			if w.fiber == fb {
+				delete(w.args, runtime.heap_allocator())
+				ordered_remove(&vm.sched.io_waits, i)
+				break
+			}
+		}
+		fb.wait_io = false
+	}
 	fb.wait_chan, fb.wait_fiber, fb.wait_scope = nil, nil, nil
 }
 
@@ -468,6 +518,34 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 		fb.scope = sc
 		append(&s.queue, fb)
 		return set(vm, dest, vptr(.Fiber, fb))
+	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill":
+		// a child's I/O is input from outside: recorded when it completes, replayed from the log
+		if vm.replaying {
+			v, waits, ok := replay_op(vm, "Process", op, args)
+			if !ok do return false
+			if !waits do return set(vm, dest, v)
+			// it waited in the recording: it waits now, and the log says when it resumes
+			kept := make([]Val, len(args), runtime.heap_allocator())
+			copy(kept, args)
+			append(&s.io_waits, Io_Wait{fiber = s.current, fd = REPLAY_FD, op = op, args = kept})
+			s.current.wait_io = true
+			return suspend(vm, .Waiting)
+		}
+		v, done, fd := child_attempt(vm, op, args)
+		if done {
+			trace_effect(vm, "Process", op, args, &v)
+			return set(vm, dest, v)
+		}
+		if vm.trace != nil {
+			pend := UNIT
+			trace_effect(vm, "Process", op, args, &pend, `,"pending":true`)
+		}
+		// nothing to read yet: this fiber waits on the poller; the others run
+		kept := make([]Val, len(args), runtime.heap_allocator())
+		copy(kept, args)
+		append(&s.io_waits, Io_Wait{fiber = s.current, fd = fd, op = op, args = kept})
+		s.current.wait_io = true
+		return suspend(vm, .Waiting)
 	case "fileRead", "fileReadLine", "fileWrite", "stdinRead", "stdinReadLine":
 		// using a held handle (spec §20.2): authority comes from the handle, but the I/O is
 		// recorded and replayed like the effect that opened it
@@ -733,7 +811,7 @@ host_step :: proc(vm: ^VM) -> Step_Status {
 		clear(&vm.frames)
 		return .Defect
 	}
-	if s.idle || len(s.timers) > 0 do return .Idle
+	if s.idle || len(s.timers) > 0 || len(s.io_waits) > 0 do return .Idle
 	return .Done
 }
 
@@ -741,9 +819,183 @@ host_step :: proc(vm: ^VM) -> Step_Status {
 host_next_deadline :: proc(vm: ^VM) -> i64 {
 	s := &vm.sched
 	if len(s.queue) > 0 do return 0
-	if len(s.timers) == 0 do return -1
+	if len(s.timers) == 0 do return len(s.io_waits) > 0 ? 10 : -1 // a child's output: look again soon
 	now := i64(time.duration_milliseconds(time.tick_since(s.start)))
 	best := s.timers[0].wake_at
 	for t in s.timers do best = min(best, t.wake_at)
-	return max(best - now, 0)
+	wait := max(best - now, 0)
+	return len(s.io_waits) > 0 ? min(wait, 10) : wait
+}
+
+// ---------------------------------------------------------------- child processes and the poller
+
+// One attempt at a held-child operation: done with a value, or blocked on `fd` (-1: retry
+// after a short wait).
+child_attempt :: proc(vm: ^VM, op: string, args: []Val, retry := false) -> (v: Val, done: bool, fd: int) {
+	id := int(args[0].i)
+	switch op {
+	case "childReadLine":
+		line, st, wfd := native.child_read_line(id, int(args[1].i), context.temp_allocator)
+		switch st {
+		case .Got:         return ctor_val(vm, "Option.Some", vstr(line)), true, -1
+		case .Eof, .Closed: return ctor_val(vm, "Option.None"), true, -1
+		case .Would_Block: return UNIT, false, wfd
+		}
+	case "childRead":
+		data, st, wfd := native.child_read(id, int(args[1].i), int(max(args[2].i, 1)), context.temp_allocator)
+		switch st {
+		case .Got:         return ctor_val(vm, "Option.Some", ctor_val(vm, "Bytes.BytesData", vstr(data))), true, -1
+		case .Eof, .Closed: return ctor_val(vm, "Option.None"), true, -1
+		case .Would_Block: return UNIT, false, wfd
+		}
+	case "childWrite":
+		msg, st, wfd := native.child_write(id, as_str(as_ctor(args[1]).args[0]), !retry)
+		if st == .Would_Block do return UNIT, false, wfd
+		if st == .Closed do return ctor_val(vm, "Result.Err", ctor_val(vm, "IoError.IoFailed", vstr(msg != "" ? msg : "the child's stdin is closed"))), true, -1
+		return ctor_val(vm, "Result.Ok", UNIT), true, -1
+	case "childCloseStdin":
+		native.child_close_stdin(id)
+		return UNIT, true, -1
+	case "childKill":
+		native.child_kill(id)
+		return UNIT, true, -1
+	case "childWait":
+		code, st, wfd := native.child_try_wait(id)
+		if st == .Would_Block do return UNIT, false, wfd
+		return vint(i64(code)), true, -1
+	}
+	return UNIT, true, -1
+}
+
+// A fiber suspended until a descriptor is readable (or, with fd -1, until the next poll).
+Io_Wait :: struct {
+	fiber: ^Fiber,
+	fd:    int,
+	op:    string,
+	args:  []Val,
+}
+
+// Called when nothing is runnable and fibers wait on I/O: blocks until some descriptor is
+// ready, then retries those operations. Returns false when there was nothing to wait on.
+poll_io :: proc(vm: ^VM, timeout_ms: int) -> bool {
+	s := &vm.sched
+	if len(s.io_waits) == 0 do return false
+	fds := make([dynamic]int, context.temp_allocator)
+	writing := make([dynamic]bool, context.temp_allocator)
+	timed := false
+	for w in s.io_waits {
+		if w.fd >= 0 {
+			append(&fds, w.fd)
+			append(&writing, w.op == "childWrite")
+		} else do timed = true
+	}
+	timeout := timeout_ms
+	if timed do timeout = timeout < 0 ? 20 : min(timeout, 20) // an exit without a pidfd: look again soon
+	ready := native.poll_fds(fds[:], writing[:], timeout)
+	if native.signal_received() != 0 do return true // the dispatcher handles it
+	s.poll_round += 1
+	if s.real_time do s.clock = max(s.clock, elapsed_ms(s)) // what resumes sees the time it resumed
+	k := 0
+	i := 0
+	for i < len(s.io_waits) {
+		w := s.io_waits[i]
+		is_ready := w.fd < 0
+		if w.fd >= 0 {
+			is_ready = ready[k]
+			k += 1
+		}
+		if w.fiber.state != .Waiting {
+			delete(w.args, runtime.heap_allocator())
+			ordered_remove(&s.io_waits, i)
+			continue
+		}
+		if is_ready {
+			v, done, fd := child_attempt(vm, w.op, w.args, true)
+			if done {
+				trace_effect(vm, "Process", w.op, w.args, &v, fmt.tprintf(`,"resumed":true,"batch":%d`, s.poll_round))
+				delete(w.args, runtime.heap_allocator())
+				ordered_remove(&s.io_waits, i)
+				w.fiber.wait_io = false
+				make_ready(vm, w.fiber, v)
+				continue
+			}
+			s.io_waits[i].fd = fd
+		}
+		i += 1
+	}
+	return true
+}
+
+// Milliseconds of wall-clock time since the scheduler started.
+elapsed_ms :: proc(s: ^Sched) -> i64 {
+	return i64(time.duration_milliseconds(time.tick_since(s.start)))
+}
+
+// SIGINT/SIGTERM while every fiber waits (spec §20.1): one waiting fiber exits from where it
+// waits (an I/O waiter, else a sleeper), so the program unwinds with every cleanup.
+signal_waiter :: proc(vm: ^VM, sig: int) {
+	s := &vm.sched
+	victim: ^Fiber
+	if len(s.io_waits) > 0 do victim = s.io_waits[0].fiber
+	else if len(s.timers) > 0 do victim = s.timers[0]
+	if victim == nil do return
+	unhook(vm, victim)
+	victim.pending = fmt.aprintf("%d", native.signal_status(sig))
+	victim.pending_code = EXIT
+	make_ready(vm, victim, UNIT)
+}
+
+// An Io_Wait under replay: no descriptor; the recording says when it completes.
+REPLAY_FD :: -2
+
+// Reproduces one recorded scheduling event: a timer firing, or a poll round's completions
+// (all of them, as they were made ready together). False on divergence (a defect is set).
+replay_sched_event :: proc(vm: ^VM, first: ^Replay_Event) -> bool {
+	s := &vm.sched
+	if first.effect == "Async" && first.op == "wake" {
+		id := first.args[0]
+		for t, i in s.timers {
+			if fmt.tprint(t.id) == id {
+				ordered_remove(&s.timers, i)
+				if c, ok := decode_val(vm, first.result); ok && c.tag == .Int do s.clock = c.i
+				vm.replay_pos += 1
+				make_ready(vm, t, UNIT)
+				return true
+			}
+		}
+		vm.defect = Defect{code = "Z0919", message = fmt.aprintf("replay diverged at trace line %d: the recording wakes fiber %s, which is not sleeping in this run", first.line, id)}
+		return false
+	}
+	batch := first.batch
+	for vm.replay_pos < len(vm.replay) {
+		ev := &vm.replay[vm.replay_pos]
+		if !ev.resumed || ev.batch != batch do break
+		found := -1
+		for w, i in s.io_waits {
+			if w.op != ev.op || len(w.args) != len(ev.args) do continue
+			same := true
+			for a, k in w.args do if show(a) != ev.args[k] do same = false
+			if same {
+				found = i
+				break
+			}
+		}
+		if found < 0 {
+			vm.defect = Defect{code = "Z0919", message = fmt.aprintf("replay diverged at trace line %d: the recording resumes `Process.%s`, which no fiber waits on in this run", ev.line, ev.op)}
+			return false
+		}
+		w := s.io_waits[found]
+		v, ok := decode_val(vm, ev.result)
+		if !ok {
+			vm.defect = Defect{code = "Z0919", message = fmt.aprintf("replay: trace line %d has a result this program can't hold", ev.line)}
+			return false
+		}
+		if ev.t > s.clock do s.clock = ev.t
+		vm.replay_pos += 1
+		ordered_remove(&s.io_waits, found)
+		delete(w.args, runtime.heap_allocator())
+		w.fiber.wait_io = false
+		make_ready(vm, w.fiber, v)
+	}
+	return true
 }

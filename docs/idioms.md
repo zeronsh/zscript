@@ -325,7 +325,7 @@ Async.sleep(100.ms())   Async.now()   Async.yield()   f.cancel()   f.status()
 
 For CPU-bound work over a list, use all cores: `sizes = Parallel.map(files) do |text| analyze(text) end`. The block may not perform effects or capture a `Ref` or `Channel` (it runs on another worker); results come back in order.
 
-Scheduling is deterministic. `sleep` uses a virtual clock (pass `zl run --real-time` to really sleep), so concurrent tests are reproducible. When every fiber is blocked, the program stops with a deadlock defect (Z0915) that points at a waiting fiber.
+Scheduling is deterministic. `zl run` sleeps in real time; `zl test` uses a virtual clock that jumps to the next deadline (pass `zl run --virtual-time` for the same), so concurrent tests are fast and reproducible. When every fiber is blocked, the program stops with a deadlock defect (Z0915) that points at a waiting fiber.
 
 ## Tests
 

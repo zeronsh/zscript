@@ -305,6 +305,10 @@ mark_sched :: proc(s: ^Sched) {
 	for fb in s.live do mark_ptr(fb)
 	for fb in s.queue do mark_ptr(fb)
 	for fb in s.timers do mark_ptr(fb)
+	for w in s.io_waits {
+		mark_ptr(w.fiber)
+		for v in w.args do mark_val(v) // the slice itself is not a VM object
+	}
 	for sc in s.scopes do if sc != nil do mark_ptr(sc)
 }
 
@@ -557,6 +561,10 @@ run :: proc(vm: ^VM) -> Val {
 		vm.run_depth -= 1
 	}
 	for {
+		if sig := native.take_signal(); sig != 0 {
+			// SIGINT/SIGTERM: cancel with cleanups, exit 128 + the signal (spec §20.1)
+			fail(vm, EXIT, "%d", native.signal_status(sig))
+		}
 		if vm.defect != nil do return UNIT
 		gc_safepoint(vm)
 		vm.safepoints += 1
@@ -787,6 +795,14 @@ run :: proc(vm: ^VM) -> Val {
 			case .Not:
 				regs[a] = vbool(!regs[base + int(ins.b)].b)
 			case .Jmp:
+				if int(ins.b) < pc {
+					// a loop's back edge is a safepoint: collection, signals, hot reload
+					vm.safepoints += 1
+					if heap.allocated >= heap.threshold || vm.safepoints & 4095 == 0 {
+						f.pc = int(ins.b)
+						break inner
+					}
+				}
 				pc = int(ins.b)
 			case .JmpF:
 				if !regs[a].b do pc = int(ins.b)
@@ -892,6 +908,13 @@ run :: proc(vm: ^VM) -> Val {
 				note_top(vm, base + callee.nregs)
 				pc = 0
 				code = f.proto.code[:]
+				p = callee.prog // a reloaded callee runs against its own generation's tables
+				// a tail call is a safepoint (a tail-recursive loop never leaves this frame)
+				vm.safepoints += 1
+				if heap.allocated >= heap.threshold || vm.safepoints & 4095 == 0 {
+					f.pc = 0
+					break inner
+				}
 			case .CallV, .TailCallV:
 				f.pc = pc
 				ok, ret_reg := call_value(vm, fi, int(ins.b), int(ins.c), int(ins.a), ins.op == .TailCallV)
@@ -1815,10 +1838,14 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 }
 
 // One JSON line per host-boundary effect: replayable, diffable, readable by agents (§13.6).
-trace_effect :: proc(vm: ^VM, effect, op: string, args: []Val, result: ^Val = nil) {
+trace_effect :: proc(vm: ^VM, effect, op: string, args: []Val, result: ^Val = nil, extra := "") {
 	if vm.trace == nil do return
 	// inputs from outside are logged with their result, after it is known (record/replay)
 	if result == nil && recorded(vm, effect) do return
+	// showing the arguments may run a program's `show` (and so collect): keep the result alive
+	pinned := len(vm.pinned)
+	if result != nil do append(&vm.pinned, result^)
+	defer resize(&vm.pinned, pinned)
 	b := strings.builder_make(context.temp_allocator)
 	fiber := vm.sched.current != nil ? vm.sched.current.id : 0
 	fmt.sbprintf(&b, `{{"t":%d,"fiber":%d,"effect":%q,"op":%q,"args":[`, vm.sched.clock, fiber, effect, op)
@@ -1831,6 +1858,7 @@ trace_effect :: proc(vm: ^VM, effect, op: string, args: []Val, result: ^Val = ni
 		strings.write_string(&b, `,"result":`)
 		encode_val(&b, result^)
 	}
+	strings.write_string(&b, extra) // scheduling facts (`,"pending":true` …), see sched.odin
 	strings.write_string(&b, "}\n")
 	os.write_string(vm.trace, strings.to_string(b))
 }

@@ -1,3 +1,4 @@
+-- run-args: --virtual-time
 -- Fibers and structured concurrency (spec §6): deterministic scheduling, virtual time.
 fn worker(name: String, delay, log: Channel<String>)
     Async.sleep(delay.ms())

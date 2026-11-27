@@ -49,10 +49,13 @@ done
 if python3 tests/lsp_session.py >/dev/null 2>&1; then pass=$((pass+1)); echo "PASS zl lsp session"; else fail=$((fail+1)); echo "FAIL zl lsp session"; fi
 # record/replay (spec §6.6): a run's host inputs are recorded with --trace and fed back with
 # --replay, which must reproduce the output exactly
-rp_args=$(grep -oP '^-- run-args: \K.*' tests/run/io.zl || true)
-rp_trace=$(mktemp --suffix=.jsonl)
-if $ZL run tests/run/io.zl --trace "$rp_trace" $rp_args >/dev/null 2>&1 && [[ "$($ZL run tests/run/io.zl --replay "$rp_trace" 2>&1)" == "$(cat tests/run/io.out)" ]]; then pass=$((pass+1)); echo "PASS record/replay (io.zl)"; else fail=$((fail+1)); echo "FAIL record/replay (io.zl)"; fi
-rm -f "$rp_trace"
+# (child processes too: their output, and when each fiber waited and resumed)
+for rp in io spawn spawn_pipes; do
+  rp_args=$(grep -oP '^-- run-args: \K.*' tests/run/$rp.zl || true)
+  rp_trace=$(mktemp --suffix=.jsonl)
+  if $ZL run tests/run/$rp.zl --trace "$rp_trace" $rp_args >/dev/null 2>&1 && [[ "$($ZL run tests/run/$rp.zl --replay "$rp_trace" $rp_args 2>&1)" == "$(cat tests/run/$rp.out)" ]]; then pass=$((pass+1)); echo "PASS record/replay ($rp.zl)"; else fail=$((fail+1)); echo "FAIL record/replay ($rp.zl)"; fi
+  rm -f "$rp_trace"
+done
 # embedding: the C host's output is golden
 if [[ -x bin/embed_host ]]; then
   if [[ "$(bin/embed_host)" == "$(cat examples/embed/host.out)" ]]; then pass=$((pass+1)); echo "PASS embed host (C ABI)"; else fail=$((fail+1)); echo "FAIL embed host"; diff <(bin/embed_host) examples/embed/host.out | head; fi
@@ -69,6 +72,20 @@ fi
 for eng in vm t0; do
   got=$(printf 'a\nb\r\nc' | $ZL run tests/io/stdin.zl --engine $eng 2>/tmp/zl_stdin_err)
   if [[ "$got" == "$(cat tests/io/stdin.out)" ]] && grep -qx "starting" /tmp/zl_stdin_err; then pass=$((pass+1)); echo "PASS stdin and stderr [$eng]"; else fail=$((fail+1)); echo "FAIL stdin and stderr [$eng]"; fi
+done
+# signals (spec §20.1): one SIGINT/SIGTERM cancels with cleanups and exits 128 + the signal
+for eng in vm t0; do
+  for t in "signal_busy INT 130 busy" "signal_wait TERM 143 waiting"; do
+    set -- $t
+    out=$(mktemp)
+    $ZL run --allow +Process tests/io/$1.zl --engine $eng > "$out" 2>&1 &
+    pid=$!
+    for _ in $(seq 100); do grep -qx "$4" "$out" && break; sleep 0.05; done
+    kill -$2 $pid
+    wait $pid; code=$?
+    if [[ $code == $3 ]] && [[ "$(cat "$out")" == "$(printf '%s\ncleanup ran' "$4")" ]]; then pass=$((pass+1)); echo "PASS $1 SIG$2 [$eng]"; else fail=$((fail+1)); echo "FAIL $1 SIG$2 [$eng] (status $code)"; cat "$out"; fi
+    rm -f "$out"
+  done
 done
 # Regex differential fuzz against Go's regexp (RE2), when a Go toolchain is available
 if command -v go >/dev/null 2>&1; then
@@ -92,8 +109,12 @@ rm -f "$fixtmp"
 # ZBC: every plain run test behaves the same from a verified bytecode image
 zbctmp=$(mktemp --suffix=.zbc)
 for f in tests/run/*.zl; do
-  grep -q "run-args\|expect-exit\|expect-stderr" "$f" && continue # plain runs: stdout only, nothing on stderr
-  if $ZL build "$f" -o "$zbctmp" >/dev/null 2>&1 && [[ "$($ZL run "$zbctmp" 2>&1)" == "$(cat "${f%.zl}.out")" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $f (zbc)"; fi
+  grep -q "reload-with" "$f" && continue # a reload needs source
+  run_args=$(grep -oP '^-- run-args: \K.*' "$f" || true)
+  want_exit=$(grep -oP '^-- expect-exit: \K\d+' "$f" || echo 0)
+  zcode=-1
+  if $ZL build "$f" -o "$zbctmp" >/dev/null 2>&1; then zout=$($ZL run "$zbctmp" $run_args 2>/dev/null); zcode=$?; fi
+  if [[ $zcode == "$want_exit" && "$zout" == "$(cat "${f%.zl}.out")" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $f (zbc)"; fi
 done
 rm -f "$zbctmp"
 if python3 tests/zbc_fuzz.py 40 >/dev/null; then pass=$((pass+1)); echo "PASS zbc corruption fuzz"; else fail=$((fail+1)); echo "FAIL zbc corruption fuzz"; fi

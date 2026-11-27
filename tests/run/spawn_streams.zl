@@ -1,0 +1,23 @@
+-- run-args: --allow +Process
+-- A child process is a Reader of its stdout and a Writer to its stdin (spec §20.2): the
+-- generic stream helpers work on it unchanged; `stderr()` is a Reader of its own.
+fn main()
+    c = Process.spawn("sh", ["-c", "tr a-z A-Z; echo warn1 >&2; echo warn2 >&2"])
+    writeText(c, "hello\nstreams\n")
+    c.closeStdin()
+    eachLine(c) do |line| print("out: {line}") end
+    c.stderr().eachLine do |line| print("err: {line}") end
+    print(c.wait())
+    d = Process.spawn("printf", ["a\\nb\\nc"])
+    print(readAll(d).split("\n"))
+    src = Process.spawn("seq", ["1", "5"])
+    sink = Process.spawn("sh", ["-c", "paste -sd+ | bc"])
+    print(pipeTo(src, sink))
+    sink.closeStdin()
+    print(sink.readLine())
+    -- options: a working directory and extra environment
+    w = Process.spawn("pwd", [], cwd: "/tmp")
+    print(w.readLine())
+    v = Process.spawn("sh", ["-c", "echo $ZL_SPAWN_VAR"], env: Map.new().set("ZL_SPAWN_VAR", "set"))
+    print(v.readLine())
+end
