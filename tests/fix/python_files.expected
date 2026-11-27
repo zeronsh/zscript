@@ -1,0 +1,14 @@
+fn main()
+    path = "/tmp/zl_fix_python_files.txt"
+    out = File.create(path)
+    writeText(out, "alpha\nbeta\ngamma\n")
+    out.close()
+    f = File.open(path)
+    text = readAll(f)
+    f.close()
+    print(text.lines().len())
+    g = File.open(path)
+    print(readAll(g).lines())
+    g.close()
+    Fs.remove(path)
+end

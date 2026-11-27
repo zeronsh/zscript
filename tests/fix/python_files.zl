@@ -1,0 +1,10 @@
+def main():
+    path = "/tmp/zl_fix_python_files.txt"
+    with open(path, "w") as out:
+        out.write("alpha\nbeta\ngamma\n")
+    with open(path) as f:
+        text = f.read()
+    print(len(text.splitlines()))
+    with open(path) as g:
+        print(g.readlines())
+    Fs.remove(path)

@@ -813,6 +813,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 		}
 		if foreign_append(c, e, v, name) do return infer_call(c, e, v, expected)
 		if foreign_free_call(c, e, v, name) do return c.s.t_error
+		if foreign_open(c, e, v, name) do return infer(c, e, expected)
 		if l := lookup_local(c, name); l != nil {
 			if l.is_resume {
 				l.used = true
@@ -1184,6 +1185,46 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 			return infer_call(c, e, v), true
 		}
 	}
+	// `f.read()`, `f.readlines()`, `f.write(text)` (Python's files): a `Reader`'s `read` takes a
+	// byte count, so the whole text is `readAll(f)`; a `Writer` writes `Bytes`, text with
+	// `writeText(w, s)`
+	if on.kind == .Con && on.name != "List" && on.name != "Map" && on.name != "String" {
+		reader := fmt.tprintf("%s.read", on.name) in c.globals
+		writer := fmt.tprintf("%s.write", on.name) in c.globals
+		recv := expr_text(c, f.object)
+		repl := ""
+		switch {
+		case reader && f.name == "read" && len(v.args) == 0:
+			repl = fmt.tprintf("readAll(%s)", recv)
+		case reader && (f.name == "readlines" || f.name == "readLines") && len(v.args) == 0:
+			repl = fmt.tprintf("readAll(%s).lines()", recv)
+		case writer && f.name == "write" && len(v.args) == 1:
+			if an := node(s, infer(c, v.args[0])); an.kind == .Con && an.name == "String" {
+				repl = fmt.tprintf("writeText(%s, %s)", recv, expr_text(c, v.args[0]))
+			}
+		}
+		if repl != "" {
+			d := rerr(c, "Z0303", f.name_span, "`%s.%s` %s: write `%s`", on.name, f.name, f.name == "write" ? "takes `Bytes`; text goes through `writeText`" : "reads a byte count at a time; the whole text is `readAll`", repl)
+			diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Machine)
+			obj := f.object
+			call := syntax.Call_E{}
+			if f.name == "write" {
+				call.callee = syntax.new_expr(f.name_span, syntax.Ident_E{name = "writeText"})
+				append(&call.args, obj, v.args[0])
+				e.v = call
+			} else {
+				call.callee = syntax.new_expr(f.name_span, syntax.Ident_E{name = "readAll"})
+				append(&call.args, obj)
+				if f.name == "read" {
+					e.v = call
+				} else {
+					outer := syntax.Call_E{callee = syntax.new_expr(f.name_span, syntax.Field_E{object = syntax.new_expr(e.span, call), name = "lines", name_span = f.name_span})}
+					e.v = outer
+				}
+			}
+			return infer(c, e), true
+		}
+	}
 	// `s.split()` (Python): splitting on whitespace is `words()`
 	if target == "String.split" && len(v.args) == 0 {
 		d := rerr(c, "Z0303", f.name_span, "`split` takes the separator; splitting on whitespace is `.words()`")
@@ -1438,7 +1479,14 @@ foreign_free_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, name:
 	}
 	if lookup_local(c, name) != nil do return false
 	if _, _, ok := resolve_global(c, name); ok do return false
-	for a in v.args do infer(c, a)
+	at := node(&c.s, infer(c, v.args[0]))
+	if at.kind == .Con && (method == "toInt().unwrap" || method == "toFloat().unwrap") {
+		// a number converts without failing: `int(2.7)` truncates (Python's too), `float(3)`
+		switch {
+		case at.name == "Float" && method == "toInt().unwrap": method, review = "toInt", false
+		case at.name == "Int" && method == "toFloat().unwrap": method, review = "toFloat", false
+		}
+	}
 	arg := expr_text(c, v.args[0])
 	recv := arg
 	#partial switch _ in v.args[0].v {
@@ -1455,6 +1503,32 @@ foreign_free_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, name:
 	} else {
 		diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Machine)
 	}
+	return true
+}
+
+// `open(path)`, `open(path, "w")` (Python, C): `File.open`, `File.create`, `File.append`.
+@(private)
+foreign_open :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, name: string) -> bool {
+	if name != "open" && name != "fopen" do return false
+	if len(v.args) < 1 || len(v.args) > 2 do return false
+	if lookup_local(c, name) != nil do return false
+	if _, _, ok := resolve_global(c, name); ok do return false
+	fname := "open"
+	if len(v.args) == 2 {
+		mode, is_str := v.args[1].v.(syntax.Str_E)
+		if !is_str do return false
+		switch {
+		case strings.contains(mode.value, "w"): fname = "create"
+		case strings.contains(mode.value, "a"): fname = "append"
+		case strings.contains(mode.value, "+") || strings.contains(mode.value, "x"): return false
+		}
+	}
+	repl := fmt.tprintf("File.%s(%s)", fname, expr_text(c, v.args[0]))
+	d := rerr(c, "Z0201", v.callee.span, "unknown name `%s`: Zlang writes `%s`", name, repl)
+	diag.with_help(d, "a `File` is a resource, closed when its owner's scope ends; a whole file is `Fs.read(path)` (`Fs.write(path, text)` to write one)")
+	diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Machine)
+	v.callee = syntax.new_expr(v.callee.span, syntax.Field_E{object = syntax.new_expr(v.callee.span, syntax.Ident_E{name = "File"}), name = fname, name_span = v.callee.span})
+	resize(&v.args, 1)
 	return true
 }
 
@@ -2617,6 +2691,7 @@ foreign_method :: proc(c: ^Checker, owner, name: string) -> (string, bool) {
 	case "substring", "substr":                         cands = {"slice"}
 	case "strip":                                       cands = {"trim"}
 	case "padLeft", "PadLeft", "rjust":                 cands = {"padStart"}
+	case "splitlines", "lines":                         cands = {"lines"}
 	case "padRight", "PadRight", "ljust":               cands = {"padEnd"}
 	case "reduce", "foldLeft", "inject":                cands = {"fold"}
 	case "head":                                        cands = {"first"}
@@ -3099,6 +3174,7 @@ rewrite_targets :: proc(name: string, refs: ^map[string]bool) {
 	case "Fields":                                      for t in ([]string{".words"}) do refs[t] = true
 	case "TrimSpace", "strip":                          for t in ([]string{".trim"}) do refs[t] = true
 	case "padLeft", "PadLeft", "rjust":                 for t in ([]string{".padStart"}) do refs[t] = true
+	case "splitlines":                                  for t in ([]string{".lines"}) do refs[t] = true
 	case "padRight", "PadRight", "ljust":               for t in ([]string{".padEnd"}) do refs[t] = true
 	case "HasPrefix", "startswith":                     for t in ([]string{".startsWith"}) do refs[t] = true
 	case "HasSuffix", "endswith":                       for t in ([]string{".endsWith"}) do refs[t] = true

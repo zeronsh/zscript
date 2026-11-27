@@ -16,7 +16,17 @@ Return_Site :: struct {
 	guarded: bool, // rewritten by guard_return
 }
 
+// A `with … as name:` body's end, where `name.close()` goes (Python closes it there).
+With_Close :: struct {
+	at:    u32, // source offset of the first token after the body
+	name:  string,
+	span:  Span,
+	depth: int, // the block the `with` is a statement of
+}
+
 Parser :: struct {
+	block_depth: int,
+	with_closes: [dynamic]With_Close,
 	src:   string,
 	toks:  [dynamic]Token,
 	pos:   int,
@@ -848,6 +858,62 @@ foreign_statement :: proc(p: ^Parser) -> bool {
 		p.toks[p.pos].kind = .End // recover as if `end` had been written
 		return false
 	}
+	if t.kind == .With {
+		// `with open(path) as f:` (Python): a resource is closed when its owner's scope ends,
+		// so the header is a binding, `f = open(path)`, and the body goes on in this block
+		depth := 0
+		as_at := -1
+		for k := p.pos + 1; k < len(p.toks) && p.toks[k].kind != .Newline && p.toks[k].kind != .EOF; k += 1 {
+			#partial switch p.toks[k].kind {
+			case .LParen, .LBracket, .LBrace: depth += 1
+			case .RParen, .RBracket, .RBrace: depth -= 1
+			case .Ident:
+				if depth == 0 && text(p, p.toks[k]) == "as" && k > p.pos + 1 {
+					as_at = k
+				}
+			}
+			if as_at >= 0 do break
+		}
+		if as_at < 0 || as_at + 2 >= len(p.toks) || p.toks[as_at + 1].kind != .Ident || p.toks[as_at + 2].kind != .Colon do return false
+		if k3 := p.toks[as_at + 3].kind; k3 != .Newline && k3 != .EOF do return false
+		name := p.toks[as_at + 1]
+		value_lo := p.toks[p.pos + 1].span.lo
+		value_hi := p.toks[as_at - 1].span.hi
+		d := diag.error(p.sink, "Z0111", t.span, "Zlang has no `with` block: a resource is closed when the scope that owns it ends")
+		diag.with_help(d, "bind it, `%s = …`, and use it in the same block; reading a whole file is `Fs.read(path)`", text(p, name))
+		f := diag.Fix{title = fmt.tprintf("write `%s = …`", text(p, name)), applicability = .Machine}
+		append(&f.edits, diag.Edit{Span{t.span.lo, value_lo}, fmt.tprintf("%s = ", text(p, name))}, diag.Edit{Span{value_hi, p.toks[as_at + 2].span.hi}, ""})
+		append(&d.fixes, f)
+		d = &p.sink.diags[len(p.sink.diags) - 1]
+		// Python closes the resource where the body ends: so does `name.close()` there (the
+		// body's lines are the ones indented deeper than the header)
+		header_indent := line_indent(p, t)
+		k := as_at + 3
+		for k < len(p.toks) && p.toks[k].kind == .Newline do k += 1
+		last := -1
+		for k < len(p.toks) && p.toks[k].kind != .EOF {
+			if p.toks[k].kind != .Newline && line_indent(p, p.toks[k]) <= header_indent && (k == 0 || p.toks[k - 1].kind == .Newline) do break
+			if p.toks[k].kind != .Newline do last = k
+			k += 1
+		}
+		if last >= 0 {
+			eol := int(p.toks[last].span.hi - p.base)
+			for eol < len(p.src) && p.src[eol] != '\n' do eol += 1
+			body_indent := indent_text(p, p.toks[as_at + 3 + 1 < len(p.toks) ? first_body_tok(p, as_at + 3) : last])
+			append(&f.edits, diag.Edit{Span{u32(eol) + p.base, u32(eol) + p.base}, fmt.tprintf("\n%s%s.close()", body_indent, text(p, name))})
+			d.fixes[len(d.fixes) - 1] = f
+			at := k < len(p.toks) ? p.toks[k].span.lo : max(u32)
+			append(&p.with_closes, With_Close{at = at, name = text(p, name), span = name.span, depth = p.block_depth})
+		}
+		// re-read as `name = value`
+		eq := Token{kind = .Assign, span = t.span}
+		p.toks[p.pos] = name
+		ordered_remove(&p.toks, as_at + 2)
+		ordered_remove(&p.toks, as_at + 1)
+		ordered_remove(&p.toks, as_at)
+		inject_at(&p.toks, p.pos + 1, eq)
+		return false
+	}
 	if t.kind != .Ident do return false
 	w := text(p, t)
 	n1 := peek(p, 1)
@@ -1006,9 +1072,35 @@ line_is_arm :: proc(p: ^Parser) -> bool {
 	return false
 }
 
+// The first token after the newlines following token `k`.
+@(private)
+first_body_tok :: proc(p: ^Parser, k: int) -> int {
+	i := k
+	for i < len(p.toks) - 1 && p.toks[i].kind == .Newline do i += 1
+	return i
+}
+
+// Appends `name.close()` for each `with` whose body ended before the next token of this block
+// (or, `all`, before the block's end).
+@(private)
+flush_with_closes :: proc(p: ^Parser, b: ^Block_E, all: bool) {
+	for i := 0; i < len(p.with_closes); {
+		w := p.with_closes[i]
+		if w.depth == p.block_depth && (all || peek(p).span.lo >= w.at) {
+			call := Call_E{callee = new_expr(w.span, Field_E{object = new_expr(w.span, Ident_E{name = w.name}), name = "close", name_span = w.span})}
+			append(&b.stmts, new_expr(w.span, call))
+			ordered_remove(&p.with_closes, i)
+			continue
+		}
+		i += 1
+	}
+}
+
 @(private)
 parse_block_ex :: proc(p: ^Parser, terms: Terminators, arm_mode: bool) -> ^Expr {
 	b := Block_E{}
+	p.block_depth += 1
+	defer p.block_depth -= 1
 	start := peek(p).span
 	is_clause_body := p.next_block_is_clause
 	p.next_block_is_clause = false
@@ -1016,6 +1108,7 @@ parse_block_ex :: proc(p: ^Parser, terms: Terminators, arm_mode: bool) -> ^Expr 
 	p.fn_body = false
 	for {
 		skip_nl(p)
+		if len(p.with_closes) > 0 do flush_with_closes(p, &b, false)
 		k := peek(p).kind
 		if k == .EOF || k in terms do break
 		if .Else in terms && at_elif(p) do break // `elif`: parse_if_rest reports it and goes on
@@ -1084,6 +1177,7 @@ parse_block_ex :: proc(p: ^Parser, terms: Terminators, arm_mode: bool) -> ^Expr 
 			skip_line(p)
 		}
 	}
+	if len(p.with_closes) > 0 do flush_with_closes(p, &b, true)
 	end_span := prev_span(p)
 	return new_expr(diag.span_join(start, end_span), b)
 }
