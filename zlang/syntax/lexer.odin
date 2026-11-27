@@ -269,6 +269,10 @@ lex_string :: proc(l: ^Lexer) {
 			}
 			if c == '\\' {l.pos += 2; continue}
 			if c == '\n' do break
+			if c == '{' && !brace_opens_hole(src, l.pos) {
+				l.pos += 1 // a literal brace, as in `"{\"id\": 1}"` (see brace_opens_hole)
+				continue
+			}
 			if c == '{' {
 				if peek_at(l, 1) == '{' {l.pos += 2; continue}
 				depth = 1
@@ -399,4 +403,19 @@ lex_punct :: proc(l: ^Lexer) {
 		diag.error(l.sink, "Z0101", sp(l, s, s + 1), "unexpected character `%c`", rune(c))
 		l.pos += 1
 	}
+}
+
+// Whether the `{` at `s[i]` in a string literal starts an interpolation hole. A `{` followed
+// (after spaces) by `\`, `}` or the end of the line is a literal brace: no expression starts
+// that way, and it is how JSON is written in a string, where its quotes are escaped:
+// `"{\"id\": 1}"` needs no brace escapes (spec §2.8). A bare `"` does start a hole, a string
+// literal inside it (`{"abc".len()}`, `{"x":>5}`).
+brace_opens_hole :: proc(s: string, i: int) -> bool {
+	j := i + 1
+	for j < len(s) && (s[j] == ' ' || s[j] == '\t') do j += 1
+	if j >= len(s) do return false
+	switch s[j] {
+	case '\\', '}', '\n', '\r': return false
+	}
+	return true
 }

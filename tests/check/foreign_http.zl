@@ -1,0 +1,12 @@
+-- expect-codes: Z0303 Z0301 Z0203
+-- Express/Flask habits: Response.json(status, value) builds with ofJson, a Json value is
+-- not indexed by key (get, or decode into a record), and Http has no `put`.
+fn route(req: Request) -> Response
+    body = handle req.json() with fn Fail.raise(_) Json.Null end end
+    print(body["name"])
+    Response.json(200, body)
+end
+
+fn main()
+    print(Http.put("http://x", "y"))
+end

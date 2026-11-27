@@ -1,0 +1,6 @@
+{"name": "ada", "tags": []}
+{ "a": 1 }
+{}
+set ada!
+{"a":[1,true]}
+{"id":1,"name":"x"}

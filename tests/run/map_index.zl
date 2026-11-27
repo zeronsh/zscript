@@ -1,0 +1,16 @@
+-- expect-exit: 70
+-- expect-defect: Z0904
+-- Maps index like lists: m[k] reads (a missing key is a defect, as xs[i] out of bounds is),
+-- m[k] = v writes (m = m.set(k, v)); m.get(k) is the Option.
+fn main()
+    counts = Map.new()
+    "a b a c a".words().each do |w|
+        counts[w] = counts.get(w).unwrapOr(0) + 1
+    end
+    print(counts)
+    print(counts["a"])
+    xs = [1, 2, 3]
+    xs[1] = 20
+    print(xs)
+    print(counts["zzz"])
+end

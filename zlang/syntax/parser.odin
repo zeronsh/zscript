@@ -963,7 +963,8 @@ parse_stmt :: proc(p: ^Parser) -> Stmt {
 	return e
 }
 
-// `a.b = v` → `a = { ...a, b: v }`;  `xs[i] = v` → `xs = list_set(xs, i, v)`.
+// `a.b = v` → `a = { ...a, b: v }`;  `xs[i] = v` → `xs = list_set(xs, i, v)` (`m[k] = v` →
+// `m = Map.set(m, k, v)`, chosen by the checker).
 @(private)
 desugar_assign :: proc(p: ^Parser, target, value: ^Expr, eq: Span) -> Stmt {
 	#partial switch t in target.v {
@@ -976,7 +977,8 @@ desugar_assign :: proc(p: ^Parser, target, value: ^Expr, eq: Span) -> Stmt {
 		append(&r.fields, Field_Init{name = t.name, span = t.name_span, value = value})
 		return desugar_assign(p, t.object, new_expr(diag.span_join(target.span, value.span), r), eq)
 	case Index_E:
-		c := Call_E{callee = new_expr(target.span, Ident_E{name = "list_set"})}
+		// `xs[i] = v` or `m[k] = v`: the checker picks `list_set` or `Map.set` by type
+		c := Call_E{callee = new_expr(target.span, Ident_E{name = "$index_set"})}
 		append(&c.args, t.object, t.index, value)
 		return desugar_assign(p, t.object, new_expr(diag.span_join(target.span, value.span), c), eq)
 	}
@@ -1899,6 +1901,11 @@ parse_string_lit :: proc(p: ^Parser, t: Token) -> ^Expr {
 		c := raw[i]
 		if c == '\\' {
 			i += decode_escape(p, raw, i, &b, inner_off)
+			continue
+		}
+		if c == '{' && !brace_opens_hole(raw, i) {
+			strings.write_byte(&b, '{') // a literal brace (lexer.odin, brace_opens_hole)
+			i += 1
 			continue
 		}
 		if c == '{' && i + 1 < len(raw) && raw[i + 1] == '{' {

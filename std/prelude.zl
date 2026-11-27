@@ -2145,8 +2145,8 @@ fn Response.ofText(status: Int, text: String) -> Response
 end
 
 --- A response with a JSON body.
-fn Response.ofJson(status: Int, value: Json) -> Response
-    { status: status, headers: Map.new().set("content-type", "application/json"), body: Full(value.encode().toBytes()) }
+fn Response.ofJson(status: Int, value: a) -> Response
+    { status: status, headers: Map.new().set("content-type", "application/json"), body: Full(Json.encode(value).toBytes()) }
 end
 
 --- The body's bytes.
@@ -2200,6 +2200,18 @@ end
 --- GET a URL; the whole body is read: `Http.get(url).text()`.
 fn Http.get(url: String) -> Response ! {Net, Async, Fail<NetError>}
     Http.request({ url: url })
+end
+
+--- POSTs `text` to `url` (`content-type: text/plain`); `Http.postJson` sends data as JSON,
+--- and `Http.request` takes any method, headers and body.
+fn Http.post(url: String, text: String) -> Response ! {Net, Async, Fail<NetError>}
+    Http.request({ method: "POST", url: url, headers: Map.new().set("content-type", "text/plain; charset=utf-8"), body: Full(text.toBytes()) })
+end
+
+--- POSTs `value` encoded as JSON (`content-type: application/json`): any record, list, map
+--- or `Json`. `Http.postJson(url, { name: "ada" })`.
+fn Http.postJson(url: String, value: a) -> Response ! {Net, Async, Fail<NetError>}
+    Http.request({ method: "POST", url: url, headers: Map.new().set("content-type", "application/json"), body: Full(Json.encode(value).toBytes()) })
 end
 
 --- Sends a request and reads the whole response. DNS, connection, TLS and timeout failures
@@ -2834,6 +2846,15 @@ end
 --- Entries as `(key, value)` pairs, in key order.
 fn Map.entries(m)
     mapEntries(m, [])
+end
+
+--- The value at key `k`: `m[k]`. A missing key is a defect (Z0904), as `xs[i]` out of
+--- bounds is; `m.get(k)` gives an `Option` when the key may be absent.
+fn Map.at(m, k)
+    match m.get(k) with
+        Some(v) then v
+        None then panic("key not found: {k:?}")
+    end
 end
 
 --- Runs `body` on each key and value, in key order: `counts.each do |word, n| ... end`.

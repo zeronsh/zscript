@@ -1,4 +1,4 @@
--- expect-codes: Z0102 Z0110 Z0115
+-- expect-codes: Z0102 Z0115
 -- A nested string left open inside an interpolation, at the very end of the file (no newline)
 -- once moved the lexer past the end of the source; found by tests/mutfuzz.py.
 fn main()

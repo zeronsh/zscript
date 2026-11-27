@@ -1,0 +1,33 @@
+-- run-args: --allow +Net
+-- A JSON API and a client of it, as dogfooded: records encoded with Response.ofJson and
+-- Http.postJson, a request body decoded into a record type, routes by (method, path).
+type User = { id: Int, name: String }
+
+type NewUser = { name: String }
+
+fn handleRequest(req: Request, users: Ref<List<User>>) -> Response
+    match (req.method, req.path()) with
+        ("GET", "/users") then Response.ofJson(200, users.get())
+        ("POST", "/users") then
+            body: NewUser = Json.decode(req.text())
+            user = { id: users.get().len() + 1, name: body.name }
+            users.set(users.get().push(user))
+            Response.ofJson(201, user)
+        _ then Response.ofText(404, "not found")
+    end
+end
+
+fn main()
+    users = Ref.new([])
+    l = Net.listen("127.0.0.1", 0)
+    base = "http://127.0.0.1:{l.port()}"
+    Async.scope do
+        server = Async.spawn(() => Http.serveOn(l, req => handleRequest(req, users)))
+        created = Http.postJson("{base}/users", { name: "ada" })
+        print("{created.status} {created.text()}")
+        Http.post("{base}/users", "{\"name\": \"grace\"}")
+        print(Http.get("{base}/users").text())
+        print(Http.get("{base}/nope").status)
+        server.cancel()
+    end
+end

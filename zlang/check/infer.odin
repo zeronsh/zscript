@@ -79,6 +79,26 @@ infer_inner :: proc(c: ^Checker, e: ^syntax.Expr, expected: Type_Id) -> Type_Id 
 			e.v = call
 			return infer_call(c, e, &e.v.(syntax.Call_E), expected)
 		}
+		if on := node(s, ot); on.kind == .Con && on.name == "Map" {
+			// `m[k]`: the value at a key; a missing key is a defect, like `xs[i]` out of
+			// bounds (`m.get(k)` is the `Option`)
+			call := syntax.Call_E{callee = syntax.new_expr(e.span, syntax.Ident_E{name = "Map.at"})}
+			append(&call.args, v.object)
+			append(&call.args, v.index)
+			e.v = call
+			return infer_call(c, e, &e.v.(syntax.Call_E), expected)
+		}
+		if on := node(s, ot); on.kind == .Con && on.name == "Json" {
+			n: Namer
+			d := err(c, "Z0301", v.object.span, "a `Json` value can't be indexed: it may not be an object or an array")
+			txt := expr_text(c, v.index)
+			diag.with_help(d, "read a field with `j.get(%s)` (an `Option<Json>`), an element with `j.at(i)`; or decode the whole value into a record type: `body: NewUser = Json.decode(text)`", txt)
+			if it := infer(c, v.index); node(s, it).kind == .Con && node(s, it).name == "String" {
+				diag.with_fix(d, fmt.tprintf("write `.get(%s)`", txt), Span{v.object.span.hi, e.span.hi}, fmt.tprintf(".get(%s)", txt), .Review)
+			}
+			_ = n
+			return s.t_error
+		}
 		elem := new_var(s, c.level)
 		expect_type(c, ot, list_of(s, elem), v.object.span, "indexing (only lists can be indexed)")
 		it := infer(c, v.index)
@@ -643,6 +663,13 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 	#partial switch &cv in v.callee.v {
 	case syntax.Ident_E:
 		name := cv.name
+		if name == "$index_set" && len(v.args) == 3 {
+			// `m[k] = v` on a map, `xs[i] = v` on a list (desugar_assign)
+			ot := infer(c, v.args[0])
+			on := node(s, ot)
+			cv.name = on.kind == .Con && on.name == "Map" ? "Map.set" : "list_set"
+			name = cv.name
+		}
 		if foreign_free_call(c, e, v, name) do return c.s.t_error
 		if l := lookup_local(c, name); l != nil {
 			if l.is_resume {
@@ -774,6 +801,21 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 				// static call `Type.fn(args)`
 				t := instantiate_global(c, key, g.ty, e.span)
 				fn := node(s, t)
+				if fn.kind == .Fun && len(fn.args) != len(v.args) && len(cv.name) > 0 {
+					// `Response.json(200, x)`: `json` reads one; `ofJson` builds one
+					alt := fmt.tprintf("%s.of%c%s", id.name, cv.name[0] >= 'a' && cv.name[0] <= 'z' ? cv.name[0] - 32 : cv.name[0], cv.name[1:])
+					if ag, okk := c.globals[alt]; okk && ag.kind == .Fn {
+						at := instantiate_global(c, alt, ag.ty, e.span)
+						if an := node(s, at); an.kind == .Fun && len(an.args) == len(v.args) {
+							short := alt[len(id.name) + 1:]
+							d := err(c, "Z0303", cv.name_span, "`%s` reads from a `%s`; `%s.%s(…)` builds one", key, id.name, id.name, short)
+							diag.with_fix(d, fmt.tprintf("use `%s`", short), cv.name_span, short, .Machine)
+							key = alt
+							t = at
+							fn = an
+						}
+					}
+				}
 				v.kind = .Global
 				v.target = strings.clone(key)
 				if key == "Regex.new" && len(v.args) == 1 do check_regex_literal(c, v.args[0])
@@ -797,6 +839,14 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 					return s.t_error
 				}
 				if _, _, isg := resolve_global(c, id.name); !isg {
+					if statics := static_names(c, id.name); len(statics) > 0 {
+						// `Http.put(…)`: a namespace of functions without that one
+						d := err(c, "Z0203", cv.name_span, "`%s` has no function `%s`", id.name, cv.name)
+						diag.with_note(d, "functions of `%s`: %s", id.name, strings.join(statics[:], ", ", context.temp_allocator))
+						suggest_static(d, cv.name_span, cv.name, statics[:])
+						for a in v.args do infer(c, a)
+						return s.t_error
+					}
 					if zl, known := foreign_type(id.name); known && (zl in c.types || zl in c.effects) {
 						// `Promise.all(…)`, `JSON.parse(…)`, `Date.now()`: another language's name
 						d := err(c, "Z0203", cv.object.span, "unknown effect or type `%s`: Zlang's is `%s`", id.name, zl)
