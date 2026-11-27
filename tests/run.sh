@@ -65,6 +65,11 @@ if [[ -x bin/embed_loop ]]; then
   if [[ "$(bin/embed_loop)" == "$(cat examples/embed/loop.out)" ]]; then pass=$((pass+1)); echo "PASS embed host-driven loop"; else fail=$((fail+1)); echo "FAIL embed host-driven loop"; fi
 fi
 
+# standard input (spec §20.2): a piped stream, both engines; stderr stays out of stdout
+for eng in vm t0; do
+  got=$(printf 'a\nb\r\nc' | $ZL run tests/io/stdin.zl --engine $eng 2>/tmp/zl_stdin_err)
+  if [[ "$got" == "$(cat tests/io/stdin.out)" ]] && grep -qx "starting" /tmp/zl_stdin_err; then pass=$((pass+1)); echo "PASS stdin and stderr [$eng]"; else fail=$((fail+1)); echo "FAIL stdin and stderr [$eng]"; fi
+done
 # zl fix: a foreign-style draft becomes idiomatic; review-level fixes are left alone
 fixtmp=$(mktemp --suffix=.zl); cp tests/fix/draft.zl "$fixtmp"
 $ZL fix "$fixtmp" >/dev/null 2>&1

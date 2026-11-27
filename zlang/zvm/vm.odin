@@ -326,7 +326,7 @@ vm_init :: proc(vm: ^VM, p: ^Program, slots_of: ^VM = nil) {
 	async := gc_new(Inst, .Inst)
 	async^ = Inst{effect = "Async", native = true}
 	vm.root_caps = push_cap(push_cap(nil, "Console", console), "Async", async)
-	for name in ([]string{"Spawn", "Fs", "Env", "UiCells"}) {
+	for name in ([]string{"Spawn", "Fs", "Env", "UiCells", "Stderr", "Stdin"}) {
 		inst := gc_new(Inst, .Inst)
 		inst^ = Inst{effect = name, native = true}
 		vm.root_caps = push_cap(vm.root_caps, name, inst)
@@ -1599,7 +1599,11 @@ trace_effect :: proc(vm: ^VM, effect, op: string, args: []Val, result: ^Val = ni
 
 native_op :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 	trace_effect(vm, effect, op, args)
-	if effect == "Fs" || effect == "Env" {
+	if effect == "Stderr" {
+		native.stderr_write(as_str(args[0]), op == "print")
+		return UNIT, true
+	}
+	if effect == "Fs" || effect == "Env" || effect == "Stdin" {
 		// an input from outside: replayed from a recording, or performed and recorded
 		if vm.replaying do return replay_next(vm, effect, op, args)
 		v, ok := native_io(vm, effect, op, args)
@@ -1607,14 +1611,15 @@ native_op :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 		return v, ok
 	}
 	if effect == "UiCells" do return native_io(vm, effect, op, args)
-	if effect == "Console" && op == "print" {
+	if effect == "Console" && (op == "print" || op == "write") {
+		nl := op == "print"
 		if vm.stream_out {
 			os.write_string(os.stdout, as_str(args[0]))
-			os.write_string(os.stdout, "\n")
+			if nl do os.write_string(os.stdout, "\n")
 			return UNIT, true
 		}
 		strings.write_string(&vm.out, as_str(args[0]))
-		strings.write_byte(&vm.out, '\n')
+		if nl do strings.write_byte(&vm.out, '\n')
 		return UNIT, true
 	}
 	fail(vm, "Z0911", "internal: no native implementation of `%s.%s`", effect, op)

@@ -1693,7 +1693,7 @@ Embedded code has no `main`. The host calls exported functions (§12.3), and `Pr
 
 ## 20.2 Host capabilities
 
-Root effects implemented by the runtime. `zl run` grants `Console`, `Stderr`, `Fs`, `Env`, `Clock`, `Random` and `Debug` unless `--allow` narrows the set; `Stdin`, `Process`, `Signal` and `Net` must be granted by name. An embedding host grants exactly the effects it implements or enables.
+Root effects implemented by the runtime. `zl run` grants `Console`, `Stderr`, `Stdin`, `Fs`, `Env`, `Clock`, `Random` and `Debug` unless `--allow` narrows the set; `Process`, `Signal`, `Net` and `Native` must be granted by name. Reading the stream a script was given grants no authority beyond that stream, and `cat data | zl run filter.zl` is the most common script there is, so `Stdin` is granted by default. Starting programs, talking to the network and loading native code are new authority. The check is static (Z0430, before anything runs), and a script states its needs on its first line: `#!/usr/bin/env -S zl run --allow Process,Net`. An embedding host grants exactly the effects it implements or enables.
 
 **Console, Stderr, Stdin.** Three effects, not one, so that output-only code can't read input, and so that a trace records stdin exactly.
 

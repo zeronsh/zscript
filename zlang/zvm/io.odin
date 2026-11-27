@@ -107,6 +107,17 @@ native_io :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 			vm.ui_cursor += 1
 			return v, true
 		}
+	case "Stdin":
+		switch op {
+		case "readLine":
+			line, ok := native.stdin_read_line(context.temp_allocator)
+			if !ok do return ctor_val(vm, "Option.None"), true
+			return ctor_val(vm, "Option.Some", vstr(line)), true
+		case "readAll":
+			return vstr(native.stdin_read_all(context.temp_allocator)), true
+		case "isTty":
+			return vbool(native.stdin_is_tty()), true
+		}
 	case "Env":
 		switch op {
 		case "args":

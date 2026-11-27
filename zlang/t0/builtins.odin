@@ -241,7 +241,11 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 
 // Operations of root effects, implemented by the host.
 native_op :: proc(m: ^Machine, effect, op: string, args: []Value, span: diag.Span) -> (Value, bool) {
-	if effect == "Fs" || effect == "Env" || effect == "UiCells" {
+	if effect == "Stderr" {
+		native.stderr_write(args[0].(string), op == "print")
+		return Unit_V{}, true
+	}
+	if effect == "Fs" || effect == "Env" || effect == "UiCells" || effect == "Stdin" {
 		if v, ok := native_io(effect, op, args); ok {
 			if str, iss := v.(string); iss && str == CLOSED_FILE {
 				fail(m, "Z0921", span, "this file is already closed")
@@ -250,9 +254,9 @@ native_op :: proc(m: ^Machine, effect, op: string, args: []Value, span: diag.Spa
 			return v, true
 		}
 	}
-	if effect == "Console" && op == "print" {
+	if effect == "Console" && (op == "print" || op == "write") {
 		strings.write_string(&m.out, args[0].(string))
-		strings.write_byte(&m.out, '\n')
+		if op == "print" do strings.write_byte(&m.out, '\n')
 		return Unit_V{}, true
 	}
 	fail(m, "Z0911", span, "internal: no native implementation of `%s.%s`", effect, op)

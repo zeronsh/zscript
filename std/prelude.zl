@@ -5,8 +5,24 @@
 -- `list_*`, `str_*`, `show`, `panic` and `assert` builtins it wraps.
 
 --- Text output. The host runtime provides the handler.
+--- Standard output. `print` adds a newline; `write` doesn't.
 effect Console
     print(text: String) -> Unit
+    write(text: String) -> Unit
+end
+
+--- Standard error, unbuffered: `eprint(x)` is the shorthand.
+effect Stderr
+    print(text: String) -> Unit
+    write(text: String) -> Unit
+end
+
+--- Standard input (spec §20.2). Separate from `Console`, so code that only writes can't
+--- read, and a trace records exactly what was read.
+effect Stdin
+    readLine() -> Option<String>
+    readAll() -> String
+    isTty() -> Bool
 end
 
 --- Typed, recoverable failure. Raise with `fail(error)`; recover with
@@ -128,6 +144,11 @@ end
 --- Prints any value on its own line (strings print without quotes).
 fn print(value)
     Console.print(show(value))
+end
+
+--- Prints to standard error: diagnostics and progress that shouldn't mix with output.
+fn eprint(value)
+    Stderr.print(show(value))
 end
 
 -- `fail(error)` raises a typed error. It is `Fail.raise(error)`, resolved where it is

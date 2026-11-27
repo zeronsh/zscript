@@ -1,0 +1,16 @@
+-- Stdin, Console.write and Stderr (spec §20.2); tests/run.sh pipes 'a\nb\r\nc' in.
+fn count(n)
+    match Stdin.readLine() with
+        Some(line) then
+            Console.write("[{line}]")
+            count(n + 1)
+        None then n
+    end
+end
+
+fn main()
+    eprint("starting")
+    n = count(0)
+    Console.print("")
+    print("lines: {n}, tty: {Stdin.isTty()}")
+end
