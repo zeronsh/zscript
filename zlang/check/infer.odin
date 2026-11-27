@@ -166,6 +166,16 @@ unknown_name :: proc(c: ^Checker, span: Span, name: string) -> Type_Id {
 		return c.s.t_error
 	}
 	d := err(c, "Z0201", span, "unknown name `%s`", name)
+	if len(name) > 0 && name[0] >= 'a' && name[0] <= 'z' {
+		// `log.line(…)` for the effect `Log`: the type namespace is capitalized
+		up := fmt.tprintf("%c%s", name[0] - 32, name[1:])
+		_, is_eff := c.effects[up]
+		_, is_ty := c.types[up]
+		if is_eff || is_ty {
+			diag.with_fix(d, fmt.tprintf("capitalize: `%s`", up), span, up, .Machine)
+			return c.s.t_error
+		}
+	}
 	switch name {
 	case "console", "println", "printf", "puts", "echo", "log":
 		diag.with_fix(d, "use `print`", span, "print", .Review)
@@ -1985,8 +1995,8 @@ infer_handle :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Handle_E) -> Type_
 		for i in 0 ..< len(insts) do if state[i] == 0 do visit(c, i, needed_by, state, &path, insts, e.span, &reported)
 		for inst, i in insts {
 			if used[i] do continue
-			who := inst.handler != "" ? fmt.tprintf("the `%s` handler", inst.handler) : fmt.tprintf("the `%s` clauses", inst.effect)
-			d := diag.warning(c.sink, "Z0444", e.span, "%s is never used: the handled code doesn't perform `%s`", who, inst.effect)
+			who := inst.handler != "" ? fmt.tprintf("the `%s` handler is", inst.handler) : fmt.tprintf("the `%s` clauses are", inst.effect)
+			d := diag.warning(c.sink, "Z0444", e.span, "%s never used: the handled code doesn't perform `%s`", who, inst.effect)
 			diag.with_help(d, "remove it from the `with` list")
 			if inst.effect == UNION_EFFECT do latent_param_fix(c, d, v.body)
 		}

@@ -324,8 +324,8 @@ parse_type_decl :: proc(p: ^Parser) -> ^Type_Decl {
 	start := advance(p)
 	td := new(Type_Decl)
 	td.doc = doc_before(p, start.span.lo)
-	name := expect(p, .Upper, "for the type name (types are capitalized)")
-	td.name = text(p, name)
+	name, nm := decl_name(p, "type", "types")
+	td.name = nm
 	if accept(p, .Lt) {
 		for !at(p, .Gt) && !at(p, .EOF) {
 			t := advance(p)
@@ -424,8 +424,8 @@ parse_effect_decl :: proc(p: ^Parser) -> ^Effect_Decl {
 	start := advance(p)
 	ed := new(Effect_Decl)
 	ed.doc = doc_before(p, start.span.lo)
-	name := expect(p, .Upper, "for the effect name (effects are capitalized)")
-	ed.name = text(p, name)
+	_, nm := decl_name(p, "effect", "effects")
+	ed.name = nm
 	if accept(p, .Lt) {
 		for !at(p, .Gt) && !at(p, .EOF) {
 			t := advance(p)
@@ -458,8 +458,8 @@ parse_handler_decl :: proc(p: ^Parser) -> ^Handler_Decl {
 	start := advance(p)
 	hd := new(Handler_Decl)
 	hd.doc = doc_before(p, start.span.lo)
-	name := expect(p, .Upper, "for the handler name (handlers are capitalized)")
-	hd.name = text(p, name)
+	name, nm := decl_name(p, "handler", "handlers")
+	hd.name = nm
 	if accept(p, .LParen) {
 		hd.params = parse_params(p, .RParen)
 		expect(p, .RParen, "to close the handler parameters")
@@ -2458,4 +2458,23 @@ pipe_arm_line :: proc(p: ^Parser, i: int) -> bool {
 		}
 	}
 	return false
+}
+
+// The capitalized name of a `type`, `effect` or `handler` declaration. A lowercase name
+// (`effect log`) is reported with the capitalized form as a machine fix and declared under
+// that form, so a lowercase word never becomes a type-namespace name (where it could collide
+// with a function such as `for`).
+@(private)
+decl_name :: proc(p: ^Parser, what, plural: string) -> (Token, string) {
+	if at(p, .Ident) {
+		t := advance(p)
+		w := text(p, t)
+		up := fmt.aprintf("%s%s", strings.to_upper(w[:1], context.temp_allocator), w[1:])
+		d := diag.error(p.sink, "Z0110", t.span, "%s names are capitalized: `%s %s`", what, what, up)
+		diag.with_fix(d, fmt.tprintf("capitalize: `%s`", up), t.span, up, .Machine)
+		return t, up
+	}
+	t := expect(p, .Upper, fmt.tprintf("for the %s name (%s are capitalized)", what, plural))
+	if t.kind != .Upper do return t, fmt.aprintf("$bad%d", t.span.lo) // nothing usable: a name that clashes with nothing
+	return t, text(p, t)
 }

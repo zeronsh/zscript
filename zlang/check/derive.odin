@@ -21,15 +21,26 @@ Derive_Request :: struct {
 }
 
 // At a call `Json.decode(text)` / `Args.parse()`: add the hidden arguments and remember the
-// call. Returns false when the call already has them (a re-inferred component).
+// call. A re-inferred component's calls have them already.
 derive_prepare :: proc(c: ^Checker, key: string, v: ^syntax.Call_E, span: Span) {
 	want := key == "Args.parse" ? 0 : 1
 	hidden := key == "Args.parse" ? 2 : 1
-	if len(v.args) == want {
-		for _ in 0 ..< hidden do append(&v.args, syntax.new_expr(span, syntax.Str_E{value = ""}))
-	} else if len(v.args) != want + hidden {
-		return // the arity error is reported by check_args
+	if v.derived do return // already prepared (re-inference)
+	v.derived = true
+	if len(v.args) != want {
+		// say it in the caller's terms: the schema arguments are hidden
+		if key == "Args.parse" {
+			d := err(c, "Z0303", span, "`Args.parse` takes no arguments: it reads the command line into the expected record type")
+			diag.with_help(d, "annotate the result: `opts: Options = Args.parse()`")
+		} else {
+			d := err(c, "Z0303", span, "`%s` takes 1 argument (the text), but %d were given", key, len(v.args))
+			diag.with_help(d, "annotate the result: `user: User = Json.decode(text)`")
+		}
+		// keep what fits so check_args doesn't report it again in hidden-argument terms
+		for len(v.args) > want do pop(&v.args)
+		for len(v.args) < want do append(&v.args, syntax.new_expr(span, syntax.Str_E{value = ""}))
 	}
+	for _ in 0 ..< hidden do append(&v.args, syntax.new_expr(span, syntax.Str_E{value = ""}))
 }
 
 derive_record :: proc(c: ^Checker, key: string, v: ^syntax.Call_E, result: Type_Id, span: Span) {
@@ -48,6 +59,8 @@ derive_finish :: proc(c: ^Checker) {
 		append(&parts, strings.to_string(b.out))
 		for d in b.def_list do append(&parts, d)
 		schema := strings.concatenate(parts[:])
+		// a malformed call (already reported by check_args) may lack the hidden schema slots
+		if len(r.call.args) < (r.what == "Args.parse" ? 2 : 1) do continue
 		r.call.args[len(r.call.args) - (r.what == "Args.parse" ? 2 : 1)].v = syntax.Str_E{value = strings.clone(schema)}
 		if r.what == "Args.parse" {
 			r.call.args[len(r.call.args) - 1].v = syntax.Str_E{value = args_usage(c, r.result)}

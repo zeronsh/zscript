@@ -1,0 +1,13 @@
+-- expect-codes: Z0303
+-- `Json.decode` and `Args.parse` carry hidden schema arguments; a wrong call is reported in
+-- the caller's terms, never with the hidden count (and once crashed the schema pass).
+type Options
+    level: String = "WARN"
+end
+
+fn main()
+    a: Options = Args.parse(1)
+    b: Options = Json.decode()
+    c: Options = Json.decode("x", 2)
+    print(a.level ++ b.level ++ c.level)
+end

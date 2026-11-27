@@ -282,6 +282,7 @@ lex_string :: proc(l: ^Lexer) {
 					if src[l.pos] == '\\' do l.pos += 1
 					l.pos += 1
 				}
+				if l.pos >= len(src) || src[l.pos] != '"' do break // the nested string never closes
 				l.pos += 1
 				continue
 			}
@@ -291,6 +292,7 @@ lex_string :: proc(l: ^Lexer) {
 			l.pos += 1
 		}
 	}
+	l.pos = min(l.pos, len(src)) // a trailing `\` may have stepped past the end
 	d := diag.error(l.sink, "Z0102", sp(l, start, l.pos), "unterminated string literal")
 	diag.with_help(d, "close the string with `\"` on the same line")
 	push(l, .String, start, l.pos)

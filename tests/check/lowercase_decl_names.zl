@@ -1,0 +1,17 @@
+-- expect-codes: Z0110
+-- Declaration names live in the capitalized namespace. A lowercase one gets a capitalize fix
+-- and is declared under that form (`effect for` once crashed the checker by colliding with the
+-- prelude's `for`; found by tests/mutfuzz.py).
+effect for
+end
+
+type point
+    Point(x: Int)
+end
+
+handler quiet: For
+end
+
+fn main()
+    print(Point(1))
+end
