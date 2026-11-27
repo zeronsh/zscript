@@ -1,0 +1,19 @@
+-- expect-exit: 3
+-- expect-defect: Z0903
+-- A defect still runs cleanups (spec §5.4): the failing fiber's, then the suspended ones'.
+fn main()
+    Async.scope do
+        _ = Async.spawn do
+            ensure(=> print("waiting fiber cleaned up")) do
+                Async.sleep(100)
+            end
+        end
+        ensure(=> print("outer cleanup")) do
+            ensure(=> print("inner cleanup")) do
+                Async.sleep(1)
+                xs = [1, 2]
+                print(xs[5])
+            end
+        end
+    end
+end

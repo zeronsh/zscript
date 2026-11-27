@@ -405,6 +405,28 @@ run_cleanup :: proc(vm: ^VM, cl: ^Clo_O) {
 	run(vm)
 }
 
+// A defect ends the program, but cleanups still run (spec §5.4): those on the failing stack
+// (innermost first), then those of every suspended fiber. The defect reported is the first.
+cleanup_after_defect :: proc(vm: ^VM) {
+	d := vm.defect
+	if d == nil do return
+	vm.defect = nil
+	run_cleanups_above(vm, 0)
+	vm.defect = nil
+	for fb in vm.sched.live {
+		k := fb.cont
+		if k == nil do continue
+		for i := len(k.frames) - 1; i >= 0; i -= 1 {
+			if cl := k.frames[i].cleanup; cl != nil {
+				k.frames[i].cleanup = nil
+				run_cleanup(vm, cl)
+				vm.defect = nil
+			}
+		}
+	}
+	vm.defect = d
+}
+
 // Runs the cleanups of frames[from..] (innermost first): they are being discarded.
 run_cleanups_above :: proc(vm: ^VM, from: int) {
 	for i := len(vm.frames) - 1; i >= from; i -= 1 {

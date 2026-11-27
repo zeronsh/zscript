@@ -278,7 +278,11 @@ run :: proc(m: ^Machine, e: ^syntax.Expr, env: ^Env, k: ^Frame) -> (Value, bool)
 	m.run_depth += 1
 	defer m.run_depth -= 1
 	for {
-		if m.defect != nil do return nil, false
+		if m.defect != nil {
+			// spec §5.4: cleanups still run (only the outermost run does this)
+			if m.run_depth == 1 do cleanup_after_defect(m, st.k)
+			return nil, false
+		}
 		m.steps += 1
 		if m.fuel >= 0 && m.steps > m.fuel {
 			fail(m, "Z0908", st.eval ? st.expr.span : {}, "out of fuel after %d steps", m.fuel)
@@ -811,6 +815,34 @@ apply_value :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, f: Value, args: []
 }
 
 // ---------------------------------------------------------------- effects
+
+// After a defect: the cleanups of the failing continuation (innermost first), then those of
+// every suspended fiber. The first defect is the one reported.
+cleanup_after_defect :: proc(m: ^Machine, k: ^Frame) {
+	d := m.defect
+	m.defect = nil
+	for f := k; f != nil; f = f.next {
+		if f.kind == .Cleanup && f.val != nil {
+			cl := f.val
+			f.val = nil
+			run_cleanup_value(m, cl)
+			m.defect = nil
+		}
+	}
+	for fb in m.sched.live {
+		c := fb.cont
+		if c == nil do continue
+		for &f in c.frames {
+			if f.kind == .Cleanup && f.val != nil {
+				cl := f.val
+				f.val = nil
+				run_cleanup_value(m, cl)
+				m.defect = nil
+			}
+		}
+	}
+	m.defect = d
+}
 
 // Runs an `ensure` cleanup to completion (a nested run; it may not wait).
 run_cleanup_value :: proc(m: ^Machine, cl: Value) {
