@@ -1,0 +1,13 @@
+fn average(xs: List<Int>)
+    total = xs.fold(0, (a, b) => a + b)
+    if xs.len() == 0 or false == true then
+        0
+    else
+        total / list_len(xs)
+    end
+end
+
+fn main()
+    console = 1
+    print(average([3, 4, 5]))
+end

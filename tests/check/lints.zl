@@ -1,0 +1,17 @@
+-- expect-codes: Z0601 Z0602 Z0603 Z0604 Z0605 Z0606
+fn checks(xs: List<Int>, flag: Bool, o: Option<Int>)
+    a = flag == true
+    b = not (xs.len() == 0)
+    c = if a then true else false end
+    n = list_len(xs)
+    total = xs.fold(0, (acc, x) => acc + x)
+    d = match o with
+        Some(v) then v
+        None then 0
+    end
+    if b and c then n + total + d else 0 end
+end
+
+fn main()
+    print(checks([1, 2], true, Some(3)))
+end

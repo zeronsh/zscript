@@ -9,6 +9,7 @@ This is the canonical style guide, and it's short on purpose. Every construct ha
 3. For any hole, the report gives the type needed, the effects available, and the values in scope that fit.
 4. Run `zl sig file.zl` to see every inferred signature, including effects, without reading bodies.
 5. Run `zl explain Z0301` for the idiomatic fix for any code.
+6. Run `zl fix file.zl` to apply every machine-safe fix at once (constructs from other languages, idiom lints), then format.
 
 ## Values and variables
 

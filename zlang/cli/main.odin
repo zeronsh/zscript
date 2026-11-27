@@ -34,6 +34,7 @@ usage:
   zl diff  <old.zl> <new.zl> | <file.zl> --git REV
                                            signature and authority (effects) changes, for review
   zl fmt   <file.zl>… [--check|--stdout]   rewrite in the canonical layout (no options, idempotent)
+  zl fix   <file.zl> [--json]              apply every machine-safe fix (foreign idioms, lints), then format
   zl mcp                                   Model Context Protocol server on stdio (tools for agents)
   zl explain <CODE>                        explanation and idiomatic fix for a diagnostic code
   zl codes [--json]                        list every diagnostic code
@@ -240,6 +241,8 @@ main :: proc() {
 		os.exit(cmd_diff(positional[:], json))
 	case "mcp":
 		os.exit(cmd_mcp())
+	case "fix":
+		os.exit(cmd_fix(positional[:], json))
 	case "fmt":
 		os.exit(cmd_fmt(positional[:], slice.contains(args, "--check"), slice.contains(args, "--stdout")))
 	case "idioms":
@@ -621,6 +624,71 @@ cmd_sig :: proc(args: []string, json: bool) -> int {
 		}
 	}
 	return s.sink.error_count > 0 ? 1 : 0
+}
+
+// ---------------------------------------------------------------- fix
+
+// `zl fix file.zl`: applies every machine-applicable fix, re-checking until nothing changes
+// (at most 8 passes), then formats. Review-level fixes are left for a person or agent.
+cmd_fix :: proc(args: []string, json: bool) -> int {
+	if len(args) < 1 {fmt.eprintln("usage: zl fix <file.zl>"); return 2}
+	path := args[0]
+	applied := 0
+	for _ in 0 ..< 8 {
+		s, ok := load(path, false)
+		if !ok do return 2
+		Edit :: struct {
+			lo, hi: int,
+			text:   string,
+		}
+		edits := make([dynamic]Edit, context.temp_allocator)
+		for &d in s.sink.diags {
+			if d.file != s.user do continue
+			for f in d.fixes {
+				if f.applicability != .Machine do continue
+				for e in f.edits do append(&edits, Edit{int(e.span.lo), int(e.span.hi), e.replace})
+				break
+			}
+		}
+		if len(edits) == 0 do break
+		// apply from the end, skipping overlaps (the next pass picks them up)
+		slice.sort_by(edits[:], proc(a, b: Edit) -> bool {return a.lo > b.lo})
+		text := s.sink.sources[s.user].text
+		limit := len(text) + 1
+		b := strings.builder_make()
+		parts := make([dynamic]string, context.temp_allocator)
+		cursor := len(text)
+		for e in edits {
+			if e.hi > limit || e.hi > cursor do continue
+			append(&parts, text[e.hi:cursor], e.text)
+			cursor = e.lo
+			limit = e.lo
+			applied += 1
+		}
+		append(&parts, text[:cursor])
+		for i := len(parts) - 1; i >= 0; i -= 1 do strings.write_string(&b, parts[i])
+		_ = os.write_entire_file(path, transmute([]u8)strings.to_string(b))
+	}
+	s, _ := load(path, json)
+	syntax_ok := true
+	for d in s.sink.diags do if d.severity == .Error && strings.has_prefix(d.code, "Z01") do syntax_ok = false
+	if syntax_ok {
+		// only well-formed code gets the canonical layout
+		if data, err := os.read_entire_file(path, context.allocator); err == nil {
+			if out, fok := format.format_source(string(data)); fok && out != string(data) {
+				_ = os.write_entire_file(path, transmute([]u8)out)
+				s, _ = load(path, json)
+			}
+		}
+	}
+	remaining := s.sink.error_count
+	if json {
+		fmt.printf(`{{"applied":%d,"errors":%d}}`+"\n", applied, remaining)
+	} else {
+		fmt.printf("applied %d fix(es); %d error(s) remain\n", applied, remaining)
+		if remaining > 0 do print_diags(s)
+	}
+	return remaining > 0 ? 1 : 0
 }
 
 // ---------------------------------------------------------------- fmt

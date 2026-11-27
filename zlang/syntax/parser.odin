@@ -14,6 +14,7 @@ Parser :: struct {
 	attrs: [dynamic]string,
 	foreign_braces: int, // `{` opened by a skipped foreign construct, awaiting its `}`
 	chain_end:      Span, // the `end` that closed the last `else if` chain
+	open_brace_blocks: int, // foreign `{` blocks diagnosed and not yet closed
 }
 
 parse_module :: proc(src: string, sink: ^diag.Sink, file: int) -> Module {
@@ -445,8 +446,15 @@ parse_clause :: proc(p: ^Parser, default_effect: string) -> ^Clause {
 foreign_statement :: proc(p: ^Parser) -> bool {
 	t := peek(p)
 	if t.kind == .LBrace && (peek(p, 1).kind == .Newline || peek(p, 1).kind == .EOF) {
-		// `{` ending a line opens a foreign block; any other `{` starts a record literal
+		// `{` ending a line opens a foreign block; any other `{` starts a record literal.
+		// Its body already continues until `end`, so deleting the `{` is exact (the matching
+		// `}` becomes `end`).
 		d := diag.error(p.sink, "Z0112", t.span, "Zlang has no brace blocks")
+		// delete the brace and the space before it
+		lo := t.span.lo
+		for lo > p.base && p.src[lo - p.base - 1] == ' ' do lo -= 1
+		diag.with_fix(d, "remove `{` (the block runs until `end`)", Span{lo, t.span.hi}, "")
+		p.open_brace_blocks += 1
 		diag.with_help(d, "blocks run until `end`: `if c then ... end`, `fn f() ... end`, `xs.each do |x| ... end`")
 		skip_line(p)
 		return true
@@ -459,7 +467,9 @@ foreign_statement :: proc(p: ^Parser) -> bool {
 			return true
 		}
 		d := diag.error(p.sink, "Z0112", t.span, "unexpected `}`: Zlang blocks are closed with `end`")
-		diag.with_fix(d, "use `end`", t.span, "end", .Review)
+		// exact when it closes a brace block whose `{` we diagnosed
+		diag.with_fix(d, "use `end`", t.span, "end", p.open_brace_blocks > 0 ? .Machine : .Review)
+		if p.open_brace_blocks > 0 do p.open_brace_blocks -= 1
 		p.toks[p.pos].kind = .End // recover as if `end` had been written
 		return false
 	}

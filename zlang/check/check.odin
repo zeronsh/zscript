@@ -641,6 +641,12 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 	}
 
 	if c.sink.error_count == 0 do run_escape(c, modules)
+	if c.sink.error_count == 0 {
+		for m in modules {
+			if m.file == 0 do continue // the prelude may use builtins directly
+			lint_module(c, m, c.sink.sources[m.file].text)
+		}
+	}
 
 	c.sink.current = c.user_file
 	if g, ok := c.globals["main"]; ok && g.kind == .Fn && g.file == user_file {

@@ -183,6 +183,13 @@ Grant the effect or remove the code that needs it; zl sig shows which functions 
 	{"Z0940", "host call refused (embedding)", `zl_call checks arguments against the function's inferred parameter types before
 running anything: the host boundary is typed (spec §12.2). Pass the right zl_value tag,
 or check the signature with zl sig.`},
+	{"Z0601", "redundant boolean comparison", `Write cond, not cond == true; write not cond, not cond == false.`},
+	{"Z0602", "negated comparison", `Write a != b instead of not (a == b).`},
+	{"Z0603", "if returning its condition", `if c then true else false end is just c.`},
+	{"Z0604", "internal builtin called directly", `list_*, str_* and to_* builtins exist for the prelude. Use the method:
+xs.len(), s.split(","), n.toFloat().`},
+	{"Z0605", "fold that is a sum", `xs.fold(0, (a, b) => a + b) is xs.sum().`},
+	{"Z0606", "match that is unwrapOr", `match o with Some(x) then x None then d end is o.unwrapOr(d).`},
 	{"Z0501", "typed hole", `? (or ?name) is a hole: a placeholder the compiler type-checks around. It
 reports the type needed, the effects available, and values in scope that fit.
 Programs with holes still compile; reaching a hole at run time is a defect.`},
