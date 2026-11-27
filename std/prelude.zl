@@ -3506,7 +3506,7 @@ end
 --- The words: the runs of characters between whitespace (spaces, tabs, newlines), with no
 --- empty ones. `"  a b\nc ".words()` is `["a", "b", "c"]` (Python's `split()`).
 fn String.words(s: String) -> List<String>
-    str_split(s.replace("\t", " ").replace("\n", " ").replace("\r", " "), " ").filter(w => w != "")
+    str_words(s)
 end
 
 --- The text after the first `n` characters (all of it when `n` ≤ 0, none past the end).

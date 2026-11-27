@@ -1522,7 +1522,7 @@ builtin_arity :: proc(name: string) -> int {
 		return 5
 	case "list_set", "list_slice", "str_slice", "str_replace", "list_sort_by_keys":
 		return 3
-	case "list_sort":
+	case "list_sort", "str_words":
 		return 1
 	case "str_to_int", "str_to_float":
 		return 1
@@ -1603,6 +1603,11 @@ sort_indices :: proc(n: int, keys: []Val, desc: bool) -> []int {
 	return idx
 }
 
+// ASCII whitespace: what `words` splits on.
+is_space_byte :: proc(b: u8) -> bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f'
+}
+
 new_list :: proc(items: []Val) -> Val {
 	l := gc_new(List_O, .List)
 	l.items = items
@@ -1675,6 +1680,21 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		runes := utf8.string_to_runes(as_str(args[0]), context.temp_allocator)
 		lo, hi := clamp_range(args[1].i, args[2].i, len(runes))
 		return vstr(utf8.runes_to_string(runes[lo:hi], context.temp_allocator)), true
+	case "str_words":
+		// the runs between whitespace, none empty (Python's `split()`)
+		s := as_str(args[0])
+		parts := make([dynamic]string, context.temp_allocator)
+		i := 0
+		for i < len(s) {
+			for i < len(s) && is_space_byte(s[i]) do i += 1
+			j := i
+			for j < len(s) && !is_space_byte(s[j]) do j += 1
+			if j > i do append(&parts, s[i:j])
+			i = j
+		}
+		items := gc_vals(len(parts))
+		for x, k in parts do items[k] = vstr(x)
+		return new_list(items), true
 	case "str_split":
 		sep := as_str(args[1])
 		parts := strings.split(as_str(args[0]), sep, context.temp_allocator)

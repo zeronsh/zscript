@@ -923,6 +923,7 @@ register_builtins :: proc(c: ^Checker) {
 	builtin(c, "str_len", {S}, I)
 	builtin(c, "str_slice", {S, I, I}, S)
 	builtin(c, "str_split", {S, S}, list_of(s, S))
+	builtin(c, "str_words", {S}, list_of(s, S))
 	jx := gv(c)
 	builtin(c, "str_join", {list_of(s, jx), S}, S) // any list: non-strings are shown
 	builtin(c, "str_contains", {S, S}, B)

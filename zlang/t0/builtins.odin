@@ -49,7 +49,7 @@ builtin_arity :: proc(name: string) -> int {
 		return 5
 	case "list_set", "list_slice", "str_slice", "str_replace", "list_sort_by_keys":
 		return 3
-	case "list_sort":
+	case "list_sort", "str_words":
 		return 1
 	case "str_to_int", "str_to_float":
 		return 1
@@ -401,6 +401,20 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 		runes := utf8.string_to_runes(s, context.temp_allocator)
 		lo, hi := clamp_range(args[1].(i64), args[2].(i64), len(runes))
 		return utf8.runes_to_string(runes[lo:hi]), true
+	case "str_words":
+		s := args[0].(string)
+		out := new(List_V)
+		parts := make([dynamic]Value)
+		i := 0
+		for i < len(s) {
+			for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r' || s[i] == '\v' || s[i] == '\f') do i += 1
+			j := i
+			for j < len(s) && !(s[j] == ' ' || s[j] == '\t' || s[j] == '\n' || s[j] == '\r' || s[j] == '\v' || s[j] == '\f') do j += 1
+			if j > i do append(&parts, Value(strings.clone(s[i:j])))
+			i = j
+		}
+		out.items = parts[:]
+		return out, true
 	case "str_split":
 		s := args[0].(string)
 		sep := args[1].(string)
