@@ -11,6 +11,7 @@ The spec (`spec/zlang-design.md`) describes the design. This file describes the 
 | Inference | HM with levels and generalization of `fn` declarations (top-level and local) in SCC order; row-polymorphic records; effect rows with scoped labels; containment checks (`require_row`) for calls; numeric, ordering and concatenation constraints with defaulting | `zlang/check/` |
 | Effects (typing) | Lexical capability semantics (§4.2): lambdas capture their effects, latent effects come from expected parameter types (`body: () -> Unit ! {Break}`), and effect variables tunnel. Named handlers with parameters and `value` clauses; inline clauses; dependency wiring between the handlers in one `handle`; completeness checks with generated stubs | `zlang/check/infer.odin` |
 | Patterns | Constructors, literals, records, lists with `...rest`, wildcards; Maranget exhaustiveness with a concrete witness; unreachable-arm warnings | `zlang/check/exhaust.odin` |
+| ZVM bytecode VM (T1p) | Register VM in portable Odin: typed opcodes; Lua-style argument windows; guaranteed tail calls; closures that capture values, with boxes only for captured-and-assigned variables; handle bodies run in prompt frames; abortive clauses unwind; control clauses copy the frames and registers out to a continuation, and every resume thaws a fresh copy (boxes created inside it are copied too). It is the default engine (`--engine t0` selects the oracle). Every run test executes on both engines against the same golden output. | `zlang/zvm/` |
 | T0 evaluator | A CEK machine with an explicit frame list; proper tail calls; capability lists carried by the lexical environment; tail-resumptive, abortive and control clauses; continuations frozen by value and thawed fresh on every resume, so multi-shot works and each resumption gets isolated locals; `Int` overflow, division and index defects; fuel | `zlang/t0/` |
 | Prelude | `Console`, `Fail`, `Break`, `Continue` and `Escape` effects; `Option`, `Result` and `Range`; `loop`, `while`, `for`, `escape`, `break`, `continue`; list, string, option and number methods, all written in Zlang | `std/prelude.zl` |
 | Tooling | `zl run`, `check`, `sig`, `test`, `type`, `explain`, `codes`, `idioms`, each with `--json` where it applies; stable diagnostic codes with `zl explain` entries | `zlang/cli/`, `zlang/diag/` |
@@ -27,7 +28,18 @@ The spec (`spec/zlang-design.md`) describes the design. This file describes the 
 | Tuples, named arguments, `type X = T`, `distinct`, `import`/`export` | Implemented. Tuples are records `{_0, _1}`; named arguments are a trailing record; modules prefix functions and values; types, constructors, effects and handlers are global. | Per-module type namespaces when real packages need them. |
 | Rose-style row mapping (§5.6), abilities (§3.8) | Not yet | Planned. |
 | T0 reclaims memory | Popped frames are recycled; environments and values are never freed (one process arena) | T0 is the oracle, not a production tier. Perceus belongs to the real tiers. In practice about 0.5 KB per function call. |
-| Concurrency, fibers, hot reload, ZBC, T1–T3, embedding ABI | Not started | Spec §18 milestones M3–M8. |
+| ZVM memory | Objects come from one never-freed arena. Programs that allocate in loops grow without bound (for example about 1.7 KB per iteration of a `for` loop, because each iteration installs a `Continue` handler). | Perceus-style RC needs the Core IR with ownership analysis (§10). Until then, the next step is a precise collector at instruction safepoints, which is a documented bootstrap deviation from §10.1. |
+| ZBC as a serialized, verified artifact (§8.7); T1 generated interpreter; T2/T3 | The bytecode exists only in memory | Spec §18 M3 and M6–M7. |
+| Concurrency, fibers, hot reload, embedding ABI | Not started | Spec §18 milestones M4, M5 and M8. |
+
+## Measurements (this machine, 2026-11-27; `/usr/bin/time`, best of one run)
+
+| Program | ZVM | T0 | CPython 3 |
+|---|---|---|---|
+| `fib(30)` (1.6M calls) | 0.11 s, 3.5 MB | 0.72 s, 718 MB | 0.10 s, 10 MB |
+| 3M-iteration tail-recursive count plus a 200k `for` loop | 0.23 s, 350 MB | 2.07 s, 1.6 GB | — |
+
+These are bootstrap numbers for the portable switch-dispatch interpreter, not the targets in §14.
 
 ## Not yet (by spec section)
 

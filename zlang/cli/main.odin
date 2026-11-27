@@ -6,6 +6,7 @@ import "../check"
 import "../diag"
 import "../syntax"
 import "../t0"
+import "../zvm"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
@@ -21,7 +22,8 @@ VERSION :: "0.2.0-bootstrap"
 USAGE :: `zl — the Zlang toolchain (bootstrap: front end + T0 reference evaluator)
 
 usage:
-  zl run   <file.zl> [--json] [--fuel N]   type-check, then run fn main()
+  zl run   <file.zl> [--json] [--fuel N] [--engine vm|t0]
+                                           type-check, then run fn main() (bytecode VM by default)
   zl check <file.zl> [--json]              diagnostics only (holes are reported, not errors)
   zl sig   <file.zl> [--json]              inferred signatures of every declaration
   zl test  <file.zl> [--json]              run test("...") do ... end blocks
@@ -32,7 +34,44 @@ usage:
   zl version
 `
 
+// Execution engine: "vm" (the bytecode VM, default) or "t0" (the reference evaluator).
+engine := "vm"
+
+Run_Result :: struct {
+	out:    string,
+	steps:  i64,
+	defect: Maybe(t0.Defect),
+	ok:     bool,
+}
+
+// Runs `main` (or, when `body` is set, a test body) on the selected engine.
+execute :: proc(s: ^Session, body: ^syntax.Expr, fuel: i64) -> Run_Result {
+	if engine == "t0" {
+		m := make_machine(s)
+		m.fuel = fuel
+		ok: bool
+		if body == nil do _, ok = t0.call_main(m, "main")
+		else do _, ok = t0.eval_root(m, body)
+		return Run_Result{out = strings.to_string(m.out), steps = m.steps, defect = m.defect, ok = ok}
+	}
+	if s.program == nil do s.program = zvm.compile_program(&s.checker, s.modules[:], s.checker.file_prefix)
+	vm := new(zvm.VM)
+	zvm.vm_init(vm, s.program)
+	vm.fuel = fuel
+	ok: bool
+	if body == nil {
+		_, ok = zvm.run_fn(vm, "main")
+	} else {
+		pr := zvm.compile_entry(s.program, &s.checker, body, s.user, "test")
+		_, ok = zvm.run_proto(vm, pr, vm.root_caps)
+	}
+	r := Run_Result{out = strings.to_string(vm.out), steps = vm.steps, ok = ok}
+	if d, has := vm.defect.?; has do r.defect = t0.Defect{code = d.code, message = d.message, span = d.span, file = d.file}
+	return r
+}
+
 Session :: struct {
+	program: ^zvm.Program,
 	user_module: ^syntax.Module,
 	sink:    diag.Sink,
 	checker: check.Checker,
@@ -55,10 +94,16 @@ main :: proc() {
 	}
 	json := slice.contains(args, "--json")
 	fuel: i64 = -1
+	engine = "vm"
 	positional: [dynamic]string
 	for i := 1; i < len(args); i += 1 {
 		a := args[i]
 		if a == "--json" do continue
+		if a == "--engine" && i + 1 < len(args) {
+			engine = args[i + 1]
+			i += 1
+			continue
+		}
 		if a == "--fuel" && i + 1 < len(args) {
 			v, ok := strconv.parse_i64(args[i + 1])
 			if ok do fuel = v
@@ -242,16 +287,15 @@ cmd_run :: proc(args: []string, json: bool, fuel: i64) -> int {
 		return 1
 	}
 	if !json && len(s.sink.diags) > 0 do print_diags(s) // holes / warnings
-	m := make_machine(s)
-	m.fuel = fuel
-	_, ran := t0.call_main(m, "main")
-	out := strings.to_string(m.out)
+	r := execute(s, nil, fuel)
+	out := r.out
+	ran := r.ok
 	if json {
 		b := strings.builder_make()
 		strings.write_string(&b, `{"output":`)
 		diag.json_string(&b, out)
-		fmt.sbprintf(&b, `,"steps":%d`, m.steps)
-		if d, has := m.defect.?; has {
+		fmt.sbprintf(&b, `,"steps":%d,"engine":%q`, r.steps, engine)
+		if d, has := r.defect.?; has {
 			strings.write_string(&b, `,"defect":`)
 			defect_json(&b, s, d)
 		}
@@ -267,7 +311,7 @@ cmd_run :: proc(args: []string, json: bool, fuel: i64) -> int {
 		fmt.print(strings.to_string(b))
 	} else {
 		fmt.print(out)
-		if d, has := m.defect.?; has do defect_human(s, d)
+		if d, has := r.defect.?; has do defect_human(s, d)
 	}
 	return ran ? 0 : 3
 }
@@ -286,24 +330,23 @@ cmd_test :: proc(args: []string, json: bool) -> int {
 	failed := 0
 	if json do strings.write_string(&b, `{"tests":[`)
 	for t, i in s.checker.tests {
-		m := make_machine(s)
-		m.fuel = 50_000_000
-		_, passed := t0.eval_root(m, t.body)
+		r := execute(s, t.body, 50_000_000)
+		passed := r.ok
 		if !passed do failed += 1
 		if json {
 			if i > 0 do strings.write_byte(&b, ',')
 			strings.write_string(&b, `{"name":`)
 			diag.json_string(&b, t.name)
 			fmt.sbprintf(&b, `,"passed":%v,"output":`, passed)
-			diag.json_string(&b, strings.to_string(m.out))
-			if d, has := m.defect.?; has {
+			diag.json_string(&b, r.out)
+			if d, has := r.defect.?; has {
 				strings.write_string(&b, `,"defect":`)
 				defect_json(&b, s, d)
 			}
 			strings.write_byte(&b, '}')
 		} else {
 			fmt.printf("%s  %s\n", passed ? "PASS" : "FAIL", t.name)
-			if d, has := m.defect.?; has do defect_human(s, d)
+			if d, has := r.defect.?; has do defect_human(s, d)
 		}
 	}
 	if json {

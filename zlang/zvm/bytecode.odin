@@ -1,0 +1,146 @@
+package zvm
+
+import "../diag"
+import "../syntax"
+
+Op :: enum u8 {
+	Nop,
+	Move,        // R[a] = R[b]
+	LoadK,       // R[a] = K[b]
+	LoadInt,     // R[a] = i32(b)
+	LoadUnit,    // R[a] = ()
+	LoadBool,    // R[a] = b != 0
+	LoadGFn,     // R[a] = closure of global fn b (captures current capabilities)
+	LoadGVal,    // R[a] = top-level value b (evaluated once)
+	LoadBuiltin, // R[a] = builtin b as a function value
+	LoadCtorFn,  // R[a] = constructor b as a function value
+	LoadSelf,    // R[a] = the running closure (local fn recursion)
+	LoadCap,     // R[a] = captures[b]
+	LoadCapBox,  // R[a] = captures[b].box.v
+	StoreCapBox, // captures[a].box.v = R[b]
+	Box,         // R[a] = new box(R[a])
+	LoadBox,     // R[a] = R[b].box.v
+	StoreBox,    // R[a].box.v = R[b]
+	Closure,     // R[a] = closure of proto b
+	AddI, SubI, MulI, DivI, ModI, AddW, SubW, MulW, NegI,
+	AddF, SubF, MulF, DivF, ModF, NegF,
+	Eq, Ne, LtI, LeI, LtF, LeF, LtS, LeS,
+	ConcatS, ConcatL,
+	Not,
+	Jmp,         // pc = b
+	JmpF,        // if !R[a] then pc = b
+	JmpT,        // if R[a] then pc = b
+	NewList,     // R[a] = [R[b] .. R[b+c])
+	Index,       // R[a] = R[b][R[c]]  (defect when out of range)
+	NewRec,      // R[a] = record of desc c from R[b ..]
+	UpdRec,      // R[a] = { ...R[b], fields of desc c from R[b+1 ..] }
+	GetField,    // R[a] = R[b].K[c]
+	NewCtor,     // R[a] = ctor b(R[c] ..)
+	TestCtor,    // if R[a] is not ctor b then pc = c
+	GetArg,      // R[a] = R[b].args[c]
+	TestLen,     // if len(R[a]) != b then pc = c
+	TestLenGe,   // if len(R[a]) < b then pc = c
+	ListGet,     // R[a] = R[b].items[c]
+	ListRest,    // R[a] = R[b].items[c:]
+	Interp,      // R[a] = show(R[b]) ++ … for c values
+	Call,        // R[a] = fn b(R[c] ..)
+	CallV,       // R[a] = R[b](R[b+1] .. R[b+c])
+	CallB,       // R[a] = builtin b(R[c] ..)
+	TailCall,    // return fn b(R[c] ..)
+	TailCallV,   // return R[b](R[b+1] .. R[b+c])
+	Ret,         // return R[a]
+	Perform,     // R[a] = op b(R[c] ..)
+	Handle,      // R[a] = handle desc b with closures/args at R[c ..]
+	Hole,        // defect: reached hole K[b]
+	MatchFail,   // defect: no arm matched R[a]
+}
+
+Instr :: struct {
+	op:   Op,
+	a:    u16,
+	b:    u32,
+	c:    u32,
+}
+
+Cap_Src :: struct {
+	from_reg: bool, // capture the parent's register (else the parent's capture)
+	idx:      int,
+	name:     string,
+}
+
+Proto :: struct {
+	name:    string,
+	nparams: int,
+	nregs:   int,
+	code:    [dynamic]Instr,
+	spans:   [dynamic]diag.Span,
+	file:    int,
+	consts:  [dynamic]Val,
+	caps:    [dynamic]Cap_Src,
+	latent:  []string, // effects supplied by the caller (lambdas passed to `for`, …)
+	captures_caps: bool, // lambdas capture the creation site's capabilities; fns use the caller's
+}
+
+Clause_Kind :: enum u8 {
+	Tail,    // value returns to the perform site
+	Abort,   // value becomes the handle's result
+	Control, // receives the continuation
+}
+
+Clause_Desc :: struct {
+	op:    string,
+	kind:  Clause_Kind,
+	slot:  int,            // inline: closure slot (relative to the Handle base); named: proto index
+	src:   ^syntax.Clause, // patterns and type heads, matched by the VM before committing
+}
+
+Named_Handler :: struct {
+	name:     string,
+	effect:   string,
+	nparams:  int,
+	clauses:  [dynamic]Clause_Desc, // slot = index into protos
+	protos:   [dynamic]^Proto,      // clause bodies; capture the handler's parameters
+	value:    ^Proto,
+}
+
+Inst_Desc :: struct {
+	effect:   string,
+	named:    ^Named_Handler,
+	clauses:  [dynamic]Clause_Desc,
+	arg_slot: int, // named: first argument slot
+}
+
+Handle_Desc :: struct {
+	insts:      [dynamic]Inst_Desc,
+	value_slot: int, // inline `value` clause closure slot, or -1
+}
+
+Rec_Desc :: struct {
+	shape: ^Shape,
+	perm:  []int, // perm[i] = source-order index of the field stored at shape slot i
+	names: []string, // source-order names (for updates)
+}
+
+Op_Desc :: struct {
+	effect, op: string,
+	nargs:      int,
+}
+
+Program :: struct {
+	protos:   [dynamic]^Proto,
+	fns:      [dynamic]^Proto,
+	fn_ids:   map[string]int,
+	vals:     [dynamic]^Proto,
+	val_ids:  map[string]int,
+	ctors:    [dynamic]^Ctor_Info,
+	ctor_ids: map[string]int,
+	ops:      [dynamic]Op_Desc,
+	op_ids:   map[string]int,
+	handles:  [dynamic]^Handle_Desc,
+	named:    map[string]^Named_Handler,
+	recs:     [dynamic]Rec_Desc,
+	builtins: [dynamic]string,
+	builtin_ids: map[string]int,
+	shapes:   Shapes,
+	strings:  map[string]Val, // interned string constants
+}

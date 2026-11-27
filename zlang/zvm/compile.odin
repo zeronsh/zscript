@@ -1,0 +1,956 @@
+package zvm
+
+import "../check"
+import "../diag"
+import "../syntax"
+import "core:fmt"
+import "core:slice"
+import "core:strings"
+
+// Compiles checked modules to bytecode. Requires a program with no type errors.
+
+Slot :: struct {
+	name:  string,
+	reg:   int,
+	boxed: bool,
+}
+
+FnC :: struct {
+	p:         ^Program,
+	chk:       ^check.Checker,
+	proto:     ^Proto,
+	parent:    ^FnC,
+	locals:    [dynamic]Slot,
+	cap_index: map[string]int,
+	cap_boxed: map[string]bool,
+	next:      int,
+	boxed:     ^map[string]bool,
+	self_name: string,
+	file:      int,
+	pseudo:    bool, // stands for a named handler's parameters; children analyse their own boxes
+}
+
+Var_Kind :: enum u8 {
+	None,
+	Local,
+	Cap,
+	Self,
+}
+
+Var_Ref :: struct {
+	kind:  Var_Kind,
+	idx:   int,
+	boxed: bool,
+}
+
+// ---------------------------------------------------------------- program setup
+
+BUILTINS := []string {
+	"show", "panic", "assert", "list_len", "list_get", "list_set", "list_push", "list_slice",
+	"str_len", "str_slice", "str_split", "str_join", "str_contains", "str_chars", "str_trim",
+	"str_to_upper", "str_to_lower", "to_float", "to_int", "sqrt", "floor", "ref_new", "ref_get", "ref_set",
+}
+
+compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_prefix: map[int]string) -> ^Program {
+	p := new(Program)
+	for b, i in BUILTINS {
+		append(&p.builtins, b)
+		p.builtin_ids[b] = i
+	}
+	names := make([dynamic]string, context.temp_allocator)
+	for name in chk.ctors do append(&names, name)
+	slice.sort(names[:])
+	for name in names {
+		ci := chk.ctors[name]
+		info := new(Ctor_Info)
+		info^ = Ctor_Info{name = name, type_name = ci.type_name, arity = ci.arity}
+		p.ctor_ids[name] = len(p.ctors)
+		append(&p.ctors, info)
+	}
+	// assign ids to every top-level fn and value first (calls may be forward)
+	Pending :: struct {
+		key:  string,
+		decl: ^syntax.Fn_Decl,
+		val:  ^syntax.Let_S,
+		file: int,
+	}
+	todo: [dynamic]Pending
+	for m in modules {
+		for item in m.items {
+			#partial switch it in item {
+			case ^syntax.Fn_Decl:
+				key := it.owner != "" ? fmt.aprintf("%s.%s", it.owner, it.name) : fmt.aprintf("%s%s", file_prefix[m.file], it.name)
+				pr := new(Proto)
+				pr.name = key
+				pr.file = m.file
+				p.fn_ids[key] = len(p.fns)
+				append(&p.fns, pr)
+				append(&todo, Pending{key = key, decl = it, file = m.file})
+			case ^syntax.Let_S:
+				if _, isimp := check.import_path(it); isimp do continue
+				key := fmt.aprintf("%s%s", file_prefix[m.file], it.name)
+				pr := new(Proto)
+				pr.name = key
+				pr.file = m.file
+				p.val_ids[key] = len(p.vals)
+				append(&p.vals, pr)
+				append(&todo, Pending{key = key, val = it, file = m.file})
+			case ^syntax.Handler_Decl:
+				nh := new(Named_Handler)
+				nh.name = it.name
+				p.named[it.name] = nh
+			}
+		}
+	}
+	for m in modules {
+		for item in m.items {
+			if hd, ok := item.(^syntax.Handler_Decl); ok do compile_named_handler(p, chk, hd, m.file)
+		}
+	}
+	for t in todo {
+		if t.decl != nil {
+			pr := p.fns[p.fn_ids[t.key]]
+			compile_fn_body(p, chk, pr, nil, t.decl.params[:], t.decl.body, t.file, "")
+		} else {
+			pr := p.vals[p.val_ids[t.key]]
+			compile_fn_body(p, chk, pr, nil, nil, t.val.value, t.file, "")
+		}
+	}
+	return p
+}
+
+// Compiles an expression (a test body) as a zero-argument function.
+compile_entry :: proc(p: ^Program, chk: ^check.Checker, body: ^syntax.Expr, file: int, name: string) -> ^Proto {
+	pr := new(Proto)
+	pr.name = name
+	pr.file = file
+	compile_fn_body(p, chk, pr, nil, nil, body, file, "")
+	return pr
+}
+
+@(private)
+compile_named_handler :: proc(p: ^Program, chk: ^check.Checker, hd: ^syntax.Handler_Decl, file: int) {
+	nh := p.named[hd.name]
+	nh.effect = hd.effect.v.(syntax.Named_T).name
+	nh.nparams = len(hd.params)
+	// a pseudo parent whose registers are the handler's parameters
+	parent := new(FnC)
+	parent^ = FnC{p = p, chk = chk, proto = new(Proto), file = file, pseudo = true}
+	boxed := make(map[string]bool)
+	parent.boxed = &boxed
+	for prm in hd.params {
+		append(&parent.locals, Slot{name = prm.name, reg = parent.next})
+		parent.next += 1
+	}
+	for cl in hd.clauses {
+		pr := compile_clause_proto(p, chk, parent, cl, file)
+		if cl.op == "value" {
+			nh.value = pr
+			continue
+		}
+		append(&nh.clauses, Clause_Desc{op = cl.op, kind = clause_kind(cl), slot = len(nh.protos), src = cl})
+		append(&nh.protos, pr)
+	}
+}
+
+clause_kind :: proc(cl: ^syntax.Clause) -> Clause_Kind {
+	if cl.resume != "" do return .Control
+	if cl.abortive do return .Abort
+	return .Tail
+}
+
+@(private)
+compile_clause_proto :: proc(p: ^Program, chk: ^check.Checker, parent: ^FnC, cl: ^syntax.Clause, file: int) -> ^Proto {
+	pr := new(Proto)
+	pr.name = fmt.aprintf("%s.%s", cl.effect, cl.op)
+	pr.file = file
+	pr.captures_caps = true
+	params := make([dynamic]syntax.Param, context.temp_allocator)
+	for prm in cl.params do append(&params, prm)
+	if cl.resume != "" do append(&params, syntax.Param{name = cl.resume, span = cl.span})
+	compile_fn_body(p, chk, pr, parent, params[:], cl.body, file, "", cl.pats[:])
+	return pr
+}
+
+// ---------------------------------------------------------------- boxing analysis
+
+@(private)
+Box_Info :: struct {
+	captured: map[string]bool,
+	assigned: map[string]bool,
+}
+
+@(private)
+box_walk :: proc(e: ^syntax.Expr, inside: ^[dynamic]map[string]bool, bi: ^Box_Info) {
+	if e == nil do return
+	note_ref :: proc(name: string, inside: ^[dynamic]map[string]bool, bi: ^Box_Info) {
+		// referenced in a nested function without being declared there → captured
+		if len(inside) > 1 && !(name in inside[len(inside) - 1]) do bi.captured[name] = true
+	}
+	nested :: proc(params: []syntax.Param, body: ^syntax.Expr, inside: ^[dynamic]map[string]bool, bi: ^Box_Info, extra: []string = nil) {
+		names := make(map[string]bool, 8, context.temp_allocator)
+		for prm in params do names[prm.name] = true
+		for x in extra do names[x] = true
+		declared_in(body, &names)
+		append(inside, names)
+		box_walk(body, inside, bi)
+		pop(inside)
+	}
+	switch v in e.v {
+	case syntax.Ident_E:
+		if v.res == .Local do note_ref(v.name, inside, bi)
+	case syntax.Int_E, syntax.Float_E, syntax.Str_E, syntax.Bool_E, syntax.Unit_E, syntax.Hole_E:
+	case syntax.Interp_E:
+		for x in v.parts do box_walk(x, inside, bi)
+	case syntax.List_E:
+		for x in v.elems do box_walk(x, inside, bi)
+	case syntax.Record_E:
+		box_walk(v.spread, inside, bi)
+		for f in v.fields do box_walk(f.value, inside, bi)
+	case syntax.Field_E:
+		box_walk(v.object, inside, bi)
+	case syntax.Index_E:
+		box_walk(v.object, inside, bi)
+		box_walk(v.index, inside, bi)
+	case syntax.Call_E:
+		if id, ok := v.callee.v.(syntax.Ident_E); ok && v.kind == .Resume do note_ref(id.name, inside, bi)
+		box_walk(v.callee, inside, bi)
+		for a in v.args do box_walk(a, inside, bi)
+	case syntax.Lambda_E:
+		nested(v.params[:], v.body, inside, bi)
+	case syntax.Binary_E:
+		box_walk(v.lhs, inside, bi)
+		box_walk(v.rhs, inside, bi)
+	case syntax.Unary_E:
+		box_walk(v.operand, inside, bi)
+	case syntax.If_E:
+		box_walk(v.cond, inside, bi)
+		box_walk(v.then_b, inside, bi)
+		box_walk(v.else_b, inside, bi)
+	case syntax.Match_E:
+		box_walk(v.scrutinee, inside, bi)
+		for a in v.arms do box_walk(a.body, inside, bi)
+	case syntax.Block_E:
+		for st in v.stmts {
+			switch s in st {
+			case ^syntax.Expr:
+				box_walk(s, inside, bi)
+			case ^syntax.Let_S:
+				if s.kind == .Assign {
+					bi.assigned[s.name] = true
+					note_ref(s.name, inside, bi)
+				}
+				box_walk(s.value, inside, bi)
+			case ^syntax.Fn_Decl:
+				nested(s.params[:], s.body, inside, bi, {s.name})
+			}
+		}
+	case syntax.Handle_E:
+		nested(nil, v.body, inside, bi)
+		for item in v.items {
+			switch it in item {
+			case syntax.Handler_Ref:
+				for a in it.args do box_walk(a, inside, bi)
+			case ^syntax.Clause:
+				extra := make([dynamic]string, context.temp_allocator)
+				if it.resume != "" do append(&extra, it.resume)
+				for pt in it.pats do pat_binders(pt, &extra)
+				nested(it.params[:], it.body, inside, bi, extra[:])
+			}
+		}
+	}
+}
+
+@(private)
+pat_binders :: proc(p: ^syntax.Pattern, out: ^[dynamic]string) {
+	if p == nil do return
+	#partial switch v in p.v {
+	case syntax.Bind_P:
+		append(out, v.name)
+	case syntax.Ctor_P:
+		for a in v.args do pat_binders(a, out)
+	case syntax.Record_P:
+		for f in v.fields do pat_binders(f.pat, out)
+	case syntax.List_P:
+		for x in v.elems do pat_binders(x, out)
+		pat_binders(v.rest, out)
+	}
+}
+
+// Names declared directly in a function body (not inside nested functions).
+@(private)
+declared_in :: proc(e: ^syntax.Expr, out: ^map[string]bool) {
+	if e == nil do return
+	#partial switch v in e.v {
+	case syntax.Block_E:
+		for st in v.stmts {
+			switch s in st {
+			case ^syntax.Expr:
+				declared_in(s, out)
+			case ^syntax.Let_S:
+				if s.kind == .Declare do out[s.name] = true
+				declared_in(s.value, out)
+			case ^syntax.Fn_Decl:
+				out[s.name] = true
+			}
+		}
+	case syntax.If_E:
+		declared_in(v.cond, out)
+		declared_in(v.then_b, out)
+		declared_in(v.else_b, out)
+	case syntax.Match_E:
+		declared_in(v.scrutinee, out)
+		for a in v.arms {
+			b := make([dynamic]string, context.temp_allocator)
+			pat_binders(a.pat, &b)
+			for n in b do out[n] = true
+			declared_in(a.body, out)
+		}
+	case syntax.Call_E:
+		declared_in(v.callee, out)
+		for a in v.args do declared_in(a, out)
+	case syntax.Binary_E:
+		declared_in(v.lhs, out)
+		declared_in(v.rhs, out)
+	case syntax.Unary_E:
+		declared_in(v.operand, out)
+	case syntax.List_E:
+		for x in v.elems do declared_in(x, out)
+	case syntax.Record_E:
+		declared_in(v.spread, out)
+		for f in v.fields do declared_in(f.value, out)
+	case syntax.Field_E:
+		declared_in(v.object, out)
+	case syntax.Index_E:
+		declared_in(v.object, out)
+		declared_in(v.index, out)
+	case syntax.Interp_E:
+		for x in v.parts do declared_in(x, out)
+	case syntax.Handle_E:
+		for item in v.items {
+			if ref, ok := item.(syntax.Handler_Ref); ok do for a in ref.args do declared_in(a, out)
+		}
+	}
+}
+
+// ---------------------------------------------------------------- function bodies
+
+@(private)
+compile_fn_body :: proc(p: ^Program, chk: ^check.Checker, pr: ^Proto, parent: ^FnC, params: []syntax.Param, body: ^syntax.Expr, file: int, self_name: string, pats: []^syntax.Pattern = nil) {
+	f := new(FnC)
+	f^ = FnC{p = p, chk = chk, proto = pr, parent = parent, file = file, self_name = self_name}
+	if parent != nil && !parent.pseudo {
+		f.boxed = parent.boxed
+	} else {
+		bm := new(map[string]bool)
+		bi := Box_Info{}
+		inside := make([dynamic]map[string]bool, context.temp_allocator)
+		top := make(map[string]bool, 8, context.temp_allocator)
+		for prm in params do top[prm.name] = true
+		declared_in(body, &top)
+		append(&inside, top)
+		box_walk(body, &inside, &bi)
+		for n in bi.captured do if bi.assigned[n] do bm[n] = true
+		f.boxed = bm
+	}
+	pr.nparams = len(params)
+	for prm in params {
+		reg := f.next
+		f.next += 1
+		boxed := f.boxed[prm.name]
+		append(&f.locals, Slot{name = prm.name, reg = reg, boxed = boxed})
+	}
+	pr.nregs = f.next
+	for prm, i in params {
+		if f.boxed[prm.name] do emit(f, .Box, i, 0, 0, prm.span)
+	}
+	// refutable clause parameters destructure here (the VM matched them before entry)
+	for pt, i in pats {
+		if pt == nil do continue
+		if _, isb := pt.v.(syntax.Bind_P); isb do continue
+		fails := make([dynamic]int, context.temp_allocator)
+		compile_pattern(f, pt, i, &fails)
+		if len(fails) > 0 {
+			skip := emit(f, .Jmp, 0, 0, 0, pt.span)
+			for j in fails do patch(f, j)
+			emit(f, .MatchFail, i, 0, 0, pt.span)
+			patch(f, skip)
+		}
+	}
+	dest := alloc(f)
+	compile_expr(f, body, dest, true)
+}
+
+@(private)
+alloc :: proc(f: ^FnC) -> int {
+	r := f.next
+	f.next += 1
+	if f.next > f.proto.nregs do f.proto.nregs = f.next
+	return r
+}
+
+@(private)
+alloc_n :: proc(f: ^FnC, n: int) -> int {
+	r := f.next
+	f.next += n
+	if f.next > f.proto.nregs do f.proto.nregs = f.next
+	return r
+}
+
+@(private)
+emit :: proc(f: ^FnC, op: Op, a: int, b: int, c: int, span: diag.Span) -> int {
+	append(&f.proto.code, Instr{op = op, a = u16(a), b = u32(b), c = u32(c)})
+	append(&f.proto.spans, span)
+	return len(f.proto.code) - 1
+}
+
+// Patches the jump at `at` to the current end of code.
+@(private)
+patch :: proc(f: ^FnC, at: int) {
+	target := u32(len(f.proto.code))
+	ins := &f.proto.code[at]
+	#partial switch ins.op {
+	case .Jmp, .JmpF, .JmpT:
+		ins.b = target
+	case .TestCtor, .TestLen, .TestLenGe:
+		ins.c = target
+	}
+}
+
+@(private)
+konst :: proc(f: ^FnC, v: Val) -> int {
+	append(&f.proto.consts, v)
+	return len(f.proto.consts) - 1
+}
+
+@(private)
+str_const :: proc(f: ^FnC, s: string) -> int {
+	for c, i in f.proto.consts {
+		if c.tag == .Str && as_str(c) == s do return i
+	}
+	return konst(f, vstr(s))
+}
+
+// ---------------------------------------------------------------- variables
+
+@(private)
+resolve_var :: proc(f: ^FnC, name: string) -> Var_Ref {
+	for i := len(f.locals) - 1; i >= 0; i -= 1 {
+		if f.locals[i].name == name do return Var_Ref{.Local, f.locals[i].reg, f.locals[i].boxed}
+	}
+	if name == f.self_name && name != "" do return Var_Ref{kind = .Self}
+	if idx, ok := f.cap_index[name]; ok do return Var_Ref{.Cap, idx, f.cap_boxed[name]}
+	if f.parent == nil do return {}
+	pv := resolve_var(f.parent, name)
+	src: Cap_Src
+	switch pv.kind {
+	case .None:
+		return {}
+	case .Local:
+		src = Cap_Src{from_reg = true, idx = pv.idx, name = name}
+	case .Cap:
+		src = Cap_Src{from_reg = false, idx = pv.idx, name = name}
+	case .Self:
+		src = Cap_Src{from_reg = false, idx = -1, name = name} // the parent closure itself
+	}
+	idx := len(f.proto.caps)
+	append(&f.proto.caps, src)
+	f.cap_index[name] = idx
+	f.cap_boxed[name] = pv.boxed
+	return Var_Ref{.Cap, idx, pv.boxed}
+}
+
+@(private)
+load_var :: proc(f: ^FnC, name: string, dest: int, span: diag.Span) {
+	v := resolve_var(f, name)
+	switch v.kind {
+	case .Local:
+		if v.boxed do emit(f, .LoadBox, dest, v.idx, 0, span)
+		else if v.idx != dest do emit(f, .Move, dest, v.idx, 0, span)
+	case .Cap:
+		emit(f, v.boxed ? .LoadCapBox : .LoadCap, dest, v.idx, 0, span)
+	case .Self:
+		emit(f, .LoadSelf, dest, 0, 0, span)
+	case .None:
+		emit(f, .LoadUnit, dest, 0, 0, span)
+	}
+}
+
+// ---------------------------------------------------------------- expressions
+
+@(private)
+type_name_of :: proc(f: ^FnC, ty: check.Type_Id) -> string {
+	if ty == 0 do return ""
+	n := check.node(&f.chk.s, ty)
+	if n.kind == .Con do return n.name
+	return ""
+}
+
+@(private)
+ret_or_move :: proc(f: ^FnC, dest: int, tail: bool, span: diag.Span) {
+	if tail do emit(f, .Ret, dest, 0, 0, span)
+}
+
+compile_expr :: proc(f: ^FnC, e: ^syntax.Expr, dest: int, tail: bool) {
+	switch &v in e.v {
+	case syntax.Int_E:
+		if v.value >= i64(min(i32)) && v.value <= i64(max(i32)) {
+			emit(f, .LoadInt, dest, int(u32(i32(v.value))), 0, e.span)
+		} else {
+			emit(f, .LoadK, dest, konst(f, vint(v.value)), 0, e.span)
+		}
+	case syntax.Float_E:
+		emit(f, .LoadK, dest, konst(f, vfloat(v.value)), 0, e.span)
+	case syntax.Str_E:
+		emit(f, .LoadK, dest, str_const(f, v.value), 0, e.span)
+	case syntax.Bool_E:
+		emit(f, .LoadBool, dest, v.value ? 1 : 0, 0, e.span)
+	case syntax.Unit_E:
+		emit(f, .LoadUnit, dest, 0, 0, e.span)
+	case syntax.Hole_E:
+		label := v.name != "" ? fmt.tprintf("?%s", v.name) : "?"
+		emit(f, .Hole, 0, str_const(f, label), 0, e.span)
+	case syntax.Ident_E:
+		compile_ident(f, e, &v, dest)
+	case syntax.Interp_E:
+		mark := f.next
+		base := alloc_n(f, len(v.parts))
+		for x, i in v.parts do compile_expr(f, x, base + i, false)
+		emit(f, .Interp, dest, base, len(v.parts), e.span)
+		f.next = mark
+	case syntax.List_E:
+		mark := f.next
+		base := alloc_n(f, len(v.elems))
+		for x, i in v.elems do compile_expr(f, x, base + i, false)
+		emit(f, .NewList, dest, base, len(v.elems), e.span)
+		f.next = mark
+	case syntax.Record_E:
+		compile_record(f, e, &v, dest)
+	case syntax.Field_E:
+		mark := f.next
+		t := alloc(f)
+		compile_expr(f, v.object, t, false)
+		emit(f, .GetField, dest, t, str_const(f, v.name), e.span)
+		f.next = mark
+	case syntax.Index_E:
+		mark := f.next
+		a := alloc(f)
+		b := alloc(f)
+		compile_expr(f, v.object, a, false)
+		compile_expr(f, v.index, b, false)
+		emit(f, .Index, dest, a, b, e.span)
+		f.next = mark
+	case syntax.Call_E:
+		compile_call(f, e, &v, dest, tail)
+		return
+	case syntax.Lambda_E:
+		compile_lambda(f, e, v.params[:], v.body, v.latent[:], dest, "")
+	case syntax.Binary_E:
+		compile_binary(f, e, &v, dest)
+	case syntax.Unary_E:
+		mark := f.next
+		t := alloc(f)
+		compile_expr(f, v.operand, t, false)
+		if v.op == .Not {
+			emit(f, .Not, dest, t, 0, e.span)
+		} else {
+			emit(f, type_name_of(f, v.operand.ty) == "Float" ? .NegF : .NegI, dest, t, 0, e.span)
+		}
+		f.next = mark
+	case syntax.If_E:
+		mark := f.next
+		t := alloc(f)
+		compile_expr(f, v.cond, t, false)
+		f.next = mark
+		jf := emit(f, .JmpF, t, 0, 0, e.span)
+		compile_expr(f, v.then_b, dest, tail)
+		jend := emit(f, .Jmp, 0, 0, 0, e.span)
+		patch(f, jf)
+		if v.else_b != nil {
+			compile_expr(f, v.else_b, dest, tail)
+		} else {
+			emit(f, .LoadUnit, dest, 0, 0, e.span)
+			ret_or_move(f, dest, tail, e.span)
+		}
+		patch(f, jend)
+		return
+	case syntax.Match_E:
+		compile_match(f, e, &v, dest, tail)
+		return
+	case syntax.Block_E:
+		compile_block(f, e, &v, dest, tail)
+		return
+	case syntax.Handle_E:
+		compile_handle(f, e, &v, dest)
+	}
+	ret_or_move(f, dest, tail, e.span)
+}
+
+@(private)
+compile_ident :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Ident_E, dest: int) {
+	switch v.res {
+	case .Local, .Unresolved:
+		load_var(f, v.name, dest, e.span)
+	case .Global_Fn:
+		key := v.key != "" ? v.key : v.name
+		emit(f, .LoadGFn, dest, f.p.fn_ids[key], 0, e.span)
+	case .Global_Val:
+		key := v.key != "" ? v.key : v.name
+		emit(f, .LoadGVal, dest, f.p.val_ids[key], 0, e.span)
+	case .Ctor:
+		id := f.p.ctor_ids[v.name]
+		if f.p.ctors[id].arity == 0 {
+			emit(f, .NewCtor, dest, id, 0, e.span)
+		} else {
+			emit(f, .LoadCtorFn, dest, id, 0, e.span)
+		}
+	case .Builtin:
+		emit(f, .LoadBuiltin, dest, f.p.builtin_ids[v.name], 0, e.span)
+	}
+}
+
+@(private)
+compile_record :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Record_E, dest: int) {
+	mark := f.next
+	n := len(v.fields)
+	src_names := make([]string, n)
+	for fi, i in v.fields do src_names[i] = fi.name
+	if v.spread == nil {
+		base := alloc_n(f, n)
+		for fi, i in v.fields do compile_expr(f, fi.value, base + i, false)
+		sorted := make([]string, n, context.temp_allocator)
+		copy(sorted, src_names)
+		slice.sort(sorted)
+		perm := make([]int, n)
+		for name, i in sorted {
+			for sname, j in src_names do if sname == name do perm[i] = j
+		}
+		desc := Rec_Desc{shape = intern_shape(&f.p.shapes, sorted), perm = perm, names = src_names}
+		append(&f.p.recs, desc)
+		emit(f, .NewRec, dest, base, len(f.p.recs) - 1, e.span)
+	} else {
+		base := alloc_n(f, n + 1)
+		compile_expr(f, v.spread, base, false)
+		for fi, i in v.fields do compile_expr(f, fi.value, base + 1 + i, false)
+		append(&f.p.recs, Rec_Desc{names = src_names})
+		emit(f, .UpdRec, dest, base, len(f.p.recs) - 1, e.span)
+	}
+	f.next = mark
+}
+
+@(private)
+compile_binary :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Binary_E, dest: int) {
+	if v.op == .And || v.op == .Or {
+		compile_expr(f, v.lhs, dest, false)
+		j := emit(f, v.op == .And ? .JmpF : .JmpT, dest, 0, 0, e.span)
+		compile_expr(f, v.rhs, dest, false)
+		patch(f, j)
+		return
+	}
+	mark := f.next
+	a := alloc(f)
+	b := alloc(f)
+	compile_expr(f, v.lhs, a, false)
+	compile_expr(f, v.rhs, b, false)
+	tn := type_name_of(f, v.lhs.ty)
+	fl := tn == "Float"
+	op: Op
+	x, y := a, b
+	#partial switch v.op {
+	case .Eq:  op = .Eq
+	case .Neq: op = .Ne
+	case .Lt, .Le, .Gt, .Ge:
+		lt, le: Op = .LtI, .LeI
+		if fl do lt, le = .LtF, .LeF
+		if tn == "String" do lt, le = .LtS, .LeS
+		#partial switch v.op {
+		case .Lt: op = lt
+		case .Le: op = le
+		case .Gt: op = lt; x, y = b, a
+		case .Ge: op = le; x, y = b, a
+		}
+	case .PlusPlus:  op = tn == "String" ? .ConcatS : .ConcatL
+	case .Plus:      op = fl ? .AddF : .AddI
+	case .Minus:     op = fl ? .SubF : .SubI
+	case .Star:      op = fl ? .MulF : .MulI
+	case .Slash:     op = fl ? .DivF : .DivI
+	case .Percent:   op = fl ? .ModF : .ModI
+	case .PlusWrap:  op = .AddW
+	case .MinusWrap: op = .SubW
+	case .StarWrap:  op = .MulW
+	}
+	emit(f, op, dest, x, y, e.span)
+	f.next = mark
+}
+
+@(private)
+compile_block :: proc(f: ^FnC, e: ^syntax.Expr, b: ^syntax.Block_E, dest: int, tail: bool) {
+	mark := f.next
+	lmark := len(f.locals)
+	if len(b.stmts) == 0 {
+		emit(f, .LoadUnit, dest, 0, 0, e.span)
+		ret_or_move(f, dest, tail, e.span)
+		return
+	}
+	for st, i in b.stmts {
+		last := i == len(b.stmts) - 1
+		switch s in st {
+		case ^syntax.Expr:
+			if last {
+				compile_expr(f, s, dest, tail)
+			} else {
+				m := f.next
+				t := alloc(f)
+				compile_expr(f, s, t, false)
+				f.next = m
+			}
+		case ^syntax.Let_S:
+			compile_let(f, s)
+			if last {
+				emit(f, .LoadUnit, dest, 0, 0, s.span)
+				ret_or_move(f, dest, tail, s.span)
+			}
+		case ^syntax.Fn_Decl:
+			reg := alloc(f)
+			append(&f.locals, Slot{name = s.name, reg = reg})
+			compile_lambda(f, nil, s.params[:], s.body, nil, reg, s.name)
+			if last {
+				emit(f, .LoadUnit, dest, 0, 0, s.span)
+				ret_or_move(f, dest, tail, s.span)
+			}
+		}
+	}
+	resize(&f.locals, lmark)
+	f.next = mark
+}
+
+@(private)
+compile_let :: proc(f: ^FnC, s: ^syntax.Let_S) {
+	if s.kind == .Assign {
+		v := resolve_var(f, s.name)
+		m := f.next
+		t := alloc(f)
+		compile_expr(f, s.value, t, false)
+		switch v.kind {
+		case .Local:
+			emit(f, v.boxed ? .StoreBox : .Move, v.idx, t, 0, s.span)
+		case .Cap:
+			emit(f, .StoreCapBox, v.idx, t, 0, s.span)
+		case .Self, .None:
+		}
+		f.next = m
+		return
+	}
+	if s.name == "_" {
+		m := f.next
+		t := alloc(f)
+		compile_expr(f, s.value, t, false)
+		f.next = m
+		return
+	}
+	reg := alloc(f)
+	compile_expr(f, s.value, reg, false)
+	boxed := f.boxed[s.name]
+	if boxed do emit(f, .Box, reg, 0, 0, s.span)
+	append(&f.locals, Slot{name = s.name, reg = reg, boxed = boxed})
+}
+
+@(private)
+compile_lambda :: proc(f: ^FnC, e: ^syntax.Expr, params: []syntax.Param, body: ^syntax.Expr, latent: []string, dest: int, self_name: string) {
+	pr := new(Proto)
+	pr.name = self_name != "" ? self_name : "<lambda>"
+	pr.file = f.file
+	pr.captures_caps = true
+	pr.latent = latent
+	compile_fn_body(f.p, f.chk, pr, f, params, body, f.file, self_name)
+	append(&f.p.protos, pr)
+	span := e != nil ? e.span : body.span
+	emit(f, .Closure, dest, len(f.p.protos) - 1, 0, span)
+}
+
+@(private)
+compile_call :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Call_E, dest: int, tail: bool) {
+	mark := f.next
+	n := len(v.args)
+	switch v.kind {
+	case .Global:
+		base := alloc_n(f, n)
+		for a, i in v.args do compile_expr(f, a, base + i, false)
+		id := f.p.fn_ids[v.target]
+		if tail {
+			emit(f, .TailCall, 0, id, base, e.span)
+		} else {
+			emit(f, .Call, dest, id, base, e.span)
+		}
+	case .Builtin:
+		base := alloc_n(f, n)
+		for a, i in v.args do compile_expr(f, a, base + i, false)
+		emit(f, .CallB, dest, f.p.builtin_ids[v.target], base, e.span)
+		ret_or_move(f, dest, tail, e.span)
+	case .Ctor:
+		base := alloc_n(f, n)
+		for a, i in v.args do compile_expr(f, a, base + i, false)
+		emit(f, .NewCtor, dest, f.p.ctor_ids[v.target], base, e.span)
+		ret_or_move(f, dest, tail, e.span)
+	case .Op:
+		base := alloc_n(f, n)
+		for a, i in v.args do compile_expr(f, a, base + i, false)
+		key := fmt.tprintf("%s.%s", v.effect, v.op)
+		id, ok := f.p.op_ids[key]
+		if !ok {
+			id = len(f.p.ops)
+			f.p.op_ids[strings.clone(key)] = id
+			append(&f.p.ops, Op_Desc{effect = v.effect, op = v.op, nargs = n})
+		}
+		emit(f, .Perform, dest, id, base, e.span)
+		ret_or_move(f, dest, tail, e.span)
+	case .Value, .Resume, .Unresolved:
+		cb := alloc_n(f, n + 1)
+		compile_expr(f, v.callee, cb, false)
+		for a, i in v.args do compile_expr(f, a, cb + 1 + i, false)
+		if tail {
+			// prompt frames (handle bodies) fall back to a normal call into `cb`, then return it
+			emit(f, .TailCallV, cb, cb, n, e.span)
+			emit(f, .Ret, cb, 0, 0, e.span)
+		} else {
+			emit(f, .CallV, dest, cb, n, e.span)
+		}
+	}
+	f.next = mark
+}
+
+// ---------------------------------------------------------------- match and patterns
+
+@(private)
+compile_match :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Match_E, dest: int, tail: bool) {
+	mark := f.next
+	s := alloc(f)
+	compile_expr(f, v.scrutinee, s, false)
+	ends := make([dynamic]int, context.temp_allocator)
+	for arm in v.arms {
+		amark := f.next
+		lmark := len(f.locals)
+		fails := make([dynamic]int, context.temp_allocator)
+		compile_pattern(f, arm.pat, s, &fails)
+		compile_expr(f, arm.body, dest, tail)
+		append(&ends, emit(f, .Jmp, 0, 0, 0, arm.body.span))
+		for j in fails do patch(f, j)
+		resize(&f.locals, lmark)
+		f.next = amark
+	}
+	emit(f, .MatchFail, s, 0, 0, e.span)
+	for j in ends do patch(f, j)
+	f.next = mark
+}
+
+compile_pattern :: proc(f: ^FnC, p: ^syntax.Pattern, src: int, fails: ^[dynamic]int) {
+	switch v in p.v {
+	case syntax.Wild_P, syntax.Unit_P:
+	case syntax.Bind_P:
+		reg := alloc(f)
+		emit(f, .Move, reg, src, 0, p.span)
+		boxed := f.boxed[v.name]
+		if boxed do emit(f, .Box, reg, 0, 0, p.span)
+		append(&f.locals, Slot{name = v.name, reg = reg, boxed = boxed})
+	case syntax.Int_P:
+		t := alloc(f)
+		emit(f, .LoadK, t, konst(f, vint(v.value)), 0, p.span)
+		emit(f, .Eq, t, src, t, p.span)
+		append(fails, emit(f, .JmpF, t, 0, 0, p.span))
+	case syntax.Str_P:
+		t := alloc(f)
+		emit(f, .LoadK, t, str_const(f, v.value), 0, p.span)
+		emit(f, .Eq, t, src, t, p.span)
+		append(fails, emit(f, .JmpF, t, 0, 0, p.span))
+	case syntax.Bool_P:
+		t := alloc(f)
+		emit(f, .LoadBool, t, v.value ? 1 : 0, 0, p.span)
+		emit(f, .Eq, t, src, t, p.span)
+		append(fails, emit(f, .JmpF, t, 0, 0, p.span))
+	case syntax.Ctor_P:
+		id := f.p.ctor_ids[v.name]
+		append(fails, emit(f, .TestCtor, src, id, 0, p.span))
+		for a, i in v.args {
+			if _, isw := a.v.(syntax.Wild_P); isw do continue
+			t := alloc(f)
+			emit(f, .GetArg, t, src, i, a.span)
+			compile_pattern(f, a, t, fails)
+		}
+	case syntax.Record_P:
+		for fp in v.fields {
+			t := alloc(f)
+			emit(f, .GetField, t, src, str_const(f, fp.name), fp.pat.span)
+			compile_pattern(f, fp.pat, t, fails)
+		}
+	case syntax.List_P:
+		n := len(v.elems)
+		if v.rest == nil {
+			append(fails, emit(f, .TestLen, src, n, 0, p.span))
+		} else {
+			append(fails, emit(f, .TestLenGe, src, n, 0, p.span))
+		}
+		for x, i in v.elems {
+			t := alloc(f)
+			emit(f, .ListGet, t, src, i, x.span)
+			compile_pattern(f, x, t, fails)
+		}
+		if v.rest != nil {
+			t := alloc(f)
+			emit(f, .ListRest, t, src, n, v.rest.span)
+			compile_pattern(f, v.rest, t, fails)
+		}
+	}
+}
+
+// ---------------------------------------------------------------- handle
+
+@(private)
+compile_handle :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Handle_E, dest: int) {
+	desc := new(Handle_Desc)
+	desc.value_slot = -1
+	// slot layout: [body, inline clause closures…, value clause?, named handler args…]
+	nslots := 1
+	for item in v.items {
+		switch it in item {
+		case ^syntax.Clause:
+			nslots += 1
+		case syntax.Handler_Ref:
+			nslots += len(it.args)
+		}
+	}
+	mark := f.next
+	base := alloc_n(f, nslots)
+	compile_lambda(f, nil, nil, v.body, nil, base, "")
+	slot := 1
+	inline_idx := make(map[string]int, 4, context.temp_allocator)
+	for item in v.items {
+		switch it in item {
+		case ^syntax.Clause:
+			pr := compile_clause_proto(f.p, f.chk, f, it, f.file)
+			append(&f.p.protos, pr)
+			emit(f, .Closure, base + slot, len(f.p.protos) - 1, 0, it.span)
+			if it.effect == "" {
+				desc.value_slot = slot
+			} else {
+				idx, ok := inline_idx[it.effect]
+				if !ok {
+					idx = len(desc.insts)
+					inline_idx[it.effect] = idx
+					append(&desc.insts, Inst_Desc{effect = it.effect})
+				}
+				append(&desc.insts[idx].clauses, Clause_Desc{op = it.op, kind = clause_kind(it), slot = slot, src = it})
+			}
+			slot += 1
+		case syntax.Handler_Ref:
+			nh := f.p.named[it.name]
+			append(&desc.insts, Inst_Desc{effect = nh.effect, named = nh, arg_slot = slot})
+			for a in it.args {
+				compile_expr(f, a, base + slot, false)
+				slot += 1
+			}
+		}
+	}
+	append(&f.p.handles, desc)
+	emit(f, .Handle, dest, len(f.p.handles) - 1, base, e.span)
+	f.next = mark
+}
