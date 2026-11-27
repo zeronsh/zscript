@@ -1543,13 +1543,34 @@ infer_handle :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Handle_E) -> Type_
 	}
 
 	// body: handled effects at the head of its row, everything else flows out
-	body_eff := outer
-	for i := len(insts) - 1; i >= 0; i -= 1 {
-		body_eff = row_ext(s, insts[i].effect, insts[i].eargs, body_eff)
-	}
+	// the body is inferred against an open row, so afterwards that row holds exactly the
+	// effects it uses: those this list provides are wired to its instances (and so are
+	// used); the rest pass outward
+	body_eff := new_var(s, c.level, true)
 	c.eff = body_eff
 	bt := infer(c, v.body)
 	c.eff = outer
+	used := make([]bool, len(insts), context.temp_allocator)
+	{
+		r := resolve(s, body_eff)
+		for s.nodes[r].kind == .Row_Ext {
+			nd := s.nodes[r]
+			if j, provided := inst_index[nd.name]; provided && !used[j] {
+				used[j] = true
+				if !unify(s, nd.a, insts[j].eargs) {
+					n: Namer
+					err(c, "Z0301", e.span, "the handled code uses `%s` with different type arguments than this handler provides", nd.name)
+					_ = n
+				}
+			} else if !unify(s, outer, row_ext(s, nd.name, nd.a, new_var(s, c.level, true))) {
+				n: Namer
+				d := err(c, "Z0404", e.span, "the handled code needs `%s`, which is not available here (effects in scope: `%s`)", nd.name, type_string(s, outer, &n))
+				diag.with_help(d, "a function annotated with `! {...}` may only perform the listed effects")
+			}
+			r = resolve(s, nd.b)
+		}
+		if s.nodes[r].kind == .Var do unify(s, r, outer)
+	}
 
 	answer := bt
 	named_value := -1
@@ -1589,6 +1610,53 @@ infer_handle :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Handle_E) -> Type_
 				}
 				r = resolve(s, nd.b)
 			}
+		}
+	}
+	// §4.6: a handler the code never uses (and no sibling needs) is a mistake; handlers that
+	// need each other would recurse forever
+	{
+		needed_by := make([dynamic][dynamic]int, len(insts), context.temp_allocator) // i → siblings i needs
+		for inst, i in insts {
+			if !inst.is_named do continue
+			r := resolve(s, inst.needs)
+			for s.nodes[r].kind == .Row_Ext {
+				if j, sib := inst_index[s.nodes[r].name]; sib && j != i {
+					append(&needed_by[i], j)
+					used[j] = true
+				}
+				r = resolve(s, s.nodes[r].b)
+			}
+		}
+		state := make([]u8, len(insts), context.temp_allocator) // 0 new, 1 on the path, 2 done
+		path := make([dynamic]int, context.temp_allocator)
+		reported := false
+		visit :: proc(c: ^Checker, i: int, needed_by: [dynamic][dynamic]int, state: []u8, path: ^[dynamic]int, insts: [dynamic]Instance, span: Span, reported: ^bool) {
+			state[i] = 1
+			append(path, i)
+			for j in needed_by[i] {
+				if state[j] == 1 && !reported^ {
+					reported^ = true
+					names := make([dynamic]string, context.temp_allocator)
+					start := 0
+					for x, k in path do if x == j do start = k
+					for x in path[start:] do append(&names, insts[x].handler != "" ? insts[x].handler : insts[x].effect)
+					append(&names, insts[j].handler != "" ? insts[j].handler : insts[j].effect)
+					d := err(c, "Z0445", span, "these handlers need each other, so their operations would call each other forever: %s", strings.join(names[:], " → ", context.temp_allocator))
+					diag.with_help(d, "break the cycle: one of them must get what it needs from outside this `handle` (nest the handles)")
+				} else if state[j] == 0 {
+					visit(c, j, needed_by, state, path, insts, span, reported)
+				}
+			}
+			pop(path)
+			state[i] = 2
+		}
+		for i in 0 ..< len(insts) do if state[i] == 0 do visit(c, i, needed_by, state, &path, insts, e.span, &reported)
+		for inst, i in insts {
+			if used[i] do continue
+			who := inst.handler != "" ? fmt.tprintf("the `%s` handler", inst.handler) : fmt.tprintf("the `%s` clauses", inst.effect)
+			d := diag.warning(c.sink, "Z0444", e.span, "%s is never used: the handled code doesn't perform `%s`", who, inst.effect)
+			diag.with_help(d, "remove it from the `with` list")
+			if inst.effect == UNION_EFFECT do latent_param_fix(c, d, v.body)
 		}
 	}
 	// inline clauses: run in the handle's context (deep handlers), may use sibling handlers

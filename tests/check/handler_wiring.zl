@@ -1,0 +1,29 @@
+-- expect-codes: Z0444 Z0445
+effect A
+    a() -> Int
+end
+
+effect B
+    b() -> Int
+end
+
+effect C
+    c() -> Int
+end
+
+handler HA: A
+    fn a() B.b() + 1 end
+end
+
+handler HB: B
+    fn b() A.a() + 1 end
+end
+
+handler HC: C
+    fn c() 3 end
+end
+
+fn main()
+    print(handle 1 with HC end)
+    print(handle A.a() with HA HB end)
+end

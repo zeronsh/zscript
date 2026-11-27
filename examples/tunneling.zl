@@ -3,8 +3,8 @@
 -- With Zlang's lexical capabilities (spec §4.2) the callback's Fail goes to *its* handler.
 
 fn tryEach(xs: List<Int>, f)
-    xs.map(x => handle f(x) with
-        fn Fail.raise(_e) -1 end       -- meant only for failures raised *here*
+    xs.map(x => handle (if x < 0 then fail("negative input") else f(x) end) with
+        fn Fail.raise(_e) -1 end       -- catches only failures raised *here* (x < 0)
     end)
 end
 

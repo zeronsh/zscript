@@ -289,6 +289,13 @@ so recursion runs in constant stack. Pass the pending work in an accumulator:
 	{"Z0443", "#inline_blocks: loop can't be inlined", `#inline_blocks asks for proof that every loop with a literal block compiles to a
 jump loop (spec §8.5). A break() or continue() for the loop inside a nested function
 (a lambda or local fn) keeps it an effect. Move it into the loop's own block.`},
+	{"Z0444", "unused handler", `A handler in a 'with' list whose effect the handled code never performs (and no
+other handler in the list needs) does nothing; remove it. If the code calls a
+function parameter, that function's effects belong to whoever created it, unless
+the parameter's type declares them latent: body: () -> a ! {Fail<e>}.`},
+	{"Z0445", "handlers that need each other", `Two handlers in one 'with' list each perform the other's effect, so their
+operations would call each other forever. One of them must get what it needs from
+outside: nest the handles so the dependency points outward.`},
 	{"Z0940", "host call refused (embedding)", `zl_call checks arguments against the function's inferred parameter types before
 running anything: the host boundary is typed (spec §12.2). Pass the right zl_value tag,
 or check the signature with zl sig.`},
