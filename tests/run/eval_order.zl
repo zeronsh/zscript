@@ -1,0 +1,44 @@
+-- Operands are evaluated left to right, and a later operand that assigns a variable used
+-- by an earlier one does not change the earlier value (the VM reads locals in place
+-- only when that is unobservable).
+
+fn bump(n)
+    n + 1
+end
+
+fn main()
+    x = 1
+    y = x + if true then
+        x = 10
+        x
+    else
+        0
+    end
+    print("{y} {x}")
+    i = 0
+    xs = [10, 20, 30]
+    v = xs[i] + match i with
+        0 then
+            i = 2
+            xs[i]
+        _ then 0
+    end
+    print("{v} {i}")
+    total = 0
+    r = total + escape do |done|
+        [1, 2, 3].each do |k|
+            total = total + k
+        end
+        done(total)
+    end
+    print("{r} {total}")
+    acc = 5
+    w = acc - for(0..3) do |k|
+        acc = acc + k
+    end.show().len()
+    print("{w} {acc}")
+    n = 3
+    print(n < 4 and bump(n) > 3)
+    print(2 * n - 1 == 5)
+    print(-n + 10)
+end

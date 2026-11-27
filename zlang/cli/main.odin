@@ -36,6 +36,7 @@ usage:
   zl fmt   <file.zl>… [--check|--stdout]   rewrite in the canonical layout (no options, idempotent)
   zl fix   <file.zl> [--json]              apply every machine-safe fix (foreign idioms, lints), then format
   zl build <file.zl> [-o out.zbc]          compile to a verified bytecode image; "zl run out.zbc" runs it
+  zl dis   <file.zl>                       show the bytecode of the file's functions
   zl mcp                                   Model Context Protocol server on stdio (tools for agents)
   zl explain <CODE>                        explanation and idiomatic fix for a diagnostic code
   zl codes [--json]                        list every diagnostic code
@@ -259,6 +260,8 @@ main :: proc() {
 		os.exit(cmd_fix(positional[:], json))
 	case "build":
 		os.exit(cmd_build(positional[:], out_path))
+	case "dis":
+		os.exit(cmd_dis(positional[:]))
 	case "fmt":
 		os.exit(cmd_fmt(positional[:], slice.contains(args, "--check"), slice.contains(args, "--stdout")))
 	case "idioms":
@@ -676,6 +679,22 @@ cmd_sig :: proc(args: []string, json: bool) -> int {
 // ---------------------------------------------------------------- build / run .zbc
 
 // `zl build app.zl [-o app.zbc]`: check, compile, serialize (spec §8.7).
+// `zl dis file.zl`: the bytecode of the file's functions (what the VM actually runs).
+cmd_dis :: proc(args: []string) -> int {
+	if len(args) < 1 {fmt.eprintln("usage: zl dis <file.zl>"); return 2}
+	s, ok := load(args[0], false)
+	if !ok do return 2
+	if s.sink.error_count > 0 {
+		print_diags(s)
+		return 1
+	}
+	p := zvm.compile_program(&s.checker, s.modules[:], s.checker.file_prefix)
+	b := strings.builder_make()
+	zvm.disassemble(p, s.user_module.file, &b)
+	fmt.print(strings.to_string(b))
+	return 0
+}
+
 cmd_build :: proc(args: []string, out: string) -> int {
 	if len(args) < 1 {fmt.eprintln("usage: zl build <file.zl> [-o out.zbc]"); return 2}
 	s, ok := load(args[0], false)

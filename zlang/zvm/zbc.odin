@@ -569,6 +569,8 @@ verify_proto :: proc(p: ^Program, pr: ^Proto) -> string {
 	}
 	switch pr.code[n - 1].op {
 	case .Ret, .Jmp, .TailCall, .Hole, .MatchFail:
+	case .AddIK, .SubIK, .LtIK, .LeIK, .GtIK, .GeIK, .EqIK, .NeIK:
+		return "code can run past its end"
 	case .Nop, .Move, .LoadK, .LoadInt, .LoadUnit, .LoadBool, .LoadGFn, .LoadGVal, .LoadBuiltin, .LoadCtorFn, .LoadSelf, .LoadCap, .LoadCapBox, .StoreCapBox, .Box, .LoadBox, .StoreBox, .Closure, .AddI, .SubI, .MulI, .DivI, .ModI, .AddW, .SubW, .MulW, .NegI, .AddF, .SubF, .MulF, .DivF, .ModF, .NegF, .Eq, .Ne, .LtI, .LeI, .LtF, .LeF, .LtS, .LeS, .LtV, .LeV, .ConcatS, .ConcatL, .Not, .JmpF, .JmpT, .NewList, .Index, .NewRec, .UpdRec, .GetField, .NewCtor, .TestCtor, .GetArg, .TestLen, .TestLenGe, .ListGet, .ListRest, .Interp, .Call, .CallV, .CallB, .TailCallV, .Perform, .Handle:
 		return "code can run past its end"
 	}
@@ -576,7 +578,7 @@ verify_proto :: proc(p: ^Program, pr: ^Proto) -> string {
 		a := u32(ins.a)
 		switch ins.op {
 		case .Nop:
-		case .Move, .Not, .NegI, .NegF, .LoadBox, .StoreBox:
+		case .Move, .Not, .NegI, .NegF, .LoadBox, .StoreBox, .AddIK, .SubIK, .LtIK, .LeIK, .GtIK, .GeIK, .EqIK, .NeIK:
 			if !R(pr, a) || !R(pr, ins.b) do return fmt.tprintf("pc %d: register out of range", pc)
 		case .LoadK:
 			if !R(pr, a) || int(ins.b) >= len(pr.consts) do return fmt.tprintf("pc %d: constant out of range", pc)

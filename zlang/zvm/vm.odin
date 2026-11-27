@@ -567,6 +567,28 @@ run :: proc(vm: ^VM) -> Val {
 					else do c.captures[i] = f.clo.captures[src.idx]
 				}
 				regs[a] = vptr(.Clo, c)
+			case .AddIK:
+				k := i64(i32(ins.c))
+				r, of := intrinsics.overflow_add(regs[base + int(ins.b)].i, k)
+				if of {f.pc = pc; fail(vm, "Z0901", "integer overflow: %d + %d", regs[base + int(ins.b)].i, k); return UNIT}
+				regs[a] = vint(r)
+			case .SubIK:
+				k := i64(i32(ins.c))
+				r, of := intrinsics.overflow_sub(regs[base + int(ins.b)].i, k)
+				if of {f.pc = pc; fail(vm, "Z0901", "integer overflow: %d - %d", regs[base + int(ins.b)].i, k); return UNIT}
+				regs[a] = vint(r)
+			case .LtIK:
+				regs[a] = vbool(regs[base + int(ins.b)].i < i64(i32(ins.c)))
+			case .LeIK:
+				regs[a] = vbool(regs[base + int(ins.b)].i <= i64(i32(ins.c)))
+			case .GtIK:
+				regs[a] = vbool(regs[base + int(ins.b)].i > i64(i32(ins.c)))
+			case .GeIK:
+				regs[a] = vbool(regs[base + int(ins.b)].i >= i64(i32(ins.c)))
+			case .EqIK:
+				regs[a] = vbool(regs[base + int(ins.b)].i == i64(i32(ins.c)))
+			case .NeIK:
+				regs[a] = vbool(regs[base + int(ins.b)].i != i64(i32(ins.c)))
 			case .AddI:
 				r, of := intrinsics.overflow_add(regs[base + int(ins.b)].i, regs[base + int(ins.c)].i)
 				if of {f.pc = pc; fail(vm, "Z0901", "integer overflow: %d + %d", regs[base + int(ins.b)].i, regs[base + int(ins.c)].i); return UNIT}

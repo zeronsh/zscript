@@ -53,6 +53,15 @@ Op :: enum u8 {
 	Handle,      // R[a] = handle desc b with closures/args at R[c ..]
 	Hole,        // defect: reached hole K[b]
 	MatchFail,   // defect: no arm matched R[a]
+	// immediate forms (c is an i32 constant): one dispatch where a LoadInt + op took two
+	AddIK,       // R[a] = R[b] + c
+	SubIK,       // R[a] = R[b] - c
+	LtIK,        // R[a] = R[b] < c
+	LeIK,        // R[a] = R[b] <= c
+	GtIK,        // R[a] = R[b] > c
+	GeIK,        // R[a] = R[b] >= c
+	EqIK,        // R[a] = R[b] == c
+	NeIK,        // R[a] = R[b] != c
 }
 
 Instr :: struct {

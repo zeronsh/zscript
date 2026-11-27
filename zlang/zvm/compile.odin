@@ -801,6 +801,18 @@ compile_expr :: proc(f: ^FnC, e: ^syntax.Expr, dest: int, tail: bool) {
 		label := v.name != "" ? fmt.tprintf("?%s", v.name) : "?"
 		emit(f, .Hole, 0, str_const(f, label), 0, e.span)
 	case syntax.Ident_E:
+		if tail && (v.res == .Local || v.res == .Unresolved) {
+			// returning a local: return its register (no copy)
+			for i := len(f.locals) - 1; i >= 0; i -= 1 {
+				sl := f.locals[i]
+				if sl.name != v.name do continue
+				if !sl.boxed {
+					emit(f, .Ret, sl.reg, 0, 0, e.span)
+					return
+				}
+				break
+			}
+		}
 		compile_ident(f, e, &v, dest)
 	case syntax.Interp_E:
 		mark := f.next
@@ -818,16 +830,13 @@ compile_expr :: proc(f: ^FnC, e: ^syntax.Expr, dest: int, tail: bool) {
 		compile_record(f, e, &v, dest)
 	case syntax.Field_E:
 		mark := f.next
-		t := alloc(f)
-		compile_expr(f, v.object, t, false)
+		t := operand(f, v.object, nil)
 		emit(f, .GetField, dest, t, str_const(f, v.name), e.span)
 		f.next = mark
 	case syntax.Index_E:
 		mark := f.next
-		a := alloc(f)
-		b := alloc(f)
-		compile_expr(f, v.object, a, false)
-		compile_expr(f, v.index, b, false)
+		a := operand(f, v.object, v.index)
+		b := operand(f, v.index, nil)
 		emit(f, .Index, dest, a, b, e.span)
 		f.next = mark
 	case syntax.Call_E:
@@ -839,8 +848,7 @@ compile_expr :: proc(f: ^FnC, e: ^syntax.Expr, dest: int, tail: bool) {
 		compile_binary(f, e, &v, dest)
 	case syntax.Unary_E:
 		mark := f.next
-		t := alloc(f)
-		compile_expr(f, v.operand, t, false)
+		t := operand(f, v.operand, nil)
 		if v.op == .Not {
 			emit(f, .Not, dest, t, 0, e.span)
 		} else {
@@ -849,8 +857,7 @@ compile_expr :: proc(f: ^FnC, e: ^syntax.Expr, dest: int, tail: bool) {
 		f.next = mark
 	case syntax.If_E:
 		mark := f.next
-		t := alloc(f)
-		compile_expr(f, v.cond, t, false)
+		t := operand(f, v.cond, nil)
 		f.next = mark
 		jf := emit(f, .JmpF, t, 0, 0, e.span)
 		compile_expr(f, v.then_b, dest, tail)
@@ -939,12 +946,52 @@ compile_binary :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Binary_E, dest: int)
 		return
 	}
 	mark := f.next
-	a := alloc(f)
-	b := alloc(f)
-	compile_expr(f, v.lhs, a, false)
-	compile_expr(f, v.rhs, b, false)
 	tn := type_name_of(f, v.lhs.ty)
 	fl := tn == "Float"
+	// an Int operation with a small constant operand: one instruction, no constant register
+	if tn == "Int" {
+		if k, ok := small_int(v.rhs); ok {
+			op: Op
+			#partial switch v.op {
+			case .Plus:  op = .AddIK
+			case .Minus: op = .SubIK
+			case .Lt:    op = .LtIK
+			case .Le:    op = .LeIK
+			case .Gt:    op = .GtIK
+			case .Ge:    op = .GeIK
+			case .Eq:    op = .EqIK
+			case .Neq:   op = .NeIK
+			}
+			if op != .Nop {
+				x := operand(f, v.lhs, nil)
+				emit(f, op, dest, x, int(u32(k)), e.span)
+				f.next = mark
+				return
+			}
+		}
+		if k, ok := small_int(v.lhs); ok {
+			// commuted: 2 + n, 2 < n
+			op: Op
+			#partial switch v.op {
+			case .Plus: op = .AddIK
+			case .Lt:   op = .GtIK
+			case .Le:   op = .GeIK
+			case .Gt:   op = .LtIK
+			case .Ge:   op = .LeIK
+			case .Eq:   op = .EqIK
+			case .Neq:  op = .NeIK
+			}
+			if op != .Nop {
+				x := operand(f, v.rhs, nil)
+				emit(f, op, dest, x, int(u32(k)), e.span)
+				f.next = mark
+				return
+			}
+		}
+	}
+	// a local operand is read in place (no copy), unless the right operand may assign it
+	a := operand(f, v.lhs, v.rhs)
+	b := operand(f, v.rhs, nil)
 	op: Op
 	x, y := a, b
 	#partial switch v.op {
@@ -973,6 +1020,90 @@ compile_binary :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Binary_E, dest: int)
 	}
 	emit(f, op, dest, x, y, e.span)
 	f.next = mark
+}
+
+// An Int literal that fits an immediate operand.
+@(private)
+small_int :: proc(e: ^syntax.Expr) -> (i32, bool) {
+	if lit, ok := e.v.(syntax.Int_E); ok && lit.value >= i64(min(i32)) && lit.value <= i64(max(i32)) do return i32(lit.value), true
+	return 0, false
+}
+
+// The register holding `e`: a plain (unboxed) local's own register, else a fresh temporary
+// holding its value. `later`, evaluated after `e`, must not assign that local, or the read
+// would see the new value; then `e` is copied.
+@(private)
+operand :: proc(f: ^FnC, e: ^syntax.Expr, later: ^syntax.Expr) -> int {
+	if id, ok := e.v.(syntax.Ident_E); ok && (id.res == .Local || id.res == .Unresolved) {
+		for i := len(f.locals) - 1; i >= 0; i -= 1 {
+			sl := f.locals[i]
+			if sl.name != id.name do continue
+			if !sl.boxed && !assigns(later, id.name) do return sl.reg
+			break
+		}
+	}
+	r := alloc(f)
+	compile_expr(f, e, r, false)
+	return r
+}
+
+// Does evaluating `e` possibly assign local `name`?
+@(private)
+assigns :: proc(e: ^syntax.Expr, name: string) -> bool {
+	if e == nil do return false
+	switch &v in e.v {
+	case syntax.Ident_E, syntax.Int_E, syntax.Float_E, syntax.Str_E, syntax.Bool_E, syntax.Unit_E, syntax.Hole_E, syntax.Lambda_E:
+		return false // a lambda body runs later (and assigning a capture boxes it)
+	case syntax.Interp_E:
+		for x in v.parts do if assigns(x, name) do return true
+	case syntax.List_E:
+		for x in v.elems do if assigns(x, name) do return true
+	case syntax.Record_E:
+		if assigns(v.spread, name) do return true
+		for fi in v.fields do if assigns(fi.value, name) do return true
+	case syntax.Field_E:
+		return assigns(v.object, name)
+	case syntax.Index_E:
+		return assigns(v.object, name) || assigns(v.index, name)
+	case syntax.Call_E:
+		if assigns(v.callee, name) do return true
+		// an inlined loop's block runs here, in this frame
+		for a in v.args {
+			if lam, isl := a.v.(syntax.Lambda_E); isl && v.inline_loop {
+				if assigns(lam.body, name) do return true
+			} else if assigns(a, name) {
+				return true
+			}
+		}
+	case syntax.Binary_E:
+		return assigns(v.lhs, name) || assigns(v.rhs, name)
+	case syntax.Unary_E:
+		return assigns(v.operand, name)
+	case syntax.If_E:
+		return assigns(v.cond, name) || assigns(v.then_b, name) || assigns(v.else_b, name)
+	case syntax.Match_E:
+		if assigns(v.scrutinee, name) do return true
+		for arm in v.arms do if assigns(arm.body, name) do return true
+	case syntax.Block_E:
+		for st in v.stmts {
+			switch s in st {
+			case ^syntax.Expr:
+				if assigns(s, name) do return true
+			case ^syntax.Let_S:
+				if s.name == name || assigns(s.value, name) do return true
+			case ^syntax.Fn_Decl:
+			}
+		}
+	case syntax.Handle_E:
+		if assigns(v.body, name) do return true
+		for item in v.items {
+			#partial switch it in item {
+			case syntax.Handler_Ref:
+				for a in it.args do if assigns(a, name) do return true
+			}
+		}
+	}
+	return false
 }
 
 @(private)
