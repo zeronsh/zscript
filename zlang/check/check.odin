@@ -96,6 +96,7 @@ Num_C :: struct {
 	kind: Num_Kind,
 	file: int,
 	expr: ^syntax.Expr, // .Num: the arithmetic expression (an operator method may replace it)
+	decl: string,       // the declaration being inferred (generic arithmetic constrains it)
 }
 
 Ambiguous :: struct {
@@ -1607,7 +1608,9 @@ solve_num_constraints :: proc(c: ^Checker) {
 		nd := c.s.nodes[t]
 		if nd.kind == .Var {
 			switch nc.kind {
-			case .Num:    unify(&c.s, t, c.s.t_int)
+			case .Num:
+				if generic_arith(c, nc, t) do continue
+				unify(&c.s, t, c.s.t_int)
 			case .Concat: unify(&c.s, t, c.s.t_string)
 			case .Ord:    // every type except functions is ordered (derived, spec §3.8): stay generic
 			}
@@ -2152,4 +2155,71 @@ collect_type_refs :: proc(t: ^syntax.Type_Expr, refs: ^map[string]bool) {
 		for f in v.fields do collect_type_refs(f.ty, refs)
 	case syntax.Unit_T, syntax.Var_T:
 	}
+}
+
+// ---------------------------------------------------------------- generic arithmetic (spec §3.8)
+
+// `fn double(x) x + x end`: when the operand type is a variable of the declaration's own type,
+// the declaration stays generic, constrained to types with the operator (`Int`, `Float`, or a
+// type with `T.add`), checked at every use. The expression becomes a call of the operator's
+// ability method, dispatched on the value at run time (`Int.add`, `Vec2.add`). Returns false
+// when the variable is local to the body (then it is `Int`, compiled to plain arithmetic).
+@(private)
+generic_arith :: proc(c: ^Checker, nc: Num_C, t: Type_Id) -> bool {
+	if nc.decl == "" || nc.expr == nil do return false
+	g, ok := c.globals[nc.decl]
+	if !ok || g.kind != .Fn || !type_mentions(&c.s, g.ty, t) do return false
+	method := ""
+	args := make([dynamic]^syntax.Expr)
+	#partial switch v in nc.expr.v {
+	case syntax.Binary_E:
+		method = operator_method(v.op, false)
+		append(&args, v.lhs, v.rhs)
+	case syntax.Unary_E:
+		method = operator_method(v.op, true)
+		append(&args, v.operand)
+	}
+	if method == "" do return false
+	append(&c.constraints, Constraint{ty = t, ability = strings.concatenate({"+", method}), span = nc.span, file = nc.file, decl = nc.decl})
+	call := syntax.Call_E{callee = syntax.new_expr(nc.expr.span, syntax.Ident_E{name = method}), kind = .Ability, target = method}
+	for a in args do append(&call.args, a)
+	nc.expr.v = call
+	return true
+}
+
+// Whether variable `v` occurs in type `t`.
+type_mentions :: proc(s: ^Store, t: Type_Id, v: Type_Id) -> bool {
+	r := resolve(s, t)
+	if r == v do return true
+	n := s.nodes[r]
+	#partial switch n.kind {
+	case .Con:
+		for a in n.args do if type_mentions(s, a, v) do return true
+	case .Fun:
+		for a in n.args do if type_mentions(s, a, v) do return true
+		return type_mentions(s, n.a, v)
+	case .Record:
+		return type_mentions(s, n.a, v)
+	case .Row_Ext:
+		return type_mentions(s, n.a, v) || type_mentions(s, n.b, v)
+	}
+	return false
+}
+
+// A use of generic arithmetic at type `name`: `Int`, `Float`, or a type with the method.
+@(private)
+check_arith :: proc(c: ^Checker, name, method: string, span: Span) {
+	if name == "Int" || name == "Float" do return
+	if g, ok := c.globals[fmt.tprintf("%s.%s", name, method)]; ok && g.kind == .Fn do return
+	sym := "+"
+	switch method {
+	case "sub": sym = "-"
+	case "mul": sym = "*"
+	case "div": sym = "/"
+	case "rem": sym = "%"
+	case "neg": sym = "unary -"
+	}
+	d := err(c, "Z0305", span, "this uses `%s` on `%s`, which has no `%s.%s`", sym, display_type_name(name), display_type_name(name), method)
+	if method == "neg" do diag.with_help(d, "give `%s` the operator: `fn %s.neg(a) -> %s ... end` (spec §3.8)", name, name, name)
+	else do diag.with_help(d, "give `%s` the operator: `fn %s.%s(a, b: %s) -> %s ... end` (spec §3.8)", name, name, method, name, name)
 }

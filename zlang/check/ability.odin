@@ -144,8 +144,17 @@ solve_constraints :: proc(c: ^Checker, from: int) {
 		#partial switch nd.kind {
 		case .Error:
 		case .Con:
+			if strings.has_prefix(k.ability, "+") {
+				check_arith(c, nd.name, k.ability[1:], k.span)
+				continue
+			}
 			check_implements(c, nd.name, k.ability, k.span)
 		case .Var:
+			if strings.has_prefix(k.ability, "+") && nd.level != GENERIC {
+				// arithmetic on a type nothing else determines: `Int`, as everywhere
+				unify(s, r, s.t_int)
+				continue
+			}
 			if nd.level == GENERIC && k.decl != "" {
 				list := c.fn_constraints[k.decl]
 				dup := false
@@ -205,7 +214,20 @@ constraint_suffix :: proc(c: ^Checker, key: string, n: ^Namer) -> string {
 		if strings.has_prefix(fc.ability, "$") do continue // hidden: linearity (§5.5) shows only in errors
 		strings.write_string(&b, shown == 0 ? " where " : ", ")
 		shown += 1
-		fmt.sbprintf(&b, "%s: %s", type_string(&c.s, fc.var, n), fc.ability)
+		fmt.sbprintf(&b, "%s: %s", type_string(&c.s, fc.var, n), ability_display(fc.ability))
 	}
 	return strings.to_string(b)
+}
+
+// How an ability shows in signatures: arithmetic's pseudo-abilities as `Add`, `Sub`, ….
+ability_display :: proc(name: string) -> string {
+	switch name {
+	case "+add": return "Add"
+	case "+sub": return "Sub"
+	case "+mul": return "Mul"
+	case "+div": return "Div"
+	case "+rem": return "Rem"
+	case "+neg": return "Neg"
+	}
+	return name
 }

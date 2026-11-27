@@ -100,7 +100,7 @@ infer_inner :: proc(c: ^Checker, e: ^syntax.Expr, expected: Type_Id) -> Type_Id 
 			expect_type(c, t, s.t_int, v.operand.span, "`~` (bitwise not works on integers)")
 			return s.t_int
 		}
-		append(&c.num_cs, Num_C{t, e.span, .Num, c.cur_file, e})
+		append(&c.num_cs, Num_C{t, e.span, .Num, c.cur_file, e, c.cur_decl})
 		return t
 	case syntax.If_E:
 		ct := infer(c, v.cond)
@@ -1251,11 +1251,11 @@ infer_binary :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Binary_E) -> Type_
 		return s.t_bool
 	case .Lt, .Le, .Gt, .Ge:
 		expect_type(c, rt, lt, v.rhs.span, "a comparison (both sides must have the same type)")
-		append(&c.num_cs, Num_C{lt, e.span, .Ord, c.cur_file, nil})
+		append(&c.num_cs, Num_C{lt, e.span, .Ord, c.cur_file, nil, ""})
 		return s.t_bool
 	case .PlusPlus:
 		expect_type(c, rt, lt, v.rhs.span, "`++` (both sides must have the same type)")
-		append(&c.num_cs, Num_C{lt, e.span, .Concat, c.cur_file, nil})
+		append(&c.num_cs, Num_C{lt, e.span, .Concat, c.cur_file, nil, ""})
 		return lt
 	case .PlusWrap, .MinusWrap, .StarWrap:
 		expect_type(c, lt, s.t_int, v.lhs.span, "wrapping arithmetic")
@@ -1279,7 +1279,7 @@ infer_binary :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Binary_E) -> Type_
 		}
 		return s.t_error
 	}
-	append(&c.num_cs, Num_C{lt, e.span, .Num, c.cur_file, e})
+	append(&c.num_cs, Num_C{lt, e.span, .Num, c.cur_file, e, c.cur_decl})
 	return lt
 }
 

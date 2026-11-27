@@ -1,0 +1,13 @@
+-- expect-codes: Z0305
+-- A generic function's operator is checked where it is used: `Point` has no `Point.add`.
+type Point
+    P(Int, Int)
+end
+
+fn double(x)
+    x + x
+end
+
+fn main()
+    print(double(P(1, 2)))
+end

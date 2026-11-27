@@ -1031,6 +1031,32 @@ end
 
 -- ------------------------------------------------------------------ basics
 
+-- Arithmetic as methods, so generic code (`fn double(x) x + x end`) dispatches to the same
+-- operators on every number type as on a type with `T.add` (spec §3.8).
+fn Int.add(a: Int, b: Int) -> Int a + b end
+
+fn Int.sub(a: Int, b: Int) -> Int a - b end
+
+fn Int.mul(a: Int, b: Int) -> Int a * b end
+
+fn Int.div(a: Int, b: Int) -> Int a / b end
+
+fn Int.rem(a: Int, b: Int) -> Int a % b end
+
+fn Int.neg(a: Int) -> Int -a end
+
+fn Float.add(a: Float, b: Float) -> Float a + b end
+
+fn Float.sub(a: Float, b: Float) -> Float a - b end
+
+fn Float.mul(a: Float, b: Float) -> Float a * b end
+
+fn Float.div(a: Float, b: Float) -> Float a / b end
+
+fn Float.rem(a: Float, b: Float) -> Float a % b end
+
+fn Float.neg(a: Float) -> Float -a end
+
 --- Prints any value on its own line (strings print without quotes).
 fn print(value)
     Console.print(show(value))
@@ -3814,6 +3840,6 @@ fn Int.toString(n: Int, radix: Int) -> String int_to_string(n, radix) end
 --- Parses digits in base `radix` (2 to 36), with an optional sign: `Int.parse("ff", 16)`.
 fn Int.parse(s: String, radix: Int) -> Option<Int> int_parse(s, radix) end
 
-fn powGo(b, e, acc)
+fn powGo(b: Int, e: Int, acc: Int) -> Int
     if e == 0 then acc else powGo(b, e - 1, acc * b) end
 end

@@ -73,6 +73,7 @@ replay_path := ""            // `--replay file.jsonl`: inputs come from a record
 max_memory := 0              // `--max-memory 64M`: live bytes allowed after a collection
 profile_path := ""           // `--profile out.folded`: sampled stacks (spec §20.5)
 build_exe := false           // `zl build --exe`: a self-contained executable (exe.odin)
+sig_prelude := false         // `zl sig --prelude`: the prelude's signatures instead of the file's
 native_paths: [dynamic]string  // `--allow +Native:./lib.so`: native libraries to load
 native_exts: [dynamic]driver.Native_Ext
 profile_alloc := 0           // `--profile-alloc 512K`: a stack every N bytes allocated
@@ -239,6 +240,10 @@ main :: proc() {
 		if a == "--json" || a == "--check" || a == "--stdout" do continue
 		if a == "--exe" {
 			build_exe = true
+			continue
+		}
+		if a == "--prelude" {
+			sig_prelude = true
 			continue
 		}
 		if (a == "-o" || a == "--out") && i + 1 < len(args) {
@@ -656,7 +661,7 @@ Sig :: struct {
 collect_sigs :: proc(s: ^Session) -> [dynamic]Sig {
 	c := &s.checker
 	out: [dynamic]Sig
-	m := s.user_module
+	m := sig_prelude ? s.modules[0] : s.user_module // `zl sig --prelude`: the standard library's
 	for item in m.items {
 		switch it in item {
 		case ^syntax.Fn_Decl:
