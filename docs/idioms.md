@@ -92,6 +92,11 @@ xs.map(f)  xs.filter(p)  xs.fold(init, (acc, x) => ...)  xs.sum()
 xs.find(p)  xs.any(p)  xs.all(p)  xs.contains(v)  words.join(", ")
 s.len()  s.split(",")  s.trim()  s.upper()  s.lower()  s.chars()  s.contains("x")
 "Hello, {name}! You have {n} messages."   -- text is built by interpolation
+
+m = Map.new().set("a", 1)                  -- sorted map with value semantics
+m.get("a")  m.has("a")  m.remove("a")  m.len()  m.keys()  m.values()  m.entries()
+counts = counts.update(word, n => n + 1, 1)
+compare(a, b)   a < b                      -- every value except functions is ordered structurally
 ```
 
 ## Data

@@ -24,7 +24,7 @@ Op :: enum u8 {
 	Closure,     // R[a] = closure of proto b
 	AddI, SubI, MulI, DivI, ModI, AddW, SubW, MulW, NegI,
 	AddF, SubF, MulF, DivF, ModF, NegF,
-	Eq, Ne, LtI, LeI, LtF, LeF, LtS, LeS,
+	Eq, Ne, LtI, LeI, LtF, LeF, LtS, LeS, LtV, LeV,
 	ConcatS, ConcatL,
 	Not,
 	Jmp,         // pc = b

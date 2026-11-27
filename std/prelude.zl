@@ -81,6 +81,14 @@ type Result<T, E>
     Err(E)
 end
 
+--- A sorted map with value semantics: updates return a new map and leave the old one
+--- unchanged (a persistent AVL tree, O(log n) per operation). Keys are ordered
+--- structurally, so any type except functions can be a key; iteration is in key order.
+type Map<K, V>
+    MapEmpty
+    MapNode(Map<K, V>, K, V, Map<K, V>, Int)
+end
+
 --- A half-open integer range `lo..hi`. Write `a..b` (exclusive) or `a..=b` (inclusive).
 type Range
     Range(Int, Int)
@@ -381,6 +389,194 @@ fn listDir(dir)
     match Fs.tryList(dir) with
         Ok(names) then names
         Err(e) then fail(e)
+    end
+end
+
+-- ------------------------------------------------------------------ Map
+
+--- An empty map: `Map.new().set("a", 1)`.
+fn Map.new() -> Map<k, v>
+    MapEmpty
+end
+
+--- A map from `(key, value)` pairs (later pairs win).
+fn Map.fromList(pairs: List<(k, v)>) -> Map<k, v>
+    pairs.fold(MapEmpty, (m, p) => m.set(p._0, p._1))
+end
+
+--- The value for `key`, if present.
+fn Map.get(m, key)
+    match m with
+        MapEmpty then None
+        MapNode(l, k, v, r, _) then
+            c = compare(key, k)
+            if c < 0 then l.get(key) else if c > 0 then r.get(key) else Some(v) end
+    end
+end
+
+--- True when `key` is present.
+fn Map.has(m, key)
+    m.get(key).isSome()
+end
+
+--- A new map with `key` set to `value`.
+fn Map.set(m, key, value)
+    match m with
+        MapEmpty then MapNode(MapEmpty, key, value, MapEmpty, 1)
+        MapNode(l, k, v, r, h) then
+            c = compare(key, k)
+            if c < 0 then
+                mapBalance(l.set(key, value), k, v, r)
+            else if c > 0 then
+                mapBalance(l, k, v, r.set(key, value))
+            else
+                MapNode(l, key, value, r, h)
+            end
+    end
+end
+
+--- A new map without `key`.
+fn Map.remove(m, key)
+    match m with
+        MapEmpty then MapEmpty
+        MapNode(l, k, v, r, _) then
+            c = compare(key, k)
+            if c < 0 then
+                mapBalance(l.remove(key), k, v, r)
+            else if c > 0 then
+                mapBalance(l, k, v, r.remove(key))
+            else
+                mapJoin(l, r)
+            end
+    end
+end
+
+--- Number of entries.
+fn Map.len(m)
+    match m with
+        MapEmpty then 0
+        MapNode(l, _, _, r, _) then l.len() + 1 + r.len()
+    end
+end
+
+--- True when the map has no entries.
+fn Map.isEmpty(m)
+    match m with
+        MapEmpty then true
+        MapNode(_, _, _, _, _) then false
+    end
+end
+
+--- Entries as `(key, value)` pairs, in key order.
+fn Map.entries(m)
+    mapEntries(m, [])
+end
+
+--- Keys in order.
+fn Map.keys(m)
+    m.entries().map(e => e._0)
+end
+
+--- Values in key order.
+fn Map.values(m)
+    m.entries().map(e => e._1)
+end
+
+--- A new map with `f` applied to the value at `key` (or `default` inserted when absent).
+fn Map.update(m, key, f, default)
+    match m.get(key) with
+        Some(old) then m.set(key, f(old))
+        None then m.set(key, default)
+    end
+end
+
+fn mapEntries(m, acc)
+    match m with
+        MapEmpty then acc
+        MapNode(l, k, v, r, _) then mapEntries(r, mapEntries(l, acc).push((k, v)))
+    end
+end
+
+fn mapHeight(m)
+    match m with
+        MapEmpty then 0
+        MapNode(_, _, _, _, h) then h
+    end
+end
+
+fn mapNode(l, k, v, r)
+    hl = mapHeight(l)
+    hr = mapHeight(r)
+    MapNode(l, k, v, r, 1 + (if hl > hr then hl else hr end))
+end
+
+fn mapBalance(l, k, v, r)
+    hl = mapHeight(l)
+    hr = mapHeight(r)
+    if hl > hr + 1 then
+        match l with
+            MapEmpty then mapNode(l, k, v, r)
+            MapNode(ll, lk, lv, lr, _) then
+                if mapHeight(ll) >= mapHeight(lr) then
+                    mapNode(ll, lk, lv, mapNode(lr, k, v, r))
+                else
+                    match lr with
+                        MapEmpty then mapNode(l, k, v, r)
+                        MapNode(lrl, lrk, lrv, lrr, _) then mapNode(mapNode(ll, lk, lv, lrl), lrk, lrv, mapNode(lrr, k, v, r))
+                    end
+                end
+        end
+    else if hr > hl + 1 then
+        match r with
+            MapEmpty then mapNode(l, k, v, r)
+            MapNode(rl, rk, rv, rr, _) then
+                if mapHeight(rr) >= mapHeight(rl) then
+                    mapNode(mapNode(l, k, v, rl), rk, rv, rr)
+                else
+                    match rl with
+                        MapEmpty then mapNode(l, k, v, r)
+                        MapNode(rll, rlk, rlv, rlr, _) then mapNode(mapNode(l, k, v, rll), rlk, rlv, mapNode(rlr, rk, rv, rr))
+                    end
+                end
+        end
+    else
+        mapNode(l, k, v, r)
+    end
+end
+
+fn mapJoin(l, r)
+    match r with
+        MapEmpty then l
+        MapNode(rl, rk, rv, rr, _) then
+            match rl with
+                MapEmpty then mapBalance(l, rk, rv, rr)
+                MapNode(_, _, _, _, _) then
+                    match mapMin(r) with
+                        (mk, mv) then mapBalance(l, mk, mv, mapRemoveMin(r))
+                    end
+            end
+    end
+end
+
+fn mapMin(m)
+    match m with
+        MapEmpty then panic("mapMin of an empty map")
+        MapNode(l, k, v, _, _) then
+            match l with
+                MapEmpty then (k, v)
+                MapNode(_, _, _, _, _) then mapMin(l)
+            end
+    end
+end
+
+fn mapRemoveMin(m)
+    match m with
+        MapEmpty then MapEmpty
+        MapNode(l, k, v, r, _) then
+            match l with
+                MapEmpty then r
+                MapNode(_, _, _, _, _) then mapBalance(mapRemoveMin(l), k, v, r)
+            end
     end
 end
 

@@ -52,7 +52,7 @@ Var_Ref :: struct {
 // ---------------------------------------------------------------- program setup
 
 BUILTINS := []string {
-	"show", "panic", "assert", "list_len", "list_get", "list_set", "list_push", "list_slice",
+	"show", "compare", "panic", "assert", "list_len", "list_get", "list_set", "list_push", "list_slice",
 	"str_len", "str_slice", "str_split", "str_join", "str_contains", "str_chars", "str_trim",
 	"str_to_upper", "str_to_lower", "to_float", "to_int", "sqrt", "floor", "ref_new", "ref_get", "ref_set",
 }
@@ -80,7 +80,7 @@ compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_pre
 		}
 		if info == nil {
 			info = new(Ctor_Info)
-			info^ = Ctor_Info{name = name, type_name = ci.type_name, arity = ci.arity}
+			info^ = Ctor_Info{name = name, type_name = ci.type_name, arity = ci.arity, tag = ci.tag}
 		}
 		p.ctor_ids[name] = len(p.ctors)
 		append(&p.ctors, info)
@@ -900,7 +900,8 @@ compile_binary :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Binary_E, dest: int)
 	case .Eq:  op = .Eq
 	case .Neq: op = .Ne
 	case .Lt, .Le, .Gt, .Ge:
-		lt, le: Op = .LtI, .LeI
+		lt, le: Op = .LtV, .LeV // structural ordering for any other type
+		if tn == "Int" do lt, le = .LtI, .LeI
 		if fl do lt, le = .LtF, .LeF
 		if tn == "String" do lt, le = .LtS, .LeS
 		#partial switch v.op {

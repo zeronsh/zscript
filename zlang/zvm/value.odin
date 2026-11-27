@@ -69,6 +69,7 @@ Ctor_Info :: struct {
 	name:      string,
 	type_name: string,
 	arity:     int,
+	tag:       int, // declaration order within its type: the derived ordering (spec §3.8)
 }
 Box_O :: struct {
 	v:      Val,
@@ -185,6 +186,22 @@ write_val :: proc(b: ^strings.Builder, v: Val, top: bool) {
 		}
 		strings.write_string(b, " }")
 	case .Ctor:
+		if is_map(v) {
+			es := map_entries(v)
+			if len(es) == 0 {
+				strings.write_string(b, "Map {}")
+				return
+			}
+			strings.write_string(b, "Map { ")
+			for i := 0; i < len(es); i += 2 {
+				if i > 0 do strings.write_string(b, ", ")
+				write_val(b, es[i], false)
+				strings.write_string(b, " => ")
+				write_val(b, es[i + 1], false)
+			}
+			strings.write_string(b, " }")
+			return
+		}
 		c := as_ctor(v)
 		strings.write_string(b, c.ctor.name)
 		if len(c.args) > 0 {
@@ -233,6 +250,7 @@ equal :: proc(a, b: Val) -> bool {
 		}
 		return true
 	case .Ctor:
+		if is_map(a) && is_map(b) do return compare_entries(map_entries(a), map_entries(b)) == 0
 		x, y := as_ctor(a), as_ctor(b)
 		if x.ctor != y.ctor || len(x.args) != len(y.args) do return false
 		for i in 0 ..< len(x.args) do if !equal(x.args[i], y.args[i]) do return false
@@ -243,13 +261,67 @@ equal :: proc(a, b: Val) -> bool {
 	return false
 }
 
+// Structural ordering for every value but functions (spec §3.8): numbers, strings, false <
+// true, lists and tuples lexicographically, records by field, variants by constructor
+// declaration order then fields. Maps compare by their entries.
 compare :: proc(a, b: Val) -> int {
-	#partial switch a.tag {
+	a, b := a, b
+	if a.tag == .Box do a = as_box(a).v
+	if b.tag == .Box do b = as_box(b).v
+	if is_map(a) && is_map(b) do return compare_entries(map_entries(a), map_entries(b))
+	if a.tag != b.tag do return int(a.tag) < int(b.tag) ? -1 : 1
+	switch a.tag {
+	case .Unit:  return 0
 	case .Int:   return a.i < b.i ? -1 : (a.i > b.i ? 1 : 0)
 	case .Float: return a.f < b.f ? -1 : (a.f > b.f ? 1 : 0)
+	case .Bool:  return a.b == b.b ? 0 : (!a.b ? -1 : 1)
 	case .Str:   return strings.compare(as_str(a), as_str(b))
+	case .List:
+		x, y := as_list(a).items, as_list(b).items
+		for i in 0 ..< min(len(x), len(y)) do if c := compare(x[i], y[i]); c != 0 do return c
+		return len(x) < len(y) ? -1 : (len(x) > len(y) ? 1 : 0)
+	case .Rec:
+		x, y := as_rec(a), as_rec(b)
+		for i in 0 ..< min(len(x.vals), len(y.vals)) {
+			if c := strings.compare(x.shape.names[i], y.shape.names[i]); c != 0 do return c
+			if c := compare(x.vals[i], y.vals[i]); c != 0 do return c
+		}
+		return len(x.vals) < len(y.vals) ? -1 : (len(x.vals) > len(y.vals) ? 1 : 0)
+	case .Ctor:
+		x, y := as_ctor(a), as_ctor(b)
+		if x.ctor.tag != y.ctor.tag do return x.ctor.tag < y.ctor.tag ? -1 : 1
+		for i in 0 ..< min(len(x.args), len(y.args)) do if c := compare(x.args[i], y.args[i]); c != 0 do return c
+		return 0
+	case .Clo, .Cont, .Ref, .Box, .Fiber, .Chan:
+		return 0
 	}
 	return 0
+}
+
+// ---------------------------------------------------------------- maps (prelude `Map`)
+
+is_map :: proc(v: Val) -> bool {
+	if v.tag != .Ctor do return false
+	n := as_ctor(v).ctor.name
+	return n == "MapNode" || n == "MapEmpty"
+}
+
+map_entries :: proc(v: Val) -> [dynamic]Val {
+	out := make([dynamic]Val, context.temp_allocator)
+	walk :: proc(v: Val, out: ^[dynamic]Val) {
+		c := as_ctor(v)
+		if c.ctor.name != "MapNode" do return
+		walk(c.args[0], out)
+		append(out, c.args[1], c.args[2])
+		walk(c.args[3], out)
+	}
+	walk(v, &out)
+	return out
+}
+
+compare_entries :: proc(x, y: [dynamic]Val) -> int {
+	for i in 0 ..< min(len(x), len(y)) do if c := compare(x[i], y[i]); c != 0 do return c
+	return len(x) < len(y) ? -1 : (len(x) > len(y) ? 1 : 0)
 }
 
 // The runtime type head of a value (matches the checker's `type_head`).

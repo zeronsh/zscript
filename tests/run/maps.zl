@@ -1,0 +1,40 @@
+-- Map: persistent sorted map with value semantics (prelude, written in Zlang).
+type Pt
+    Pt(Int, Int)
+end
+
+fn wordCounts(text: String)
+    counts = Map.new()
+    text.split(" ").each do |w|
+        counts = counts.update(w, n => n + 1, 1)
+    end
+    counts
+end
+
+fn main()
+    m = Map.new().set("b", 2).set("a", 1).set("c", 3)
+    print(m)
+    print(m.get("a"))
+    print(m.get("z"))
+    m2 = m.remove("b")
+    print("{m.len()} {m2.len()} {m2.keys()} {m.has("b")} {m2.has("b")}")
+    print(wordCounts("the cat and the hat and the bat"))
+    big = Map.new()
+    for(0..200) do |i|
+        big = big.set((i * 37) % 200, i)
+    end
+    print("{big.len()} {big.get(0)} {big.keys().slice(0, 5)}")
+    shrunk = big
+    for(0..150) do |i|
+        shrunk = shrunk.remove(i)
+    end
+    print("{shrunk.len()} {shrunk.keys().slice(0, 3)} {big.len()}")
+    a = Map.fromList([(1, "x"), (2, "y")])
+    b = Map.new().set(2, "y").set(1, "x")
+    print(a == b)
+    pts = Map.new().set(Pt(2, 1), "far").set(Pt(1, 9), "near")
+    print(pts.keys())
+    print([(2, "b"), (1, "z"), (1, "a")].fold([], (acc, x) => if acc.isEmpty() then [x] else acc ++ [x] end))
+    print(compare([1, 2], [1, 3]))
+    print((3, "a") < (3, "b"))
+end

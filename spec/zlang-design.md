@@ -88,6 +88,8 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 40 | Divergence tracking (Koka's `div`) was not considered | **Considered, rejected** | It adds noise to every signature. Compile-time evaluation uses fuel instead, and the optimizer runs its own termination analysis. |
 | 41 | Not addressed: who writes the code | **Added** | Agents are primary authors and reviewers. The toolchain has a JSON diagnostics contract with fixes, recovery from foreign-language idioms, typed holes, interface views and capability diffs (§13). |
 | 42 | `x.f(...)` resolution deferred "to the end of the SCC" (§2.7) | **Kept, implemented as re-inference** | An ambiguous method call on an unknown receiver records the receiver. If the pass learns its type later, the SCC is re-inferred with that resolution as a hint (at most three passes, and the failed pass's diagnostics are discarded). Z0210 remains only when nothing ever determines the receiver. |
+| 43 | `Map<K, V>` preserves insertion order and uses open addressing (§3.5) | **Changed** | A **persistent sorted map** (AVL tree, written in Zlang in the prelude). It is just as deterministic, with no hash seeds and no `Hash` ability needed. It gives value semantics with O(log n) path copying, which a hash table can't offer without uniqueness information, and iteration is in key order. Keys use the derived structural ordering of §3.8. Fallback: a HAMT when Perceus provides uniqueness, if profiles show map operations dominating. |
+| 44 | Hot reload: any interface-compatible call reaches the newest body | **Corrected to the spec** | A reload that changes at most one body publishes immediately. Larger reloads are snapshots that old frames never mix with (§11.3). An earlier implementation was weaker than this spec, and the regret pass caught it. |
 
 ---
 
@@ -1351,6 +1353,7 @@ These are **targets**, not measurements. Each will be evaluated on named referen
 | Concurrency | Structured (nurseries), cooperative cancellation |
 | Parallelism | One worker per core, `Send` inferred, atomic RC only once shared |
 | Memory | Perceus RC with borrowing and reuse, mutable value semantics, type-directed cycle collection, scope arenas, no tracing GC |
+| Maps | Persistent sorted maps (AVL), structural key order, value semantics |
 | Continuations | Copy-out of live slots; lazy thaw; one mechanism for one-shot and multi-shot |
 | Bytecode | Typed-register ZBC, verified in one linear pass, mmap-executable, the canonical artifact |
 | Tiers | T0 oracle; T1/T1p interpreter; T2 copy-and-patch; T3 SSA with ægraphs. T1 and T2 are generated from one opcode DSL. |

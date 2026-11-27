@@ -172,6 +172,22 @@ write_value :: proc(b: ^strings.Builder, v: Value, top: bool) {
 		}
 		strings.write_string(b, " }")
 	case ^Ctor_V:
+		if is_map(x) {
+			es := map_entries(x)
+			if len(es) == 0 {
+				strings.write_string(b, "Map {}")
+				return
+			}
+			strings.write_string(b, "Map { ")
+			for i := 0; i < len(es); i += 2 {
+				if i > 0 do strings.write_string(b, ", ")
+				write_value(b, es[i], false)
+				strings.write_string(b, " => ")
+				write_value(b, es[i + 1], false)
+			}
+			strings.write_string(b, " }")
+			return
+		}
 		strings.write_string(b, x.name)
 		if len(x.args) > 0 {
 			strings.write_byte(b, '(')
@@ -228,6 +244,7 @@ values_equal :: proc(a, b: Value) -> bool {
 		}
 		return true
 	case ^Ctor_V:
+		if is_map(x) && is_map(b) do return compare_entries(map_entries(x), map_entries(b)) == 0
 		y, ok := b.(^Ctor_V)
 		if !ok || x.name != y.name || len(x.args) != len(y.args) do return false
 		for i in 0 ..< len(x.args) do if !values_equal(x.args[i], y.args[i]) do return false
@@ -251,20 +268,92 @@ values_equal :: proc(a, b: Value) -> bool {
 	return false
 }
 
+// Constructor declaration order (the derived ordering, spec §3.8); set by the host.
+ctor_tags: map[string]int
+
+// Structural ordering, identical to the VM's (zvm/value.odin).
 compare :: proc(a, b: Value) -> int {
+	if is_map(a) && is_map(b) do return compare_entries(map_entries(a), map_entries(b))
+	ka, kb := kind_rank(a), kind_rank(b)
+	if ka != kb do return ka < kb ? -1 : 1
 	switch x in a {
+	case Unit_V:
+		return 0
 	case i64:
 		y := b.(i64)
 		return x < y ? -1 : (x > y ? 1 : 0)
 	case f64:
 		y := b.(f64)
 		return x < y ? -1 : (x > y ? 1 : 0)
+	case bool:
+		y := b.(bool)
+		return x == y ? 0 : (!x ? -1 : 1)
 	case string:
-		y := b.(string)
-		return strings.compare(x, y)
-	case Unit_V, bool, ^List_V, ^Record_V, ^Ctor_V, ^Closure_V, ^Cont_V, ^Ref_V, ^Fiber_T, ^Chan_T:
+		return strings.compare(x, b.(string))
+	case ^List_V:
+		y := b.(^List_V)
+		for i in 0 ..< min(len(x.items), len(y.items)) do if c := compare(x.items[i], y.items[i]); c != 0 do return c
+		return len(x.items) < len(y.items) ? -1 : (len(x.items) > len(y.items) ? 1 : 0)
+	case ^Record_V:
+		y := b.(^Record_V)
+		for i in 0 ..< min(len(x.vals), len(y.vals)) {
+			if c := strings.compare(x.names[i], y.names[i]); c != 0 do return c
+			if c := compare(x.vals[i], y.vals[i]); c != 0 do return c
+		}
+		return len(x.vals) < len(y.vals) ? -1 : (len(x.vals) > len(y.vals) ? 1 : 0)
+	case ^Ctor_V:
+		y := b.(^Ctor_V)
+		tx, ty := ctor_tags[x.name], ctor_tags[y.name]
+		if tx != ty do return tx < ty ? -1 : 1
+		for i in 0 ..< min(len(x.args), len(y.args)) do if c := compare(x.args[i], y.args[i]); c != 0 do return c
+		return 0
+	case ^Closure_V, ^Cont_V, ^Ref_V, ^Fiber_T, ^Chan_T:
 	}
 	return 0
+}
+
+// Matches the VM's tag order: Unit, Int, Float, Bool, Str, List, Rec, Ctor, then the rest.
+@(private)
+kind_rank :: proc(v: Value) -> int {
+	switch _ in v {
+	case Unit_V:      return 0
+	case i64:         return 1
+	case f64:         return 2
+	case bool:        return 3
+	case string:      return 4
+	case ^List_V:     return 5
+	case ^Record_V:   return 6
+	case ^Ctor_V:     return 7
+	case ^Closure_V:  return 8
+	case ^Cont_V:     return 10
+	case ^Ref_V:      return 11
+	case ^Fiber_T:    return 12
+	case ^Chan_T:     return 13
+	}
+	return 14
+}
+
+is_map :: proc(v: Value) -> bool {
+	c, ok := v.(^Ctor_V)
+	return ok && (c.name == "MapNode" || c.name == "MapEmpty")
+}
+
+map_entries :: proc(v: Value) -> [dynamic]Value {
+	out := make([dynamic]Value)
+	walk :: proc(v: Value, out: ^[dynamic]Value) {
+		c := v.(^Ctor_V)
+		if c.name != "MapNode" do return
+		walk(c.args[0], out)
+		append(out, c.args[1], c.args[2])
+		walk(c.args[3], out)
+	}
+	walk(v, &out)
+	return out
+}
+
+compare_entries :: proc(x, y: [dynamic]Value) -> int {
+	for i in 0 ..< min(len(x), len(y)) do if c := compare(x[i], y[i]); c != 0 do return c
+	return len(x) < len(y) ? -1 : (len(x) > len(y) ? 1 : 0)
 }
 
 is_tuple :: proc(r: ^Record_V) -> bool {

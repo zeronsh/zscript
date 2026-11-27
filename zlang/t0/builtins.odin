@@ -9,7 +9,7 @@ builtin_arity :: proc(name: string) -> int {
 	switch name {
 	case "ref_new", "ref_get":
 		return 1
-	case "ref_set":
+	case "ref_set", "compare":
 		return 2
 	case "show", "panic", "assert", "list_len", "str_len", "str_chars", "str_trim", "to_float", "to_int", "sqrt", "floor", "str_to_upper", "str_to_lower":
 		return 1
@@ -32,6 +32,8 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 	switch name {
 	case "show":
 		return show(args[0]), true
+	case "compare":
+		return i64(compare(args[0], args[1])), true
 	case "panic":
 		fail(m, "Z0904", span, "panic: %s", args[0].(string))
 		return nil, false

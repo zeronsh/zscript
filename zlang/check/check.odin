@@ -521,6 +521,8 @@ register_builtins :: proc(c: ^Checker) {
 	I, F, B, S, U := s.t_int, s.t_float, s.t_bool, s.t_string, s.t_unit
 	a := gv(c)
 	builtin(c, "show", {a}, S)
+	cmp := gv(c)
+	builtin(c, "compare", {cmp, cmp}, I)
 	b := gv(c)
 	builtin(c, "panic", {S}, b)
 	builtin(c, "assert", {B}, U)
@@ -962,8 +964,9 @@ solve_num_constraints :: proc(c: ^Checker) {
 		nd := c.s.nodes[t]
 		if nd.kind == .Var {
 			switch nc.kind {
-			case .Num, .Ord: unify(&c.s, t, c.s.t_int)
-			case .Concat:    unify(&c.s, t, c.s.t_string)
+			case .Num:    unify(&c.s, t, c.s.t_int)
+			case .Concat: unify(&c.s, t, c.s.t_string)
+			case .Ord:    // every type except functions is ordered (derived, spec §3.8): stay generic
 			}
 			continue
 		}
@@ -972,7 +975,7 @@ solve_num_constraints :: proc(c: ^Checker) {
 		name := nd.kind == .Con ? nd.name : ""
 		switch nc.kind {
 		case .Num:    ok = name == "Int" || name == "Float"
-		case .Ord:    ok = name == "Int" || name == "Float" || name == "String"
+		case .Ord:    ok = nd.kind != .Fun
 		case .Concat: ok = name == "String" || name == "List"
 		}
 		if !ok {
@@ -984,7 +987,7 @@ solve_num_constraints :: proc(c: ^Checker) {
 				d := err(c, "Z0305", nc.span, "arithmetic needs `Int` or `Float`, found `%s`", ts)
 				if name == "String" do diag.with_help(d, "concatenate strings with `++` or interpolation: \"{a}{b}\"")
 			case .Ord:
-				err(c, "Z0305", nc.span, "ordering comparison needs `Int`, `Float` or `String`, found `%s`", ts)
+				err(c, "Z0305", nc.span, "functions cannot be ordered (found `%s`)", ts)
 			case .Concat:
 				d := err(c, "Z0305", nc.span, "`++` concatenates `String`s or `List`s, found `%s`", ts)
 				diag.with_help(d, "to add numbers use `+`; to build text use interpolation: \"{x}\"")
