@@ -238,7 +238,7 @@ Args_Outcome :: enum u8 {
 // Turns a command line into the JSON object the options record decodes from: `--name value`,
 // `--name=value`, `--flag`, `--no-flag`, a repeated option for a list, positional arguments
 // into a `List<String>` field named `paths` or `rest`, and `--` to end options.
-args_to_json :: proc(args: []string, set: ^Schema_Set, allocator := context.allocator) -> (node: Json_Node, outcome: Args_Outcome, msg: string) {
+args_to_json :: proc(args: []string, set: ^Schema_Set, order: string, allocator := context.allocator) -> (node: Json_Node, outcome: Args_Outcome, msg: string) {
 	context.allocator = allocator
 	rec := set.root
 	if rec.kind != .Record do return {}, .Bad, "the options type must be a record"
@@ -329,7 +329,10 @@ args_to_json :: proc(args: []string, set: ^Schema_Set, allocator := context.allo
 		// field without a default is an argument, `zgrep PATTERN`; `--pattern x` works too),
 		// then the `paths`/`rest` list
 		taken := false
-		for name, fi in rec.names {
+		for name in strings.split(order, ",", context.temp_allocator) {
+			fi := -1
+			for n, k in rec.names do if n == name do fi = k
+			if fi < 0 do continue
 			ft := rec.items[fi]
 			if rec.flags[fi] != '-' || ft.kind == .Option || ft.kind == .List || base(ft).kind == .Bool do continue
 			if name in values do continue

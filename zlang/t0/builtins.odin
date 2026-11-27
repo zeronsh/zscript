@@ -26,7 +26,7 @@ builtin_arity :: proc(name: string) -> int {
 	case "regex_split", "json_decode_as":
 		return 2
 	case "args_parse":
-		return 3
+		return 4
 	case "regex_find_all":
 		return 3
 	case "regex_replace":
@@ -186,7 +186,7 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 		for x, i in l.items do argv[i] = x.(string)
 		set := native.schema_get(args[1].(string))
 		usage := native.usage_with_name(args[2].(string))
-		node, outcome, msg := native.args_to_json(argv, set)
+		node, outcome, msg := native.args_to_json(argv, set, args[3].(string))
 		switch outcome {
 		case .Help: return ctor("Result.Err", ctor("ArgsError.HelpRequested", usage)), true
 		case .Bad:  return ctor("Result.Err", ctor("ArgsError.BadArgs", msg, usage)), true

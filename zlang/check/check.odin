@@ -878,7 +878,7 @@ register_builtins :: proc(c: ^Checker) {
 	jd := gv(c)
 	builtin(c, "json_decode_as", {S, S}, con(s, "Result", jd, con(s, "JsonError")))
 	ap := gv(c)
-	builtin(c, "args_parse", {list_of(s, S), S, S}, con(s, "Result", ap, con(s, "ArgsError")))
+	builtin(c, "args_parse", {list_of(s, S), S, S, S}, con(s, "Result", ap, con(s, "ArgsError")))
 	// regular expressions (spec §20.3): the pattern string identifies the compiled program
 	builtin(c, "regex_validate", {S}, con(s, "Result", s.t_unit, con(s, "RegexError")))
 	builtin(c, "regex_find_all", {S, S, I}, list_of(s, con(s, "MatchData")))

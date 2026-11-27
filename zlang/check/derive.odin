@@ -24,7 +24,7 @@ Derive_Request :: struct {
 // call. A re-inferred component's calls have them already.
 derive_prepare :: proc(c: ^Checker, key: string, v: ^syntax.Call_E, span: Span) {
 	want := key == "Args.parse" ? 0 : 1
-	hidden := key == "Args.parse" ? 2 : 1
+	hidden := key == "Args.parse" ? 3 : 1 // Args: the schema, the usage, the arguments' order
 	if v.derived do return // already prepared (re-inference)
 	v.derived = true
 	if len(v.args) != want {
@@ -60,10 +60,12 @@ derive_finish :: proc(c: ^Checker) {
 		for d in b.def_list do append(&parts, d)
 		schema := strings.concatenate(parts[:])
 		// a malformed call (already reported by check_args) may lack the hidden schema slots
-		if len(r.call.args) < (r.what == "Args.parse" ? 2 : 1) do continue
-		r.call.args[len(r.call.args) - (r.what == "Args.parse" ? 2 : 1)].v = syntax.Str_E{value = strings.clone(schema)}
+		if len(r.call.args) < (r.what == "Args.parse" ? 3 : 1) do continue
+		r.call.args[len(r.call.args) - (r.what == "Args.parse" ? 3 : 1)].v = syntax.Str_E{value = strings.clone(schema)}
 		if r.what == "Args.parse" {
-			r.call.args[len(r.call.args) - 1].v = syntax.Str_E{value = args_usage(c, r.result)}
+			usage, order := args_usage(c, r.result)
+			r.call.args[len(r.call.args) - 2].v = syntax.Str_E{value = usage}
+			r.call.args[len(r.call.args) - 1].v = syntax.Str_E{value = order}
 		}
 	}
 	clear(&c.derive_requests)
@@ -231,7 +233,7 @@ schema_write :: proc(b: ^Schema_Builder, t: Type_Id, depth: int) -> bool {
 
 // The `--help` text for an options record: one line per field, from the declaration's docs.
 @(private)
-args_usage :: proc(c: ^Checker, t: Type_Id) -> string {
+args_usage :: proc(c: ^Checker, t: Type_Id) -> (usage: string, order: string) {
 	s := &c.s
 	r := resolve(s, t)
 	decl: ^syntax.Type_Decl
@@ -285,7 +287,10 @@ args_usage :: proc(c: ^Checker, t: Type_Id) -> string {
 		}
 	}
 	fmt.sbprintf(&b, "  %-26s %s\n", "--help", "Show this help.")
-	return strings.clone(strings.to_string(b))
+	// the required fields in declaration order: positional arguments fill them in this order
+	names := make([dynamic]string, context.temp_allocator)
+	if decl != nil do for f in decl.fields do if required(f) do append(&names, f.name)
+	return strings.clone(strings.to_string(b)), strings.join(names[:], ",")
 }
 
 // camelCase → kebab-case: `dryRun` → `dry-run`.

@@ -926,8 +926,8 @@ end
 --- a `List` field may be repeated, a `List<String>` field named `paths` or `rest` collects
 --- the positional arguments, and camelCase fields are kebab-case options (`dryRun` is
 --- `--dry-run`). `--help` shows usage built from the record's doc comments.
-fn Args.parse(schema: String, usage: String) -> a ! {Env, Fail<ArgsError>}
-    match args_parse(Env.args(), schema, usage) with
+fn Args.parse(schema: String, usage: String, arguments: String) -> a ! {Env, Fail<ArgsError>}
+    match args_parse(Env.args(), schema, usage, arguments) with
         Ok(v) then v
         Err(e) then fail(e)
     end
