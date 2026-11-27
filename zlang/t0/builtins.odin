@@ -447,6 +447,10 @@ native_op :: proc(m: ^Machine, effect, op: string, args: []Value, span: diag.Spa
 		native.stderr_write(args[0].(string), op == "print" || op == "log")
 		return Unit_V{}, true
 	}
+	if effect == "Signal" && op == "listen" {
+		native.listen_signals(int(args[0].(i64)))
+		return Unit_V{}, true
+	}
 	if effect == "Process" && op == "exit" {
 		fail(m, "exit", span, "%d", args[0].(i64)) // unwinds with cleanups (spec §20.1)
 		return nil, false

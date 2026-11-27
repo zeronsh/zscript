@@ -342,7 +342,7 @@ vm_init :: proc(vm: ^VM, p: ^Program, slots_of: ^VM = nil) {
 	async := gc_new(Inst, .Inst)
 	async^ = Inst{effect = "Async", native = true}
 	vm.root_caps = push_cap(push_cap(nil, "Console", console), "Async", async)
-	for name in ([]string{"Spawn", "Fs", "Env", "UiCells", "Stderr", "Stdin", "Clock", "Process", "Random", "Debug"}) {
+	for name in ([]string{"Spawn", "Fs", "Env", "UiCells", "Stderr", "Stdin", "Clock", "Process", "Signal", "Random", "Debug"}) {
 		inst := gc_new(Inst, .Inst)
 		inst^ = Inst{effect = name, native = true}
 		vm.root_caps = push_cap(vm.root_caps, name, inst)
@@ -1867,6 +1867,10 @@ native_op :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 	trace_effect(vm, effect, op, args)
 	if effect == "Stderr" || effect == "Debug" {
 		native.stderr_write(as_str(args[0]), op == "print" || op == "log")
+		return UNIT, true
+	}
+	if effect == "Signal" && op == "listen" {
+		native.listen_signals(int(args[0].i)) // the script handles these from now on
 		return UNIT, true
 	}
 	if effect == "Process" && op == "exit" {

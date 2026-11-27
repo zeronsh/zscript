@@ -449,7 +449,7 @@ native_async :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, op: string, args:
 		fb.scope = sc
 		append(&s.queue, fb)
 		done(st, k, fb)
-	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill":
+	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext":
 		v, ok, fd := child_attempt(m, op, args)
 		if ok {
 			done(st, k, v)
@@ -671,6 +671,10 @@ native_async :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, op: string, args:
 child_attempt :: proc(m: ^Machine, op: string, args: []Value, retry := false) -> (v: Value, done: bool, fd: int) {
 	id := int(args[0].(i64))
 	switch op {
+	case "signalNext":
+		k := native.take_delivered(id) // args[0] is the mask here
+		if k < 0 do return Unit_V{}, false, native.signal_fd()
+		return i64(k), true, -1
 	case "childReadLine":
 		line, st, wfd := native.child_read_line(id, int(args[1].(i64)))
 		switch st {

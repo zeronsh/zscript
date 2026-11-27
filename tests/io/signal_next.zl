@@ -1,0 +1,17 @@
+-- Handling signals (spec §20.1): `Signal.next` takes SIGUSR1 and SIGTERM over, so they reach
+-- the script as values instead of cancelling it; it drains and returns normally (exit 0).
+-- Driven by run.sh, which sends SIGUSR1 twice and then SIGTERM.
+fn main()
+    ensure(=> print("cleanup ran")) do
+        print("ready")
+        loop do
+            match Signal.next([Sigusr1, Sigterm]) with
+                Sigusr1 then print("reload")
+                Sigterm then
+                    print("draining")
+                    break()
+                other then print("unexpected {other}")
+            end
+        end
+    end
+end

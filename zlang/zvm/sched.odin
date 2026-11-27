@@ -216,7 +216,7 @@ dispatch :: proc(vm: ^VM) -> (done: bool, result: Val) {
 				}
 				if len(s.io_waits) > 0 && best < 0 {
 					w := s.io_waits[0]
-					vm.defect = Defect{code = "Z0919", message = fmt.aprintf("replay diverged: a fiber waits in `Process.%s`, but the recording has no completion for it", w.op), span = w.fiber.blocked_at, file = w.fiber.blocked_in}
+					vm.defect = Defect{code = "Z0919", message = fmt.aprintf("replay diverged: a fiber waits in `%s.%s`, but the recording has no completion for it", op_effect(w.op), w.op), span = w.fiber.blocked_at, file = w.fiber.blocked_in}
 					return true, UNIT
 				}
 			}
@@ -518,10 +518,10 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 		fb.scope = sc
 		append(&s.queue, fb)
 		return set(vm, dest, vptr(.Fiber, fb))
-	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill":
-		// a child's I/O is input from outside: recorded when it completes, replayed from the log
+	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext":
+		// a child's I/O (or a signal) is input from outside: recorded when it completes, replayed from the log
 		if vm.replaying {
-			v, waits, ok := replay_op(vm, "Process", op, args)
+			v, waits, ok := replay_op(vm, op_effect(op), op, args)
 			if !ok do return false
 			if !waits do return set(vm, dest, v)
 			// it waited in the recording: it waits now, and the log says when it resumes
@@ -533,12 +533,12 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 		}
 		v, done, fd := child_attempt(vm, op, args)
 		if done {
-			trace_effect(vm, "Process", op, args, &v)
+			trace_effect(vm, op_effect(op), op, args, &v)
 			return set(vm, dest, v)
 		}
 		if vm.trace != nil {
 			pend := UNIT
-			trace_effect(vm, "Process", op, args, &pend, `,"pending":true`)
+			trace_effect(vm, op_effect(op), op, args, &pend, `,"pending":true`)
 		}
 		// nothing to read yet: this fiber waits on the poller; the others run
 		kept := make([]Val, len(args), runtime.heap_allocator())
@@ -834,6 +834,10 @@ host_next_deadline :: proc(vm: ^VM) -> i64 {
 child_attempt :: proc(vm: ^VM, op: string, args: []Val, retry := false) -> (v: Val, done: bool, fd: int) {
 	id := int(args[0].i)
 	switch op {
+	case "signalNext":
+		k := native.take_delivered(id) // args[0] is the mask here
+		if k < 0 do return UNIT, false, native.signal_fd()
+		return vint(i64(k)), true, -1
 	case "childReadLine":
 		line, st, wfd := native.child_read_line(id, int(args[1].i), context.temp_allocator)
 		switch st {
@@ -912,7 +916,7 @@ poll_io :: proc(vm: ^VM, timeout_ms: int) -> bool {
 		if is_ready {
 			v, done, fd := child_attempt(vm, w.op, w.args, true)
 			if done {
-				trace_effect(vm, "Process", w.op, w.args, &v, fmt.tprintf(`,"resumed":true,"batch":%d`, s.poll_round))
+				trace_effect(vm, op_effect(w.op), w.op, w.args, &v, fmt.tprintf(`,"resumed":true,"batch":%d`, s.poll_round))
 				delete(w.args, runtime.heap_allocator())
 				ordered_remove(&s.io_waits, i)
 				w.fiber.wait_io = false
@@ -981,7 +985,7 @@ replay_sched_event :: proc(vm: ^VM, first: ^Replay_Event) -> bool {
 			}
 		}
 		if found < 0 {
-			vm.defect = Defect{code = "Z0919", message = fmt.aprintf("replay diverged at trace line %d: the recording resumes `Process.%s`, which no fiber waits on in this run", ev.line, ev.op)}
+			vm.defect = Defect{code = "Z0919", message = fmt.aprintf("replay diverged at trace line %d: the recording resumes `%s.%s`, which no fiber waits on in this run", ev.line, ev.effect, ev.op)}
 			return false
 		}
 		w := s.io_waits[found]
@@ -998,4 +1002,9 @@ replay_sched_event :: proc(vm: ^VM, first: ^Replay_Event) -> bool {
 		make_ready(vm, w.fiber, v)
 	}
 	return true
+}
+
+// The effect a waiting operation is recorded under: what the program was granted to do it.
+op_effect :: proc(op: string) -> string {
+	return op == "signalNext" ? "Signal" : "Process"
 }

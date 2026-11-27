@@ -294,14 +294,15 @@ poll_readable :: proc(fds: []int, timeout_ms: int, allocator := context.temp_all
 
 // Like poll_readable; `writing[i]` waits for fds[i] to be writable instead.
 poll_fds :: proc(fds: []int, writing: []bool, timeout_ms: int, allocator := context.temp_allocator) -> []bool {
-	pfds := make([]posix.pollfd, len(fds), context.temp_allocator)
+	// the signal wake pipe is always watched: a signal never waits for some other event
+	extra := wake_r >= 0 ? 1 : 0
+	pfds := make([]posix.pollfd, len(fds) + extra, context.temp_allocator)
 	for fd, i in fds do pfds[i] = posix.pollfd{fd = posix.FD(fd), events = writing != nil && writing[i] ? {.OUT} : {.IN}}
+	if extra == 1 do pfds[len(fds)] = posix.pollfd{fd = wake_r, events = {.IN}}
 	ready := make([]bool, len(fds), allocator)
-	for {
-		r := posix.poll(raw_data(pfds), posix.nfds_t(len(pfds)), i32(timeout_ms))
-		if r < 0 && posix.errno() == .EINTR do return ready // a signal: let the caller look
-		break
-	}
-	for p, i in pfds do ready[i] = p.revents != {}
+	r := posix.poll(raw_data(pfds), posix.nfds_t(len(pfds)), i32(timeout_ms))
+	if r < 0 do return ready // EINTR: a signal; the caller looks
+	for i in 0 ..< len(fds) do ready[i] = pfds[i].revents != {}
+	if extra == 1 && pfds[len(fds)].revents != {} do drain_wake()
 	return ready
 }

@@ -87,6 +87,19 @@ for eng in vm t0; do
     rm -f "$out"
   done
 done
+# a script that takes signals over with Signal.next gets them as values (spec §20.1)
+for eng in vm t0; do
+  out=$(mktemp)
+  $ZL run --allow +Signal tests/io/signal_next.zl --engine $eng > "$out" 2>&1 &
+  pid=$!
+  for _ in $(seq 100); do grep -qx "ready" "$out" && break; sleep 0.05; done
+  kill -USR1 $pid; sleep 0.1; kill -USR1 $pid; sleep 0.1; kill -TERM $pid
+  wait $pid; code=$?
+  if [[ $code == 0 ]] && [[ "$(cat "$out")" == "$(printf 'ready\nreload\nreload\ndraining\ncleanup ran')" ]]; then pass=$((pass+1)); echo "PASS Signal.next [$eng]"; else fail=$((fail+1)); echo "FAIL Signal.next [$eng] (status $code)"; cat "$out"; fi
+  rm -f "$out"
+done
+denied=$($ZL run tests/io/signal_next.zl 2>&1); code=$?
+if [[ $code == 4 ]] && grep -q "allow +Signal" <<<"$denied"; then pass=$((pass+1)); echo "PASS Signal needs a named grant"; else fail=$((fail+1)); echo "FAIL Signal needs a named grant"; fi
 # Regex differential fuzz against Go's regexp (RE2), when a Go toolchain is available
 if command -v go >/dev/null 2>&1; then
   oracle_dir=$(mktemp -d)

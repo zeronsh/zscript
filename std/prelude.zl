@@ -57,6 +57,7 @@ effect Async
     status(fiber: Fiber<a>) -> String
     channel() -> Channel<a>
     channelBounded(capacity: Int) -> Channel<a>
+    signalNext(mask: Int) -> Int
     childRead(child: Int, stream: Int, maxBytes: Int) -> Option<Bytes>
     childReadLine(child: Int, stream: Int) -> Option<String>
     childWrite(child: Int, data: Bytes) -> Result<Unit, IoError>
@@ -131,6 +132,21 @@ effect Process
     trySpawn(cmd: String, args: List<String>, cwd: String, env: List<String>) -> Result<Child, ProcessError>
     exit(code: Int) -> Never
     pid() -> Int
+end
+
+--- Signals a script can handle itself (spec §20.1), granted by name (`--allow +Signal`).
+--- Without it, `SIGINT` and `SIGTERM` cancel the program with its cleanups (exit 130, 143).
+effect Signal
+    listen(mask: Int) -> Unit
+end
+
+--- A signal `Signal.next` can wait for.
+type SignalKind
+    Sigint
+    Sigterm
+    Sighup
+    Sigusr1
+    Sigusr2
 end
 
 --- Why a program could not be run. A nonzero exit status is not an error: it is
@@ -1621,6 +1637,32 @@ end
 --- Sends the child SIGKILL.
 fn Child.kill(c) -> Unit ! {Async}
     Async.childKill(c._slot())
+end
+
+--- Waits (this fiber only) until one of `kinds` arrives and returns it. The first call takes
+--- those signals over for the rest of the run: they no longer cancel the program, and each
+--- one that arrives is returned by a later call. `Signal.next([Sigint, Sigterm])` in a fiber
+--- is how a server drains its connections before it exits.
+fn Signal.next(kinds: List<SignalKind>) -> SignalKind ! {Signal, Async}
+    mask = kinds.fold(0, (m, k) => m | _signalBit(k))
+    Signal.listen(mask)
+    match Async.signalNext(mask) with
+        0 then Sigint
+        1 then Sigterm
+        2 then Sighup
+        3 then Sigusr1
+        _ then Sigusr2
+    end
+end
+
+fn _signalBit(k: SignalKind) -> Int
+    match k with
+        Sigint then 1
+        Sigterm then 2
+        Sighup then 4
+        Sigusr1 then 8
+        Sigusr2 then 16
+    end
 end
 
 --- Entries of a directory, sorted, or `Fail<IoError>`.
