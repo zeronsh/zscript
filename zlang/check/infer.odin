@@ -55,6 +55,15 @@ infer_inner :: proc(c: ^Checker, e: ^syntax.Expr, expected: Type_Id) -> Type_Id 
 		}
 		return list_of(s, elem)
 	case syntax.Record_E:
+		if name := record_with_defaults(c, &v, expected); name != "" {
+			// `{ status: 200 }` where a `Response` is expected: `Response({...})` fills the
+			// fields the literal leaves out from their defaults (spec §3.3)
+			inner := syntax.new_expr(e.span, e.v)
+			call := syntax.Call_E{callee = syntax.new_expr(e.span, syntax.Ident_E{name = name})}
+			append(&call.args, inner)
+			e.v = call
+			return infer_call(c, e, &e.v.(syntax.Call_E), expected)
+		}
 		return infer_record(c, e, &v)
 	case syntax.Field_E:
 		return infer_field(c, e, &v)
@@ -1331,7 +1340,7 @@ infer_local_fn :: proc(c: ^Checker, f: ^syntax.Fn_Decl) {
 	cap_row := new_var(s, c.level, true)
 	saved_eff := c.eff
 	c.eff = cap_row
-	bt := infer(c, f.body)
+	bt := infer(c, f.body, f.ret_ann != nil ? ret : 0)
 	c.eff = saved_eff
 	expect_type(c, bt, ret, last_expr_span(f.body), fmt.tprintf("the result of `%s`", f.name))
 	clear(&f.captured)
@@ -1928,4 +1937,30 @@ check_regex_literal :: proc(c: ^Checker, arg: ^syntax.Expr) {
 		d := err(c, "Z0216", arg.span, "invalid regular expression: %s (at character %d of the pattern)", msg, at)
 		diag.with_help(d, "Zlang uses RE2 syntax, which matches in linear time: no backreferences or lookaround")
 	}
+}
+
+// The declared record type `expected` names, when `v` leaves out some of its fields and every
+// one left out has a default (or is an `Option`, which defaults to `None`); else "".
+record_with_defaults :: proc(c: ^Checker, v: ^syntax.Record_E, expected: Type_Id) -> string {
+	if expected == 0 || v.spread != nil do return ""
+	s := &c.s
+	en := node(s, expected)
+	if en.kind != .Record do return ""
+	name := ""
+	for al in s.aliases do if types_equal(s, expected, al.ty) do name = al.name
+	if name == "" do return ""
+	ti, ok := c.types[name]
+	if !ok || ti.decl == nil || !ti.is_record || len(ti.decl.params) > 0 do return ""
+	given := make(map[string]bool, len(v.fields), context.temp_allocator)
+	for f in v.fields do given[f.name] = true
+	missing := false
+	for f in ti.decl.fields {
+		if given[f.name] do continue
+		if f.default == nil {
+			n, isn := f.ty.v.(syntax.Named_T)
+			if !isn || n.name != "Option" do return "" // a required field is missing: the ordinary error says which
+		}
+		missing = true
+	}
+	return missing ? name : ""
 }

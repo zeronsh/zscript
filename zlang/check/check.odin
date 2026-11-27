@@ -879,6 +879,10 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 			bound := make(map[string]int, 8, context.temp_allocator)
 			for p in fd.params do bound[p.name] = 1
 			collect_expr(fd.body, &refs, &bound)
+			// a record literal typed by an annotation gets the type's defaults (infer.odin,
+			// `record_with_defaults`): the defaults must be inferred first
+			for p in fd.params do collect_type_refs(p.ann, &refs)
+			collect_type_refs(fd.ret_ann, &refs)
 		case .Handler:
 			hd := c.handlers[n.key].decl
 			if hd.init_expr != nil {
@@ -1285,6 +1289,7 @@ collect_expr :: proc(e: ^syntax.Expr, refs: ^map[string]bool, bound: ^map[string
 				collect_expr(s, refs, b)
 			case ^syntax.Let_S:
 				collect_expr(s.value, refs, b)
+				collect_type_refs(s.ann, refs)
 				if s.kind != .Assign {
 					bind(b, s.name)
 					append(&names, s.name)
@@ -1688,7 +1693,7 @@ infer_fn :: proc(c: ^Checker, f: ^syntax.Fn_Decl, fty: Type_Id) {
 	c.eff = fnode.b
 	is_default := strings.has_prefix(f.name, "$") && f.name != "$migrate"
 	if is_default do c.in_default = fmt.tprintf("%s.%s", f.owner, f.name[1:])
-	bt := infer(c, f.body)
+	bt := infer(c, f.body, f.ret_ann != nil ? fnode.a : 0)
 	what := is_default ? fmt.tprintf("the default of `%s`", c.in_default) : fmt.tprintf("the result of `%s`", f.name)
 	expect_type(c, bt, fnode.a, last_expr_span(f.body), what)
 	c.in_default = ""
@@ -2115,4 +2120,20 @@ is_private_name :: proc(name: string) -> bool {
 prelude_key :: proc(c: ^Checker, name: string) -> string {
 	if nk, shadowed := c.prelude_shadowed[name]; shadowed do return nk
 	return name
+}
+
+// The type names an annotation mentions (dependency edges to their field defaults).
+collect_type_refs :: proc(t: ^syntax.Type_Expr, refs: ^map[string]bool) {
+	if t == nil do return
+	switch v in t.v {
+	case syntax.Named_T:
+		refs[v.name] = true
+		for a in v.args do collect_type_refs(a, refs)
+	case syntax.Fun_T:
+		for p in v.params do collect_type_refs(p, refs)
+		collect_type_refs(v.ret, refs)
+	case syntax.Record_T:
+		for f in v.fields do collect_type_refs(f.ty, refs)
+	case syntax.Unit_T, syntax.Var_T:
+	}
 }

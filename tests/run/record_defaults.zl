@@ -1,0 +1,31 @@
+-- A record literal where a declared record type is expected gets that type's defaults for the
+-- fields it leaves out (spec §3.3): in a function's result, in `if` and `match` branches, in
+-- an annotated binding and in an argument.
+type Style
+    color: String = "black"
+    size: Int = 12
+    bold: Bool = false
+    note: Option<String>
+end
+
+fn heading(level: Int) -> Style
+    match level with
+        1 then { size: 24, bold: true }
+        2 then { size: 18 }
+        _ then if level > 5 then { color: "gray" } else { } end
+    end
+end
+
+fn describe(s: Style, prefix: String) -> String
+    "{prefix}{s.color}/{s.size}/{s.bold}/{s.note}"
+end
+
+fn main()
+    print(describe(heading(1), ""))
+    print(describe(heading(2), ""))
+    print(describe(heading(9), ""))
+    print(describe(heading(3), ""))
+    quiet: Style = { color: "silver", note: Some("aside") }
+    print(describe(quiet, "> "))
+    print(describe({ bold: true }, "arg: "))
+end

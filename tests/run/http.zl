@@ -5,7 +5,7 @@ fn route(req: Request) -> Response
     match req.path() with
         "/hello" then Response.ofText(200, "hello {req.query().get("name").unwrapOr("world")}")
         "/echo" then { status: 201, headers: Map.new().set("x-len", "{req.bytes().len()}"), body: Full(req.bytes()) }
-        "/events" then { status: 200, headers: Map.new(), body: Streamed(w => [1, 2, 3].each do |i| writeText(w, "data: {i}\n") end) }
+        "/events" then { status: 200, body: Streamed(w => [1, 2, 3].each do |i| writeText(w, "data: {i}\n") end) }
         _ then Response.ofText(404, "no such page: {req.path()}")
     end
 end
