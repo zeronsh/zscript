@@ -1,0 +1,7 @@
+-- expect-codes: Z0238 Z0239
+-- `embed` reads its file at compile time: the path is a literal (Z0238) and must exist (Z0239).
+fn main()
+    p = "assets/greeting.txt"
+    print(embed(p).len())
+    print(embed("no/such/file.txt").len())
+end

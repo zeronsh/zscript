@@ -244,6 +244,13 @@ one against its pinned hash.`},
 package.zl pins, so it is not the code that was reviewed. zl refuses it. If the
 change is expected (a new release at the same URL), re-add it:
     zl add https://example.org/http-0.5.tar.gz`},
+	{"Z0238", "embed takes a literal path", `embed(path) reads the file when the program is compiled, so the path must be a
+string literal, relative to the source file:
+    logo = embed("assets/logo.png")
+To read a file while the program runs, use readBytes(path) (it needs Fs).`},
+	{"Z0239", "embedded file not found", `embed(path) could not read the file. The path is relative to the source file that
+calls embed, not to the working directory:
+    icon = embed("../assets/icon.png")`},
 	{"Z0301", "type mismatch", `The value's type is not the type required here. Numbers never convert
 implicitly (to_float(n), to_int(x)); text is built with interpolation
 ("{n} items"); Option values are unwrapped with match or .unwrapOr(default).`},

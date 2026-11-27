@@ -358,6 +358,13 @@ fn Bytes.slice(b, lo: Int, hi: Int) -> Bytes
 end
 
 --- The bytes of `a` followed by those of `b`.
+--- A file's bytes, read when the program is compiled (spec §20.6): `logo = embed("logo.png")`.
+--- The path is a literal, relative to this source file; an image or an executable built from
+--- the program carries the file inside it.
+fn embed(path: String) -> Bytes
+    BytesData(path) -- the compiler has put the file's bytes here in place of the path
+end
+
 --- The offset of `part` at or after `from`, or `None`: `data.indexOf("\r\n".toBytes(), 0)`.
 fn Bytes.indexOf(b, part: Bytes, from: Int) -> Option<Int>
     i = bytes_index(_raw(b), _raw(part), from)

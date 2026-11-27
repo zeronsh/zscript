@@ -172,6 +172,7 @@ Checker :: struct {
 	closed_intros:     map[rawptr]bool,   // owners whose closes were inserted
 	resource_captures: [dynamic]Resource_Capture,
 	prelude_types:     map[string]string, // prelude types a program shadows → their renamed keys (shadow.odin)
+	embedded:          map[^syntax.Expr]bool, // `embed(...)` arguments already replaced by the file's bytes
 	linear_rewrote:    bool,
 	format_checks:     [dynamic]Format_Check,
 	derive_requests:   [dynamic]Derive_Request,

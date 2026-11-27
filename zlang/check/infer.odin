@@ -4,6 +4,8 @@ import "../diag"
 import "../native"
 import "../syntax"
 import "core:fmt"
+import "core:os"
+import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 
@@ -533,6 +535,11 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 				v.op = "raise"
 				cv.res = .Builtin
 				return perform_op(c, UNION_EFFECT, "raise", v.args[:], e.span, v.callee.span)
+			}
+		}
+		if name == "embed" && len(v.args) == 1 {
+			if key, g, ok := resolve_global(c, name); ok && key == "embed" && g.file == 0 {
+				embed_asset(c, v.args[0])
 			}
 		}
 		if name == "dbg" && len(v.args) == 1 {
@@ -1967,4 +1974,27 @@ record_with_defaults :: proc(c: ^Checker, v: ^syntax.Record_E, expected: Type_Id
 		missing = true
 	}
 	return missing ? name : ""
+}
+
+// `embed("logo.png")` (spec §20.6): the file's bytes, read at compile time relative to the
+// source file, become the argument, so an image or executable carries its assets. The path
+// must be a literal (Z0238); a file that can't be read is Z0239.
+embed_asset :: proc(c: ^Checker, arg: ^syntax.Expr) {
+	lit, ok := arg.v.(syntax.Str_E)
+	if !ok {
+		d := err(c, "Z0238", arg.span, "`embed` takes a string literal: the file is read when the program is compiled")
+		diag.with_help(d, "to read a file while the program runs, use `readBytes(path)`")
+		return
+	}
+	if arg in c.embedded do return // already read (a component is inferred again after rewrites)
+	src := c.sink.sources[c.cur_file]
+	path := lit.value
+	if !filepath.is_abs(path) do path, _ = filepath.join({filepath.dir(src.path), path})
+	data, rerr := os.read_entire_file(path, context.allocator)
+	if rerr != nil {
+		err(c, "Z0239", arg.span, "`embed` cannot read `%s` (looked for %s)", lit.value, path)
+		return
+	}
+	arg.v = syntax.Str_E{value = string(data)}
+	c.embedded[arg] = true
 }

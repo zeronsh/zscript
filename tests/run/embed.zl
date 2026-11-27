@@ -1,0 +1,8 @@
+-- `embed(path)` (spec §20.6): a file's bytes, read when the program is compiled, relative to
+-- this file; an image or an executable built from the program carries them.
+fn main()
+    text = embed("assets/greeting.txt")
+    print(text.toString().trim())
+    bin = embed("assets/tiny.bin")
+    print("{bin.len()} bytes, first {bin.at(0)}, last {bin.at(bin.len() - 1)}")
+end
