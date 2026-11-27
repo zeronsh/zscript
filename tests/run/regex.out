@@ -19,3 +19,7 @@ Some("éé 3 5")
 a<1>b<2>
 invalid at 9: missing `)`
 false
+["ABC", "ÉCOLE", "Ω"]
+["über", "23", "ok"]
+["abc", "DEF"]
+["hi", "there", "ok"]

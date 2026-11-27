@@ -1,6 +1,7 @@
 package native
 
 import "base:runtime"
+import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:unicode"
@@ -53,8 +54,79 @@ Inst :: struct {
 
 @(private)
 Class :: struct {
-	ranges:  [dynamic][2]rune,
-	negated: bool,
+	ranges:   [dynamic][2]rune,
+	cats:     [dynamic]Unicode_Cat, // `\p{L}` inside the class
+	neg_cats: [dynamic]Unicode_Cat, // `\P{L}` inside the class: everything not in L
+	negated:  bool,
+}
+
+// The Unicode general categories RE2 accepts as `\p{…}` (major classes and the letter and
+// number subclasses that matter most), tested with Odin's Unicode tables.
+Unicode_Cat :: enum u8 {
+	L, Lu, Ll, Lt, M, N, Nd, P, S, Z, C,
+}
+
+@(private)
+unicode_cat :: proc(name: string) -> (Unicode_Cat, bool) {
+	switch name {
+	case "L":  return .L, true
+	case "Lu": return .Lu, true
+	case "Ll": return .Ll, true
+	case "Lt": return .Lt, true
+	case "M", "Mn": return .M, true
+	case "N":  return .N, true
+	case "Nd": return .Nd, true
+	case "P":  return .P, true
+	case "S":  return .S, true
+	case "Z", "Zs": return .Z, true
+	case "C", "Cc": return .C, true
+	}
+	return .L, false
+}
+
+@(private)
+in_cat :: proc(cat: Unicode_Cat, r: rune, fold: bool) -> bool {
+	switch cat {
+	case .L:  return unicode.is_letter(r)
+	case .Lu: return unicode.is_upper(r) || (fold && (unicode.is_lower(r) || unicode.is_title(r)))
+	case .Ll: return unicode.is_lower(r) || (fold && (unicode.is_upper(r) || unicode.is_title(r)))
+	case .Lt: return unicode.is_title(r) || (fold && (unicode.is_upper(r) || unicode.is_lower(r)))
+	case .M:  return unicode.is_combining(r)
+	case .N:  return unicode.is_number(r)
+	case .Nd: return unicode.is_digit(r)
+	case .P:  return unicode.is_punct(r)
+	case .S:  return unicode.is_symbol(r)
+	case .Z:  return unicode.is_space(r) && !(r >= 0x09 && r <= 0x0d) && r != 0x85 // separators, not controls
+	case .C:  return unicode.is_control(r)
+	}
+	return false
+}
+
+// `\pL` or `\p{Lu}` after the `p` or `P`: the category.
+@(private)
+parse_unicode_cat :: proc(p: ^RP) -> (Unicode_Cat, bool) {
+	name := ""
+	if p.pos < len(p.src) && p.src[p.pos] == '{' {
+		p.pos += 1
+		start := p.pos
+		for p.pos < len(p.src) && p.src[p.pos] != '}' do p.pos += 1
+		if p.pos >= len(p.src) {
+			p.err = "missing `}` in a Unicode class"
+			return .L, false
+		}
+		b := strings.builder_make(context.temp_allocator)
+		for r in p.src[start:p.pos] do strings.write_rune(&b, r)
+		name = strings.to_string(b)
+		p.pos += 1
+	} else if p.pos < len(p.src) {
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_rune(&b, p.src[p.pos])
+		name = strings.to_string(b)
+		p.pos += 1
+	}
+	cat, ok := unicode_cat(name)
+	if !ok do p.err = fmt.aprintf("unknown Unicode class `%s` (general categories L Lu Ll Lt M N Nd P S Z C are supported; scripts such as Greek are not)", name)
+	return cat, ok
 }
 
 Regex_Prog :: struct {
@@ -423,6 +495,14 @@ parse_escape :: proc(p: ^RP, in_class: bool) -> ^Node {
 	r := p.src[p.pos]
 	p.pos += 1
 	if c, ok := perl_class(r); ok do return class_node(p, c)
+	if r == 'p' || r == 'P' {
+		cat, ok := parse_unicode_cat(p)
+		if !ok do return nil
+		c: Class
+		append(&c.cats, cat)
+		c.negated = r == 'P'
+		return class_node(p, c)
+	}
 	if !in_class {
 		switch r {
 		case 'b', 'B', 'A', 'z':
@@ -467,7 +547,6 @@ parse_escape :: proc(p: ^RP, in_class: bool) -> ^Node {
 	lit, ok := escape_rune(r)
 	if !ok {
 		if r >= '1' && r <= '9' do p.err = "backreferences are not supported (matching stays linear in the input)"
-		else if r == 'p' || r == 'P' do p.err = "Unicode classes \\p{…} are not supported yet"
 		else do p.err = "unknown escape"
 		return nil
 	}
@@ -511,6 +590,14 @@ parse_class :: proc(p: ^RP) -> ^Node {
 		if r == '\\' {
 			if p.pos >= len(p.src) {p.err = "trailing `\\`"; return nil}
 			e := p.src[p.pos]
+			if e == 'p' || e == 'P' {
+				p.pos += 1
+				cat, ok := parse_unicode_cat(p)
+				if !ok do return nil
+				if e == 'p' do append(&c.cats, cat)
+				else do append(&c.neg_cats, cat)
+				continue
+			}
 			if pc, ok := perl_class(e); ok {
 				p.pos += 1
 				if pc.negated {
@@ -693,6 +780,8 @@ in_class :: proc(c: ^Class, r: rune, fold: bool) -> bool {
 		ur := unicode.to_upper(r)
 		hit = test(c, lr) || test(c, ur)
 	}
+	if !hit do for cat in c.cats do if in_cat(cat, r, fold) {hit = true; break}
+	if !hit do for cat in c.neg_cats do if !in_cat(cat, r, fold) {hit = true; break}
 	return hit != c.negated
 }
 

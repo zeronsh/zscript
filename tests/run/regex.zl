@@ -26,4 +26,9 @@ fn main()
     end
     big = "a".repeat(5000)
     print(Regex.new("(a*)*b").matches(big))
+    -- Unicode general categories (\p{…}), as RE2 matches them
+    print(Regex.new('''\p{Lu}+''').findAll("ABC déf ÉCOLE xyz Ωmega").map(u => u.text))
+    print(Regex.new('''[\p{L}\d]+''').findAll("über-23 ok!").map(u => u.text))
+    print(Regex.new('''(?i)\p{Lu}+''').findAll("abc DEF").map(u => u.text))
+    print(Regex.new('''[^\p{P}\s]+''').findAll("hi, there! ok.").map(u => u.text))
 end
