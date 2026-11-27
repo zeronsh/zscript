@@ -134,6 +134,7 @@ Regex_Prog :: struct {
 	classes: [dynamic]Class,
 	ngroups: int,            // capture groups, including group 0 (the whole match)
 	names:   [dynamic]string, // names[i]: group i's name, or ""
+	prefix:  []rune,          // a literal every match starts with (case-sensitive), or empty
 }
 
 // ---------------------------------------------------------------- parsing
@@ -200,6 +201,16 @@ regex_compile :: proc(pattern: string, allocator := context.allocator) -> (prog:
 	emit(prog, Inst{op = .Save, n = 1})
 	emit(prog, Inst{op = .Match})
 	if len(prog.insts) > 100_000 do return nil, "the pattern is too large once repetitions are expanded", 0
+	// the literal every match begins with: the `Char`s straight after the opening `Save`
+	// (a split, a class, an assertion or a case-folded letter ends it)
+	pre := make([dynamic]rune)
+	for pc := 1; pc < len(prog.insts); pc += 1 {
+		inst := prog.insts[pc]
+		if inst.op == .Save do continue
+		if inst.op != .Char || inst.fold do break
+		append(&pre, inst.r)
+	}
+	prog.prefix = pre[:]
 	return prog, "", 0
 }
 
@@ -838,6 +849,21 @@ regex_exec :: proc(prog: ^Regex_Prog, text: []rune, start: int, allocator := con
 	for &x in init do x = -1
 	gen = 1 // the generation `clist` was built in (marks start at 0)
 	for i := start; i <= len(text); i += 1 {
+		if best == nil && len(clist) == 0 && len(prog.prefix) > 0 {
+			// nothing under way: every match starts with the prefix, so skip to where it does
+			k := i
+			found_at := -1
+			for k + len(prog.prefix) <= len(text) {
+				if text[k] == prog.prefix[0] {
+					same := true
+					for q in 1 ..< len(prog.prefix) do if text[k + q] != prog.prefix[q] {same = false; break}
+					if same {found_at = k; break}
+				}
+				k += 1
+			}
+			if found_at < 0 do break
+			i = found_at
+		}
 		if best == nil {
 			// no match yet: start a new attempt here (lower priority than running threads)
 			add(prog, &clist, on, gen, 0, init, text, i, nslots)
