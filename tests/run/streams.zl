@@ -1,0 +1,46 @@
+-- Reader and Writer (spec §20.2): one vocabulary for every byte handle, helpers written once,
+-- and a user type can be a Reader too.
+type Lines
+    Lines(Ref<List<String>>)
+end
+
+fn Lines.readLine(l) -> Option<String> ! {Async, Fail<IoError>}
+    match l with
+        Lines(r) then
+            match r.get() with
+                [first, ...rest] then
+                    r.set(rest)
+                    Some(first)
+                [] then None
+            end
+    end
+end
+
+fn Lines.read(l, _max: Int) -> Option<Bytes> ! {Async, Fail<IoError>}
+    l.readLine().map(s => (s ++ "\n").toBytes())
+end
+
+fn countLines(r) -> Int ! {Async, Fail<IoError>}
+    n = Ref.new(0)
+    r.eachLine do |_| n.set(n.get() + 1) end
+    n.get()
+end
+
+fn main()
+    src = "/tmp/zl_streams_src.txt"
+    dst = "/tmp/zl_streams_dst.txt"
+    out = File.create(src)
+    out.writeText("one\ntwo\nthree\n")
+    out.write(Bytes.fromList([0x66, 0x6f, 0x75, 0x72, 0x0a]))
+    out.close()
+    f = File.open(src)
+    print(countLines(f))
+    g = File.open(src)
+    copy = File.create(dst)
+    print(g.pipeTo(copy))
+    copy.close()
+    h = File.open(dst)
+    print(h.readAll())
+    print(countLines(Lines(Ref.new(["a", "b"]))))
+    print(readAll(Lines(Ref.new(["x", "y"]))))
+end

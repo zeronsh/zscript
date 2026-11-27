@@ -468,6 +468,16 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 		fb.scope = sc
 		append(&s.queue, fb)
 		return set(vm, dest, vptr(.Fiber, fb))
+	case "fileRead", "fileReadLine", "fileWrite", "stdinRead", "stdinReadLine":
+		// using a held handle (spec §20.2): authority comes from the handle, but the I/O is
+		// recorded and replayed like the effect that opened it
+		eff := "Fs"
+		nop := op
+		if op == "stdinRead" do eff, nop = "Stdin", "read"
+		if op == "stdinReadLine" do eff, nop = "Stdin", "readLine"
+		v, ok := native_op(vm, eff, nop, args)
+		if !ok do return false
+		return set(vm, dest, v)
 	case "join":
 		fb := (^Fiber)(args[0].p)
 		switch fb.state {

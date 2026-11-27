@@ -183,7 +183,8 @@ link_ability_impls :: proc(p: ^Program) {
 		am.impls = make(map[string]int)
 		suffix := fmt.tprintf(".%s", am.name)
 		for key, id in p.fn_ids {
-			if strings.has_suffix(key, suffix) && !strings.contains(key[:len(key) - len(suffix)], ".") {
+			// `T.m` with the method's arity (a static `Csv.write(rows)` is not an implementation)
+			if strings.has_suffix(key, suffix) && !strings.contains(key[:len(key) - len(suffix)], ".") && p.fns[id].nparams == am.nargs {
 				am.impls[strings.clone(key[:len(key) - len(suffix)])] = id
 			}
 		}

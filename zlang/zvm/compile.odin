@@ -207,6 +207,8 @@ code_hash :: proc(pr: ^Proto) -> u64 {
 			b = 0
 		case .Closure:
 			h = mix(h, code_hash(p.protos[ins.b])); b = 0
+		case .CallA:
+			h = mix_s(h, p.ability_methods[ins.b].name); b = 0 // by name: the table's order varies
 		}
 		h = mix(h, b)
 		h = mix(h, c)

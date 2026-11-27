@@ -65,3 +65,15 @@ stderr_write :: proc(text: string, newline: bool) {
 	os.write_string(os.stderr, text)
 	if newline do os.write_string(os.stderr, "\n")
 }
+
+// Up to `max` bytes of standard input: what is buffered, or one read; "" at the end.
+stdin_read :: proc(max: int, allocator := context.allocator) -> string {
+	sync.mutex_lock(&in_lock)
+	defer sync.mutex_unlock(&in_lock)
+	if len(in_buf) == 0 do fill()
+	if len(in_buf) == 0 do return ""
+	k := min(max, len(in_buf))
+	out := strings.clone(string(in_buf[:k]), allocator)
+	remove_range(&in_buf, 0, k)
+	return out
+}

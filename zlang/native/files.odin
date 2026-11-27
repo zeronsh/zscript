@@ -130,3 +130,23 @@ is_open :: proc(id: int) -> bool {
 	s := slot(id)
 	return s != nil && !s.closed
 }
+
+// Up to `max` bytes: what is buffered, or one read. ok is false at end of file; used is false
+// when the handle is not open.
+read_bytes :: proc(id: int, max: int, allocator := context.allocator) -> (data: string, ok: bool, used: bool) {
+	sync.mutex_lock(&lock)
+	defer sync.mutex_unlock(&lock)
+	s := slot(id)
+	if s == nil || s.closed do return "", false, false
+	if len(s.buf) == 0 && !s.eof {
+		chunk: [65536]u8
+		n, err := os.read(s.f, chunk[:min(max, len(chunk))])
+		if n > 0 do append(&s.buf, ..chunk[:n])
+		if err != nil || n == 0 do s.eof = true
+	}
+	if len(s.buf) == 0 do return "", false, true
+	k := min(max, len(s.buf))
+	out := strings.clone(string(s.buf[:k]), allocator)
+	remove_range(&s.buf, 0, k)
+	return out, true, true
+}

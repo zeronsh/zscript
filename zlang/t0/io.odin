@@ -101,13 +101,18 @@ native_io :: proc(effect, op: string, args: []Value) -> (Value, bool) {
 			case .Access_Denied: return ctor("Result.Err", ctor("IoError.AccessDenied", path)), true
 			case .Failed:        return ctor("Result.Err", ctor("IoError.IoFailed", strings.concatenate({path, ": ", msg}))), true
 			}
-		case "readLine":
+		case "fileReadLine":
 			line, ok, used := native.read_line(file_id(args[0]))
 			if !used do return closed_file()
 			if !ok do return ctor("Option.None"), true
 			return ctor("Option.Some", line), true
-		case "tryWriteTo":
-			msg, used := native.write(file_id(args[0]), args[1].(string))
+		case "fileRead":
+			data, ok, used := native.read_bytes(file_id(args[0]), int(max(args[1].(i64), 1)))
+			if !used do return closed_file()
+			if !ok do return ctor("Option.None"), true
+			return ctor("Option.Some", ctor("Bytes.BytesData", data)), true
+		case "fileWrite":
+			msg, used := native.write(file_id(args[0]), args[1].(^Ctor_V).args[0].(string))
 			if !used do return closed_file()
 			if msg != "" do return ctor("Result.Err", ctor("IoError.IoFailed", msg)), true
 			return ctor("Result.Ok", Unit_V{}), true
@@ -186,6 +191,10 @@ native_io :: proc(effect, op: string, args: []Value) -> (Value, bool) {
 			return ctor("Option.Some", line), true
 		case "readAll":
 			return native.stdin_read_all(), true
+		case "read":
+			data := native.stdin_read(int(max(args[0].(i64), 1)))
+			if data == "" do return ctor("Option.None"), true
+			return ctor("Option.Some", ctor("Bytes.BytesData", data)), true
 		case "isTty":
 			return native.stdin_is_tty(), true
 		}

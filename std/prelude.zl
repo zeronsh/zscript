@@ -57,6 +57,11 @@ effect Async
     status(fiber: Fiber<a>) -> String
     channel() -> Channel<a>
     channelBounded(capacity: Int) -> Channel<a>
+    fileRead(file: File, maxBytes: Int) -> Option<Bytes>
+    fileReadLine(file: File) -> Option<String>
+    fileWrite(file: File, data: Bytes) -> Result<Unit, IoError>
+    stdinRead(maxBytes: Int) -> Option<Bytes>
+    stdinReadLine() -> Option<String>
     send(channel: Channel<a>, item: a) -> Unit
     receive(channel: Channel<a>) -> a
     chanNext(channel: Channel<a>) -> Option<a>
@@ -94,8 +99,6 @@ effect Fs
     cwd() -> String
     glob(pattern: String) -> List<String>
     tryOpen(path: String, mode: String) -> Result<File, IoError>
-    readLine(file: File) -> Option<String>
-    tryWriteTo(file: File, text: String) -> Result<Unit, IoError>
 end
 
 --- An open file. A `File` is a resource (spec §6.5): it has one owner, and it closes itself
@@ -1535,17 +1538,96 @@ fn File.append(path: String) -> File ! {Fs, Fail<IoError>}
     end
 end
 
---- The next line without its line terminator, or `None` at the end of the file.
-fn File.readLine(f: File) -> Option<String> ! {Fs}
-    Fs.readLine(f)
+--- The next line without its line terminator, or `None` at the end of the file. Holding the
+--- file is the authority to read it, so this needs only `Async` (spec §20.2).
+fn File.readLine(f) -> Option<String> ! {Async, Fail<IoError>}
+    Async.fileReadLine(f)
 end
 
---- Writes text, or `Fail<IoError>`. Add `"\n"` yourself for lines.
-fn File.write(f: File, text: String) -> Unit ! {Fs, Fail<IoError>}
-    match Fs.tryWriteTo(f, text) with
+--- Up to `maxBytes` bytes, or `None` at the end of the file.
+fn File.read(f, maxBytes: Int) -> Option<Bytes> ! {Async, Fail<IoError>}
+    Async.fileRead(f, maxBytes)
+end
+
+--- Writes bytes, or `Fail<IoError>`. `f.writeText(s)` writes text.
+fn File.write(f, data: Bytes) -> Unit ! {Async, Fail<IoError>}
+    match Async.fileWrite(f, data) with
         Ok(_) then ()
         Err(e) then fail(e)
     end
+end
+
+-- ------------------------------------------------------------------ streams (spec §20.2)
+
+--- Something bytes can be read from: a `File`, standard input (`Stdin.reader()`), and later
+--- sockets, child-process pipes and HTTP bodies. Generic code reads any of them.
+type Reader
+    fn read(self, maxBytes: Int) -> Option<Bytes> ! {Async, Fail<IoError>}
+    fn readLine(self) -> Option<String> ! {Async, Fail<IoError>}
+end
+
+--- Something bytes can be written to.
+type Writer
+    fn write(self, data: Bytes) -> Unit ! {Async, Fail<IoError>}
+end
+
+--- Writes text as UTF-8 to any `Writer`.
+fn writeText(w, text: String) -> Unit ! {Async, Fail<IoError>}
+    w.write(text.toBytes())
+end
+
+--- Runs `body` for each line of any `Reader` until the end; `break()` stops early.
+fn eachLine(r, body: (String) -> Unit ! {Break, Continue}) -> Unit ! {Async, Fail<IoError>}
+    loop do
+        match r.readLine() with
+            Some(line) then body(line)
+            None then break()
+        end
+    end
+end
+
+--- Everything left in any `Reader`, as text (`Fail<Utf8Error>` if it isn't UTF-8).
+fn readAll(r) -> String ! {Async, Fail<IoError | Utf8Error>}
+    data = Bytes.build do |w|
+        loop do
+            match r.read(65536) with
+                Some(chunk) then w.bytes(chunk)
+                None then break()
+            end
+        end
+    end
+    data.toString()
+end
+
+--- Copies everything left in a `Reader` to a `Writer`; returns the number of bytes.
+fn pipeTo(r, w) -> Int ! {Async, Fail<IoError>}
+    total = Ref.new(0)
+    loop do
+        match r.read(65536) with
+            Some(chunk) then
+                w.write(chunk)
+                total.set(total.get() + chunk.len())
+            None then break()
+        end
+    end
+    total.get()
+end
+
+--- Standard input as a `Reader`. Taking it needs `Stdin`; reading it then needs only `Async`.
+type StdinReader
+    StdinReader
+end
+
+fn Stdin.reader() -> StdinReader ! {Stdin}
+    if Stdin.isTty() then StdinReader else StdinReader end
+end
+
+fn StdinReader.read(_r, maxBytes: Int) -> Option<Bytes> ! {Async, Fail<IoError>}
+    Async.stdinRead(maxBytes)
+end
+
+fn StdinReader.readLine(_r) -> Option<String> ! {Async, Fail<IoError>}
+    Async.stdinReadLine()
 end
 
 --- Closes the file now instead of when its owner's scope ends. It can't be used afterwards.

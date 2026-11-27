@@ -408,6 +408,13 @@ native_async :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, op: string, args:
 		fb.scope = sc
 		append(&s.queue, fb)
 		done(st, k, fb)
+	case "fileRead", "fileReadLine", "fileWrite", "stdinRead", "stdinReadLine":
+		eff := "Fs"
+		nop := op
+		if op == "stdinRead" do eff, nop = "Stdin", "read"
+		if op == "stdinReadLine" do eff, nop = "Stdin", "readLine"
+		v, ok := native_op(m, eff, nop, args, e.span)
+		if ok do done(st, k, v)
 	case "join":
 		fb := args[0].(^Fiber_T)
 		switch fb.state {

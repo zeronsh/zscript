@@ -41,7 +41,7 @@ end
 
 fn work()
     out = File.create(testPath)
-    out.write("alpha\nbeta\ngamma\n")
+    out.writeText("alpha\nbeta\ngamma\n")
     out.close()
     base = openFds()
     print(firstLine(testPath))
@@ -58,7 +58,7 @@ fn work()
     end
     print(openFds() - base)
     pair = { name: "log", file: File.append(testPath) }
-    pair.file.write("delta\n")
+    pair.file.writeText("delta\n")
     print(openFds() - base)
 end
 
