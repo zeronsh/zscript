@@ -140,7 +140,7 @@ unknown_qualified_ctor :: proc(c: ^Checker, span: Span, name: string) -> Type_Id
 
 // Prelude types whose representation is private: `Bytes` holds raw bytes in a string, so
 // building or matching `BytesData` would let a program forge an invalid `String`.
-OPAQUE_TYPES := [?]string{"Bytes", "Regex"}
+OPAQUE_TYPES := [?]string{"Bytes", "Regex", "HostRef"}
 
 is_opaque_type :: proc(c: ^Checker, name: string) -> bool {
 	for o in OPAQUE_TYPES {

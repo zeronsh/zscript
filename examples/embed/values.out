@@ -12,3 +12,5 @@ refused: 2 {"code":"Z0940","message":"argument 1 of total must be List<{ name: S
 refused: 2 {"code":"Z0940","message":"argument 1 of describe must be Status (the host passed a record)"}
 callback: 0 15
 callback with no arguments: 2 {"code":"Z0940","message":"this function takes 1 argument(s), 0 given"}
+label = <host window> (window)
+host ref back: tag 1, same pointer 1, kind window

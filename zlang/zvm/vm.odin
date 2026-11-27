@@ -51,6 +51,7 @@ Host_Tag :: enum i32 {
 	Variant, // `ref`, `s` = constructor (`Option.Some`), `i` = number of arguments
 	Map,     // `ref`
 	Bytes,   // `s` points at `i` bytes (copied); `ref` also given
+	HostRef, // a host object: `i` is the host's pointer, `s` its kind
 }
 
 Host_Value :: struct {

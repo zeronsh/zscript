@@ -256,6 +256,7 @@ boundary_mismatch :: proc(z: ^ZL, want: check.Type_Id, h: zvm.Host_Value, v: zvm
 	case .List: got = "List"
 	case .Map: got = "Map"
 	case .Bytes: got = "Bytes"
+	case .HostRef: got = "HostRef"
 	case .Variant: if v.tag == .Ctor do got = check.display_type_name(zvm.as_ctor(v).ctor.type_name)
 	case .Record:
 		if pn.kind != .Record do return "a record"
@@ -452,4 +453,12 @@ zl_call_value :: proc "c" (z: ^ZL, f: zvm.Host_Value, args: [^]zvm.Host_Value, n
 		result^ = h
 	}
 	return 0
+}
+
+// A host object for the program (spec §20.4): it can hold `ptr` and pass it back (a `HostRef`
+// whose kind is `kind`), never read or forge it.
+@(export, link_name = "zl_host_ref")
+zl_host_ref :: proc "c" (z: ^ZL, ptr: rawptr, kind: cstring) -> zvm.Host_Value {
+	context = runtime.default_context()
+	return zvm.Host_Value{tag = .HostRef, i = i64(uintptr(ptr)), s = kind}
 }

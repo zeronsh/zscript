@@ -12,7 +12,8 @@ typedef enum {
     ZL_RECORD,  /* `ref`; `i` = number of fields */
     ZL_VARIANT, /* `ref`; `s` = constructor ("Option.Some"); `i` = number of arguments */
     ZL_MAP,     /* `ref` */
-    ZL_BYTES    /* `s` points at `i` bytes */
+    ZL_BYTES,   /* `s` points at `i` bytes */
+    ZL_HOSTREF  /* a host object (zl_host_ref): `i` is its pointer, `s` its kind */
 } zl_tag;
 
 /* Scalars and strings cross the boundary by value; lists, records, variants, maps and other
@@ -76,6 +77,8 @@ int32_t     zl_map_get(zl_vm *vm, zl_value map, zl_value key, zl_value *out);  /
 zl_value    zl_map_entries(zl_vm *vm, zl_value map);  /* a list of { _0: key, _1: value } */
 /* Calls a function value the host was handed (a callback): 0 = ok, 1 = defect, 2 = not a
    function or the wrong number of arguments. Retain it to call it after later calls. */
+/* A host object the program can hold and pass back, never read or forge (a `HostRef`). */
+zl_value    zl_host_ref(zl_vm *vm, void *ptr, const char *kind);
 int32_t     zl_call_value(zl_vm *vm, zl_value fn, const zl_value *args, int32_t nargs, zl_value *result);
 zl_value    zl_retain(zl_vm *vm, zl_value v);
 void        zl_release(zl_vm *vm, zl_value v);

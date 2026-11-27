@@ -96,6 +96,9 @@ to_host_vm :: proc(vm: ^VM, v: Val) -> Host_Value {
 			return Host_Value{tag = .Bytes, i = i64(len(raw)), s = cstring(raw_data(strings.clone(raw, context.temp_allocator))), ref = host_handle(vm, v)}
 		}
 		if host_is_map(v) do return Host_Value{tag = .Map, ref = host_handle(vm, v)}
+		if c.ctor.type_name == "HostRef" || c.ctor.type_name == "HostRef@prelude" {
+			return Host_Value{tag = .HostRef, i = c.args[0].i, s = strings.clone_to_cstring(as_str(c.args[1]), context.temp_allocator), ref = host_handle(vm, v)}
+		}
 		return Host_Value{tag = .Variant, i = i64(len(c.args)), s = strings.clone_to_cstring(c.ctor.name, context.temp_allocator), ref = host_handle(vm, v)}
 	}
 	return Host_Value{tag = .Other, s = strings.clone_to_cstring(show(v), context.temp_allocator), ref = host_handle(vm, v)}
@@ -103,7 +106,7 @@ to_host_vm :: proc(vm: ^VM, v: Val) -> Host_Value {
 
 // A host value in the VM: by value, or the value its handle stands for.
 from_host_vm :: proc(vm: ^VM, h: Host_Value) -> Val {
-	if h.ref != 0 && h.tag != .Bytes {
+	if h.ref != 0 && h.tag != .Bytes && h.tag != .HostRef {
 		if v, ok := host_lookup(vm, h.ref); ok do return v
 	}
 	switch h.tag {
@@ -115,6 +118,8 @@ from_host_vm :: proc(vm: ^VM, h: Host_Value) -> Val {
 	case .Bytes:
 		raw := strings.clone(string(([^]u8)(h.s)[:max(h.i, 0)]), context.temp_allocator)
 		return ctor_val(vm, "Bytes.BytesData", vstr(raw))
+	case .HostRef:
+		return ctor_val(vm, "HostRef.HostRefData", vint(h.i), vstr(strings.clone(string(h.s))))
 	case .List, .Record, .Variant, .Map:
 		return UNIT // a handle that is no longer valid
 	}

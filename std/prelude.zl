@@ -405,6 +405,24 @@ fn Bytes.fromHex(s: String) -> Option<Bytes>
     bytes_unhex(s).map(r => BytesData(r))
 end
 
+--- An object of the embedding host (spec §20.4), such as a window or a database handle: the
+--- program can hold it, store it, compare it and pass it back to the host's operations, but
+--- not look inside it or make one. The host makes them with `zl_host_ref`.
+type HostRef
+    HostRefData(Int, String)
+end
+
+--- What kind of host object it is (the host names it: `"window"`).
+fn HostRef.kind(r) -> String
+    match r with
+        HostRefData(_, k) then k
+    end
+end
+
+fn HostRef.show(r) -> String
+    "<host {r.kind()}>"
+end
+
 fn Bytes.show(b) -> String
     "Bytes(" ++ hexGroups(_raw(b), 0) ++ ")"
 end

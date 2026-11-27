@@ -14,7 +14,9 @@ static const char *script =
     "fn order() -> Item\n    { name: \"plum\", qty: 7 }\nend\n"
     "fn checksum(b: Bytes) -> Int\n    b.toList().fold(0, (a, x) => a + x)\nend\n"
     "fn shout(b: Bytes) -> Bytes\n    b.concat(\"!\".toBytes())\nend\n"
-    "fn adder(n: Int) -> (Int) -> Int\n    x => x + n\nend\n";
+    "fn adder(n: Int) -> (Int) -> Int\n    x => x + n\nend\n"
+    "fn remember(w: HostRef) -> List<HostRef>\n    [w, w]\nend\n"
+    "fn label(w: HostRef) -> String\n    \"{w} ({w.kind()})\"\nend\n";
 
 int main(void) {
     zl_vm *vm = zl_create();
@@ -102,6 +104,15 @@ int main(void) {
     rc = zl_call_value(vm, add10, NULL, 0, &r);
     printf("callback with no arguments: %d %s\n", rc, zl_last_defect(vm));
     zl_release(vm, add10);
+
+    /* a host object: the program holds and returns it; the host gets its pointer back */
+    static int window = 42;
+    zl_value w = zl_host_ref(vm, &window, "window");
+    zl_call(vm, "label", &w, 1, &r);
+    printf("label = %s\n", r.s);
+    zl_call(vm, "remember", &w, 1, &r);
+    zl_value back = zl_list_get(vm, r, 1);
+    printf("host ref back: tag %d, same pointer %d, kind %s\n", back.tag == ZL_HOSTREF, (int *)(intptr_t)back.i == &window, back.s);
     zl_destroy(vm);
     return 0;
 }
