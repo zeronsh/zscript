@@ -158,7 +158,9 @@ r_type_name :: proc(r: ^Renamer, name: string, span: Span) -> string {
 	if r.c == nil do return r_name(r, name)
 	if dot := strings.index_byte(name, '.'); dot > 0 && name[0] >= 'a' && name[0] <= 'z' {
 		alias, t := name[:dot], name[dot + 1:]
-		if prefix, ok := r.c.aliases[r.file][alias]; ok {
+		file_aliases, has_aliases := r.c.aliases[r.file]
+		if !has_aliases do return name // no imports here: the checker reports the unknown type
+		if prefix, ok := file_aliases[alias]; ok {
 			if key, renamed := r.by_prefix[prefix][t]; renamed do return key
 			return t // the module's type has the plain name: nothing else declares it
 		}
@@ -170,7 +172,9 @@ r_type_name :: proc(r: ^Renamer, name: string, span: Span) -> string {
 		for prefix, names in r.by_prefix {
 			if _, has := names[name]; !has do continue
 			append(&cands, fmt.tprintf("`%s`", display_type_name(strings.concatenate({strings.trim_suffix(prefix, "."), "::", name}, context.temp_allocator))))
-			for alias, p in r.c.aliases[r.file] do if p == prefix do append(&fixes, fmt.tprintf("%s.%s", alias, name))
+			if fa, has := r.c.aliases[r.file]; has {
+				for alias, p in fa do if p == prefix do append(&fixes, fmt.tprintf("%s.%s", alias, name))
+			}
 		}
 		saved := r.c.sink.current
 		r.c.sink.current = r.file

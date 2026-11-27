@@ -157,6 +157,8 @@ rm -rf "$pk"
 for eng in vm t0; do
   if [[ "$(TZ=Europe/Berlin $ZL run tests/io/local_time.zl --engine $eng)" == "$(printf '2026-01-15 13:00 +0100\n14:00 +0200\n13')" ]]; then pass=$((pass+1)); echo "PASS local time [$eng]"; else fail=$((fail+1)); echo "FAIL local time [$eng]"; fi
 done
+# the checker answers malformed programs with diagnostics, never a crash (a fixed-seed sample)
+if python3 tests/mutfuzz.py 60 7 >/dev/null 2>&1; then pass=$((pass+1)); echo "PASS mutation fuzz"; else fail=$((fail+1)); echo "FAIL mutation fuzz (python3 tests/mutfuzz.py 60 7)"; fi
 # Regex differential fuzz against Go's regexp (RE2), when a Go toolchain is available
 if command -v go >/dev/null 2>&1; then
   oracle_dir=$(mktemp -d)
