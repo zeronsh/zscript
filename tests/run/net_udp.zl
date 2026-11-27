@@ -1,6 +1,7 @@
 -- run-args: --allow +Net
 -- UDP (spec §20.2): datagrams between two sockets on free ports, an echo server fiber,
--- `localhost`, and a send to a name (which needs a lookup the send doesn't do) as IoError.
+-- `localhost` (a name, looked up off the scheduler thread for the socket's family), and a
+-- name that can't resolve (RFC 6761 `.invalid`) as an IoError.
 fn main()
     server = Net.udp("127.0.0.1", 0)
     client = Net.udp("127.0.0.1", 0)
@@ -20,10 +21,19 @@ fn main()
         echo.join()
     end
     r = handle
-        client.sendTo("example.com", 9, "x".toBytes())
+        client.sendTo("nothing.invalid", 9, "x".toBytes())
         "sent"
     with
-        fn Fail.raise(e) "refused: {e}" end
+        fn Fail.raise(e)
+            match e with
+                IoFailed(m) then "failed: {m.startsWith("nothing.invalid: ")}"
+                _ then "{e}"
+            end
+        end
     end
     print(r)
+    -- an IPv6 socket reaches an IPv4 address through a mapped one
+    six = Net.udp("::", 0)
+    six.sendTo("127.0.0.1", port, "mapped".toBytes())
+    print(server.receive(1024).data.toString())
 end

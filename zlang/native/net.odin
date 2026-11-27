@@ -83,11 +83,13 @@ new_sock :: proc(fd: posix.FD, listener: bool) -> int {
 }
 
 @(private)
-resolve :: proc(host: string, port: int, passive: bool, datagram := false, numeric := false) -> (addrs: [dynamic]Addr, err: Net_Err, msg: string) {
+resolve :: proc(host: string, port: int, passive: bool, datagram := false, numeric := false, family := posix.AF(posix.AF_UNSPEC)) -> (addrs: [dynamic]Addr, err: Net_Err, msg: string) {
 	addrs = make([dynamic]Addr, runtime.heap_allocator())
-	hints := posix.addrinfo{ai_family = posix.AF(posix.AF_UNSPEC), ai_socktype = datagram ? .DGRAM : .STREAM}
+	hints := posix.addrinfo{ai_family = family, ai_socktype = datagram ? .DGRAM : .STREAM}
 	if passive do hints.ai_flags = {.PASSIVE}
 	if numeric do hints.ai_flags += {.NUMERICHOST}
+	// an IPv6 socket reaches IPv4 hosts through mapped addresses
+	if family == .INET6 do hints.ai_flags += {.V4MAPPED}
 	res: ^posix.addrinfo
 	node := host == "" ? nil : strings.clone_to_cstring(host, context.temp_allocator)
 	service := strings.clone_to_cstring(fmt.tprint(port), context.temp_allocator)
@@ -137,6 +139,9 @@ Resolve_Job :: struct {
 	err:        Net_Err,
 	msg:        string,
 	wake_r, wake_w: posix.FD,
+	datagram:   bool,
+	family:     posix.AF, // UNSPEC, or the family a datagram socket can reach
+	owns_host:  bool,     // a datagram lookup owns `host`; a connect hands it to its socket
 	// 0 running, 1 done, 2 abandoned (its socket closed first): whoever comes second frees it
 	state:      i32,
 }
@@ -147,6 +152,7 @@ free_job :: proc(job: ^Resolve_Job) {
 	posix.close(job.wake_r)
 	posix.close(job.wake_w)
 	delete(job.addrs)
+	if job.owns_host do delete(job.host, runtime.heap_allocator())
 	free(job, runtime.heap_allocator())
 }
 
@@ -160,7 +166,7 @@ resolve_worker :: proc() {
 	for {
 		job, ok := chan.recv(resolve_queue)
 		if !ok do return
-		job.addrs, job.err, job.msg = resolve(job.host, job.port, false)
+		job.addrs, job.err, job.msg = resolve(job.host, job.port, false, datagram = job.datagram, family = job.family)
 		if _, ok := intrinsics.atomic_compare_exchange_strong(&job.state, 0, 1); ok {
 			b: u8 = 1
 			posix.write(job.wake_w, &b, 1)
@@ -178,21 +184,35 @@ is_numeric_host :: proc(host: string) -> bool {
 	return int(posix.inet_pton(.INET, h, raw_data(buf[:]))) == 1 || int(posix.inet_pton(.INET6, h, raw_data(buf[:]))) == 1
 }
 
+// A lookup of `host:port` on a helper thread, its wake pipe made; nil when no pipe could be.
+@(private)
+new_job :: proc(host: string, port: int) -> ^Resolve_Job {
+	sync.once_do(&resolve_once, proc() {
+		resolve_queue, _ = chan.create(chan.Chan(^Resolve_Job), 64, runtime.heap_allocator())
+		for _ in 0 ..< 2 do thread.create_and_start(resolve_worker, self_cleanup = true)
+	})
+	fds: [2]posix.FD
+	if posix.pipe(&fds) != .OK do return nil
+	for fd in fds do set_nonblocking(fd)
+	job := new(Resolve_Job, runtime.heap_allocator())
+	job.host = strings.clone(host, runtime.heap_allocator())
+	job.port = port
+	job.wake_r, job.wake_w = fds[0], fds[1]
+	return job
+}
+
+// Drops a lookup nobody waits for: a running one is freed by its worker, a finished one here.
+@(private)
+abandon_job :: proc(job: ^Resolve_Job) {
+	if _, ok := intrinsics.atomic_compare_exchange_strong(&job.state, 0, 2); !ok do free_job(job)
+}
+
 // Starts connecting to `host:port`: a numeric address at once, a name after its lookup on a
 // helper thread. Finish with net_connect_finish, which waits for both.
 net_connect_start :: proc(host: string, port: int) -> (id: int, err: Net_Err, msg: string) {
 	if !is_numeric_host(host) {
-		sync.once_do(&resolve_once, proc() {
-			resolve_queue, _ = chan.create(chan.Chan(^Resolve_Job), 64, runtime.heap_allocator())
-			for _ in 0 ..< 2 do thread.create_and_start(resolve_worker, self_cleanup = true)
-		})
-		job := new(Resolve_Job, runtime.heap_allocator())
-		job.host = strings.clone(host, runtime.heap_allocator())
-		job.port = port
-		fds: [2]posix.FD
-		if posix.pipe(&fds) != .OK do return -1, .Failed, "could not create a pipe"
-		for fd in fds do set_nonblocking(fd)
-		job.wake_r, job.wake_w = fds[0], fds[1]
+		job := new_job(host, port)
+		if job == nil do return -1, .Failed, "could not create a pipe"
 		sync.mutex_lock(&sock_lock)
 		id = new_sock(-1, false)
 		s := sock_slot(id)
@@ -433,8 +453,7 @@ sock_waits_writable :: proc(id: int) -> bool {
 close_slot :: proc(s: ^Sock_Slot) {
 	if job := s.resolving; job != nil {
 		s.resolving = nil
-		// still resolving: the worker frees the job; already done: free it here
-		if _, ok := intrinsics.atomic_compare_exchange_strong(&job.state, 0, 2); !ok do free_job(job)
+		abandon_job(job)
 	}
 	if s.tls != nil do tls_free(s.tls)
 	if s.fd >= 0 {
@@ -486,22 +505,53 @@ udp_bind :: proc(host: string, port: int) -> (id: int, err: Net_Err, msg: string
 	return -1, .Bind, fmt.aprintf("%s:%d: %s", host, port, last)
 }
 
-// Sends one datagram to `host:port`: an IP address (or `localhost`, the socket's loopback);
-// names need a lookup, which a send doesn't do. Would_Block when the send buffer is full.
+// Sends one datagram to `host:port`. A name (`localhost` too) is looked up on a helper thread
+// first, for the socket's own address family: the send is Would_Block on the lookup's wake pipe
+// meanwhile, and the next call with the same target picks the answer up. Would_Block also when
+// the send buffer is full.
 udp_send_to :: proc(id: int, host: string, port: int, data: string) -> (st: Io_Status, fd: int, msg: string) {
 	sync.mutex_lock(&sock_lock)
 	defer sync.mutex_unlock(&sock_lock)
 	s := sock_slot(id)
 	if s == nil do return .Closed, -1, "the socket is closed"
-	target := host
-	// the socket's own family decides what `localhost` means
+	// the socket's own family decides which of a name's addresses it can reach
 	own: posix.sockaddr_storage
 	own_len := posix.socklen_t(size_of(own))
 	posix.getsockname(s.fd, (^posix.sockaddr)(&own), &own_len)
-	if host == "localhost" do target = own.ss_family == .INET6 ? "::1" : "127.0.0.1"
-	addrs, rerr, _ := resolve(target, port, false, datagram = true, numeric = true)
+	family := own.ss_family == .INET6 ? posix.AF.INET6 : posix.AF.INET
+	addrs: [dynamic]Addr
 	defer delete(addrs)
-	if rerr != .None || len(addrs) == 0 do return .Closed, -1, fmt.aprintf("%s: a datagram goes to an IP address (or localhost); resolve names first", host)
+	if is_numeric_host(host) {
+		rerr: Net_Err
+		rmsg: string
+		addrs, rerr, rmsg = resolve(host, port, false, datagram = true, numeric = true, family = family)
+		if rerr != .None do return .Closed, -1, fmt.aprintf("%s: %s", host, rmsg)
+	} else {
+		job := s.resolving
+		if job != nil && (job.host != host || job.port != port) {
+			// a send cancelled mid-lookup left this one behind
+			s.resolving = nil
+			abandon_job(job)
+			job = nil
+		}
+		if job == nil {
+			job = new_job(host, port)
+			if job == nil do return .Closed, -1, "could not create a pipe"
+			job.datagram, job.family, job.owns_host = true, family, true
+			s.resolving = job
+			chan.send(resolve_queue, job)
+		}
+		b: u8
+		if posix.read(job.wake_r, &b, 1) != 1 {
+			s.last_write = false
+			return .Would_Block, int(job.wake_r), ""
+		}
+		s.resolving = nil
+		defer free_job(job)
+		if job.err != .None do return .Closed, -1, fmt.aprintf("%s: %s", host, job.msg)
+		addrs, job.addrs = job.addrs, nil
+	}
+	if len(addrs) == 0 do return .Closed, -1, fmt.aprintf("%s: no address this socket can reach", host)
 	a := addrs[0]
 	n := posix.sendto(s.fd, raw_data(data), uint(len(data)), {}, (^posix.sockaddr)(&a.storage), a.len)
 	if n < 0 {

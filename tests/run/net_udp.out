@@ -1,3 +1,4 @@
 echo: ping
 echo: pong from 127.0.0.1:true
-refused: IoFailed("example.com: a datagram goes to an IP address (or localhost); resolve names first")
+failed: true
+mapped
