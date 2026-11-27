@@ -72,6 +72,7 @@ trace_path := ""             // `--trace file.jsonl` (or `-` for stderr): every 
 replay_path := ""            // `--replay file.jsonl`: inputs come from a recorded trace
 max_memory := 0              // `--max-memory 64M`: live bytes allowed after a collection
 profile_path := ""           // `--profile out.folded`: sampled stacks (spec §20.5)
+build_exe := false           // `zl build --exe`: a self-contained executable (exe.odin)
 profile_alloc := 0           // `--profile-alloc 512K`: a stack every N bytes allocated
 reload_with := ""
 reload_at: i64 = -1
@@ -207,10 +208,17 @@ main :: proc() {
 	if virtual.arena_init_growing(&arena) == nil {
 		context.allocator = virtual.arena_allocator(&arena)
 	}
+	// an executable built with `zl build --exe` carries its program
+	if image, ok := embedded_image(); ok do os.exit(run_embedded(image))
 	args := os.args[1:]
 	if len(args) == 0 {
 		fmt.print(USAGE)
 		os.exit(2)
+	}
+	// `#!/usr/bin/env zl` at the top of a `.zbc` image: `zl app.zbc args…` runs it
+	if strings.has_suffix(args[0], ".zbc") {
+		zvm.program_args = args[1:]
+		os.exit(run_zbc(args[0], false, -1))
 	}
 	json := slice.contains(args, "--json")
 	fuel: i64 = -1
@@ -225,6 +233,10 @@ main :: proc() {
 			break
 		}
 		if a == "--json" || a == "--check" || a == "--stdout" do continue
+		if a == "--exe" {
+			build_exe = true
+			continue
+		}
 		if (a == "-o" || a == "--out") && i + 1 < len(args) {
 			out_path = args[i + 1]
 			i += 1
@@ -879,7 +891,26 @@ cmd_build :: proc(args: []string, out: string) -> int {
 	}
 	srcs := make([dynamic]zvm.Source_File)
 	for src in s.sink.sources do append(&srcs, zvm.Source_File{path = src.path, text = src.text})
+	for gr in extra_grants do append(&p.grants, gr)
 	data := zvm.serialize(p, srcs[:])
+	if build_exe {
+		path := out != "" ? out : strings.trim_suffix(args[0], ".zl")
+		if p.has_main {
+			// the builder decides the executable's authority: named grants must be given now
+			for l in p.main_effects {
+				if slice.contains(check.NAMED_GRANTS, l) && !slice.contains(extra_grants[:], l) {
+					fmt.eprintf("error[Z0430]: `main` needs %s, which an executable gets only when it is built with it: `zl build --exe --allow +%s`\n", l, l)
+					return 4
+				}
+			}
+		}
+		if !write_exe(data, path) {
+			fmt.eprintf("error: cannot write the executable `%s`\n", path)
+			return 2
+		}
+		fmt.printf("wrote %s (an executable; image %d bytes, %d functions)\n", path, len(data), len(p.fns))
+		return 0
+	}
 	path := out != "" ? out : fmt.tprintf("%s.zbc", strings.trim_suffix(args[0], ".zl"))
 	if os.write_entire_file(path, data) != nil {
 		fmt.eprintf("error: cannot write `%s`\n", path)
@@ -896,6 +927,11 @@ run_zbc :: proc(path: string, json: bool, fuel: i64) -> int {
 		fmt.eprintf("error: cannot read `%s`\n", path)
 		return 2
 	}
+	return run_image(data, path, json, fuel)
+}
+
+run_image :: proc(data: []u8, path: string, json: bool, fuel: i64) -> int {
+	native.install_signal_handlers()
 	p, srcs, msg := zvm.deserialize(data)
 	if p == nil {
 		fmt.eprintf("error[Z0950]: %s\n", msg)
@@ -905,7 +941,9 @@ run_zbc :: proc(path: string, json: bool, fuel: i64) -> int {
 		fmt.eprintln("error[Z0910]: no `fn main()` to run")
 		return 1
 	}
-	// an image runs exactly like its source: same grants, exit statuses, time and reports
+	// an image runs exactly like its source: same grants, exit statuses, time and reports; the
+	// named grants it was built with (`zl build --exe --allow +Net`) come with it
+	for gr in p.grants do if !slice.contains(extra_grants[:], gr) do append(&extra_grants, gr)
 	s := new(Session)
 	s.program = p
 	for sf in srcs do diag.add_source(&s.sink, sf.path, sf.text)

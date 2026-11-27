@@ -17,7 +17,7 @@ import "core:strings"
 // in range; code cannot run off its end). The typed-register verification of §8.7, which
 // would make untrusted ZBC memory-safe, is not implemented yet: load only ZBC you built.
 
-ZBC_MAGIC :: "ZBC5" // 2: hand-written instances; 3: ability method table; 4: constructors keyed `Type.Ctor`; 5: `main`'s effects
+ZBC_MAGIC :: "ZBC6" // 2: hand-written instances; 3: ability method table; 4: constructors keyed `Type.Ctor`; 5: `main`'s effects; 6: build grants
 
 Source_File :: struct {
 	path, text: string,
@@ -236,6 +236,8 @@ serialize :: proc(p: ^Program, sources: []Source_File) -> []u8 {
 	w_bool(&w, p.has_main)
 	w_u32(&w, u32(len(p.main_effects)))
 	for l in p.main_effects do w_str(&w, l)
+	w_u32(&w, u32(len(p.grants)))
+	for g in p.grants do w_str(&w, g)
 	return w.buf[:]
 }
 
@@ -411,6 +413,13 @@ r_proto :: proc(r: ^Reader, p: ^Program) -> ^Proto {
 
 // Reads a ZBC image. Returns nil and a message if it is malformed or fails verification.
 deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: string) {
+	data := data
+	if len(data) > 2 && data[0] == '#' && data[1] == '!' {
+		// `#!/usr/bin/env zl`: an image that runs directly
+		nl := 0
+		for nl < len(data) && data[nl] != '\n' do nl += 1
+		data = data[min(nl + 1, len(data)):]
+	}
 	if len(data) < 4 || string(data[:4]) != ZBC_MAGIC do return nil, nil, "not a ZBC file (bad magic)"
 	heap.perm_mode = true
 	defer heap.perm_mode = false
@@ -544,6 +553,8 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 	p.has_main = r_bool(&r)
 	n_eff := r_count(&r)
 	for _ in 0 ..< n_eff do append(&p.main_effects, r_str(&r))
+	n_gr := r_count(&r)
+	for _ in 0 ..< n_gr do append(&p.grants, r_str(&r))
 	if r.bad do return nil, nil, fmt.aprintf("malformed ZBC (truncated or corrupt at byte %d)", r.pos)
 	if r.pos != len(data) do return nil, nil, "malformed ZBC (trailing bytes)"
 	p.val_cache = make([]Val, len(p.vals))

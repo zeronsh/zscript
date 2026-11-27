@@ -147,6 +147,7 @@ Op_Desc :: struct {
 
 Program :: struct {
 	has_main:     bool,
+	grants:       [dynamic]string, // named grants the image was built with (`zl build --exe --allow +Net`)
 	has_shadowed: bool, // a program type shadows a prelude type (check/shadow.odin)
 	main_effects: [dynamic]string, // what `main` performs: `zl run` checks grants against it
 	gen:       int,

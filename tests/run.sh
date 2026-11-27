@@ -128,6 +128,14 @@ rm -f "$prof"
 # zl repl (spec §20.4): a session that grows one input at a time, published through reload
 if [[ "$($ZL repl < tests/io/repl.in 2>&1)" == "$(cat tests/io/repl.out)" ]]; then pass=$((pass+1)); echo "PASS zl repl"; else fail=$((fail+1)); echo "FAIL zl repl"; diff <($ZL repl < tests/io/repl.in 2>&1) tests/io/repl.out | head; fi
 if [[ "$($ZL repl --json < tests/io/repl_json.in)" == "$(cat tests/io/repl_json.out)" ]]; then pass=$((pass+1)); echo "PASS zl repl --json"; else fail=$((fail+1)); echo "FAIL zl repl --json"; fi
+# self-contained executables (spec §20.6): the runtime plus the image, arguments to the program
+exe=$(mktemp)
+if $ZL build --exe -o "$exe" tests/run/args_help.zl >/dev/null && [[ "$("$exe" --help)" == "$(cat tests/run/args_help.out)" ]]; then pass=$((pass+1)); echo "PASS zl build --exe"; else fail=$((fail+1)); echo "FAIL zl build --exe"; fi
+if ! $ZL build --exe -o "$exe" tests/run/net_tcp.zl >/dev/null 2>&1 && $ZL build --exe --allow +Net -o "$exe" tests/run/net_tcp.zl >/dev/null && [[ "$("$exe")" == "$(cat tests/run/net_tcp.out)" ]]; then pass=$((pass+1)); echo "PASS zl build --exe grants"; else fail=$((fail+1)); echo "FAIL zl build --exe grants"; fi
+# an image with a `#!` line runs directly (`zl app.zbc`)
+$ZL build tests/run/frontier.zl -o "$exe.zbc" >/dev/null && { printf '#!/usr/bin/env zl\n'; cat "$exe.zbc"; } > "$exe.sh.zbc"
+if [[ "$($ZL "$exe.sh.zbc")" == "$(cat tests/run/frontier.out)" ]]; then pass=$((pass+1)); echo "PASS shebang image"; else fail=$((fail+1)); echo "FAIL shebang image"; fi
+rm -f "$exe" "$exe.zbc" "$exe.sh.zbc"
 # Regex differential fuzz against Go's regexp (RE2), when a Go toolchain is available
 if command -v go >/dev/null 2>&1; then
   oracle_dir=$(mktemp -d)
