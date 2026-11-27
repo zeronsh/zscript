@@ -189,6 +189,8 @@ effect Net
     tryConnect(host: String, port: Int) -> Result<Int, NetError>
     tryListen(host: String, port: Int) -> Result<Listener, NetError>
     tryListenTls(host: String, port: Int, cert: String, key: String) -> Result<Listener, NetError>
+    poolTake(key: String) -> Int
+    poolPut(sock: Int, key: String) -> Bool
     tryUdp(host: String, port: Int) -> Result<UdpSocket, NetError>
     tryUnix(path: String) -> Result<Socket, NetError>
     tryListenUnix(path: String) -> Result<Listener, NetError>
@@ -2375,24 +2377,69 @@ fn Http.request(req: Request) -> Response ! {Net, Async, Fail<NetError>}
     end
 end
 
+-- A connection is reused for the next request to the same scheme, host and port (HTTP/1.1
+-- keep-alive): the native side parks it when a response is fully read and nothing says
+-- `connection: close`, and hands it back if the server hasn't closed it meanwhile.
 fn _exchange(req: Request) -> Response ! {Net, Async, Fail<NetError>}
     u = _httpUrl(req.url)
-    s = if u.scheme == "https" then Net.connectTls(u.host, _port(u)) else Net.connect(u.host, _port(u)) end
-    handle
-        _sendRequest(s._slot(), req, u)
-        head = _readHead(s._slot())
-        state = Ref.new(_framing(head, req.method))
-        data = Bytes.build do |w|
-            loop do
-                match _bodyRaw(s._slot(), state, 65536) with
-                    Some(b) then w.bytes(b)
-                    None then break()
-                end
+    key = "{u.scheme}://{u.host}:{_port(u)}"
+    reused = Net.poolTake(key)
+    -- a parked connection the server closes just as the request goes out fails before any
+    -- response arrives; a request that is safe to repeat then goes on a new connection
+    tried = if reused >= 0 then
+        conn = SocketHandle(reused)
+        _exchangeOn(conn, req, u, key, _repeatable(req))
+    else
+        None
+    end
+    match tried with
+        Some(r) then r
+        None then
+            s = if u.scheme == "https" then Net.connectTls(u.host, _port(u)) else Net.connect(u.host, _port(u)) end
+            match _exchangeOn(s, req, u, key, false) with
+                Some(r) then r
+                None then fail(ConnectionLost("{req.url}: the connection ended before the response"))
             end
+    end
+end
+
+-- RFC 9110 §9.2.2's idempotent methods, with a body that can be sent again.
+fn _repeatable(req: Request) -> Bool
+    full = match req.body with
+        Full(_) then true
+        Streamed(_) then false
+    end
+    full and ["GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"].contains(req.method)
+end
+
+-- One exchange on `s`; None when `retry` and the connection ended before any response.
+fn _exchangeOn(s: Socket, req: Request, u: Url, key: String, retry: Bool) -> Option<Response> ! {Net, Async, Fail<NetError>}
+    id = s._slot()
+    answered = Ref.new(false)
+    handle
+        _sendRequest(id, req, u, false)
+        match Async.sockReadLine(id) with
+            None then if retry then None else fail(IoFailed("the connection ended before the response")) end
+            Some(line) then
+                answered.set(true)
+                head = _readHeadFrom(id, line)
+                state = Ref.new(_framing(head, req.method))
+                data = Bytes.build do |w|
+                    loop do
+                        match _bodyRaw(id, state, 65536) with
+                            Some(b) then w.bytes(b)
+                            None then break()
+                        end
+                    end
+                end
+                keep = line.startsWith("HTTP/1.1") and head.status != 101 and not head.headers.get("connection").unwrapOr("").lower().contains("close")
+                if keep then _ = Net.poolPut(id, key) end
+                Some({ status: head.status, headers: head.headers, body: Full(data) })
         end
-        { status: head.status, headers: head.headers, body: Full(data) }
     with
-        fn Fail.raise(e: IoError) fail(ConnectionLost("{req.url}: {e}")) end
+        fn Fail.raise(e: IoError)
+            if retry and not answered.get() then None else fail(ConnectionLost("{req.url}: {e}")) end
+        end
     end
 end
 
@@ -2417,7 +2464,8 @@ fn Http.stream(req: Request) -> HttpStream ! {Net, Async, Fail<NetError>}
         end
     end
     handle
-        _sendRequest(id, req, u)
+        -- a stream may be dropped before its end, so its connection is never reused
+        _sendRequest(id, req, u, true)
         head = _readHead(id)
         stream.state().set(_framing(head, req.method))
     with
@@ -2613,13 +2661,14 @@ fn _hasHeader(h: Map<String, String>, name: String) -> Bool
 end
 
 -- Sends the head and the body. One request per connection (`Connection: close`).
-fn _sendRequest(id: Int, req: Request, u: Url) -> Unit ! {Async, Fail<IoError>}
+fn _sendRequest(id: Int, req: Request, u: Url, close: Bool) -> Unit ! {Async, Fail<IoError>}
     target = (if u.path == "" then "/" else u.path end) ++ (if u.query == "" then "" else "?{u.query}" end)
     host = match u.port with
         Some(p) then "{u.host}:{p}"
         None then u.host
     end
-    _sendMessage(id, "{req.method} {target} HTTP/1.1", req.headers, req.body, [("host", host), ("connection", "close")], req.method != "GET" and req.method != "HEAD")
+    defaults = if close then [("host", host), ("connection", "close")] else [("host", host)] end
+    _sendMessage(id, "{req.method} {target} HTTP/1.1", req.headers, req.body, defaults, req.method != "GET" and req.method != "HEAD")
 end
 
 -- A message head and body; `defaults` are added unless the program set them.
@@ -2644,7 +2693,11 @@ end
 -- The status line (or request line) and the headers, names lowercased; a repeated header's
 -- values are joined with ", ".
 fn _readHead(id: Int) -> HttpHead ! {Async, Fail<IoError>}
-    status = _statusOf(_line(id))
+    _readHeadFrom(id, _line(id))
+end
+
+fn _readHeadFrom(id: Int, statusLine: String) -> HttpHead ! {Async, Fail<IoError>}
+    status = _statusOf(statusLine)
     headers = _readHeaders(id)
     -- `100 Continue` and other interim responses come before the real one
     if status >= 100 and status < 200 and status != 101 then _readHead(id) else { status: status, headers: headers } end

@@ -199,6 +199,10 @@ native_io :: proc(effect, op: string, args: []Value) -> (Value, bool) {
 			id, err, msg := native.net_listen_tls(args[0].(string), int(args[1].(i64)), args[2].(string), args[3].(string))
 			if err != .None do return ctor("Result.Err", net_error_val(err, msg)), true
 			return ctor("Result.Ok", ctor("Listener.ListenerHandle", i64(id))), true
+		case "poolTake":
+			return i64(native.net_pool_take(args[0].(string))), true
+		case "poolPut":
+			return native.net_pool_put(int(args[0].(i64)), args[1].(string)), true
 		case "tryUnix":
 			id, err, msg := native.unix_connect(args[0].(string))
 			if err != .None do return ctor("Result.Err", net_error_val(err, msg)), true

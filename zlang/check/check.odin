@@ -242,6 +242,15 @@ err :: proc(c: ^Checker, code: string, span: Span, format: string, args: ..any) 
 	return diag.error(c.sink, code, span, format, ..args)
 }
 
+// An error reported where the checker then rewrites the code it is about (`n.times` into a
+// range loop, `append(xs, x)` into `xs.push(x)`): when the component is inferred again, the
+// rewritten code no longer produces it, so it outlives the discarded pass (infer_scc).
+rerr :: proc(c: ^Checker, code: string, span: Span, format: string, args: ..any) -> ^diag.Diagnostic {
+	d := diag.error(c.sink, code, span, format, ..args)
+	d.sticky = true
+	return d
+}
+
 // Unifies `got` with `want`; on failure reports a mismatch at `span` and returns false.
 expect_type :: proc(c: ^Checker, got, want: Type_Id, span: Span, what: string) -> bool {
 	if unify(&c.s, got, want) do return true
@@ -1484,6 +1493,8 @@ infer_scc :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int, refining := false)
 	scc_diag_mark := len(c.sink.diags)
 	scc_err_mark := c.sink.error_count
 	scc_hole_mark := len(c.holes)
+	sticky := make([dynamic]diag.Diagnostic, context.temp_allocator)
+	defer restore_sticky(c, sticky[:], scc_diag_mark)
 	for _ in 0 ..< 6 {
 		diag_mark := len(c.sink.diags)
 		err_mark := c.sink.error_count
@@ -1529,7 +1540,8 @@ infer_scc :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int, refining := false)
 		c.linear_rewrote = false
 		if !learned && !rewrote do break
 		// discard the pass: its diagnostics and holes are recomputed (after a hint, or after
-		// closes of resources were inserted into the code)
+		// closes of resources were inserted into the code), except those about code it rewrote
+		keep_sticky(c, &sticky, diag_mark)
 		resize(&c.constraints, cmark)
 		resize(&c.sink.diags, diag_mark)
 		c.sink.error_count = err_mark
@@ -1543,6 +1555,7 @@ infer_scc :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int, refining := false)
 		// every call is resolved, split the component by its real calls and infer the parts
 		// separately, dependencies first; the method hints learned above carry over.
 		if parts := split_by_resolved_calls(c, nodes, scc); len(parts) > 1 {
+			keep_sticky(c, &sticky, scc_diag_mark)
 			resize(&c.constraints, cmark)
 			resize(&c.sink.diags, scc_diag_mark)
 			c.sink.error_count = scc_err_mark
@@ -1551,6 +1564,23 @@ infer_scc :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int, refining := false)
 			clear(&c.pending_members)
 			for part in parts do infer_scc(c, nodes, part[:], true)
 		}
+	}
+}
+
+// Saves the sticky diagnostics a discarded pass reported after `mark`.
+@(private)
+keep_sticky :: proc(c: ^Checker, saved: ^[dynamic]diag.Diagnostic, mark: int) {
+	for d in c.sink.diags[mark:] do if d.sticky do append(saved, d)
+}
+
+// Reports again each saved diagnostic the final passes did not (the code it is about was
+// rewritten); once each.
+@(private)
+restore_sticky :: proc(c: ^Checker, saved: []diag.Diagnostic, mark: int) {
+	outer: for d in saved {
+		for x in c.sink.diags[mark:] do if x.code == d.code && x.span == d.span && x.file == d.file do continue outer
+		append(&c.sink.diags, d)
+		if d.severity == .Error do c.sink.error_count += 1
 	}
 }
 

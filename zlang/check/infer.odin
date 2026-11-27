@@ -778,6 +778,32 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 				return infer(c, e, expected)
 			}
 		}
+		if name == "for" && len(v.args) == 2 && lookup_local(c, name) == nil {
+			// `for(xs) do |x| … end`: `for` counts over a range; a list (or a map) walks itself
+			if _, isl := v.args[1].v.(syntax.Lambda_E); isl {
+				obj := v.args[0]
+				on := node(s, infer(c, obj))
+				if on.kind == .Con && on.name != "Range" {
+					if _, has := c.globals[fmt.tprintf("%s.each", on.name)]; has {
+						txt := expr_text(c, obj)
+						#partial switch _ in obj.v {
+						case syntax.Ident_E, syntax.List_E, syntax.Call_E, syntax.Field_E, syntax.Index_E:
+						case: txt = fmt.tprintf("(%s)", txt)
+						}
+						d := rerr(c, "Z0301", obj.span, "`for` counts over a range; a `%s` walks itself: `%s.each do |x| … end`", on.name, txt)
+						src := c.sink.sources[c.cur_file].text
+						close := int(obj.span.hi)
+						for close < len(src) && (src[close] == ' ' || src[close] == '\t') do close += 1
+						if close < len(src) && src[close] == ')' {
+							diag.with_fix(d, fmt.tprintf("write `%s.each`", txt), Span{v.callee.span.lo, u32(close + 1)}, fmt.tprintf("%s.each", txt), .Machine)
+						}
+						v.callee = syntax.new_expr(obj.span, syntax.Field_E{object = obj, name = "each", name_span = obj.span})
+						ordered_remove(&v.args, 0)
+						return infer_call(c, e, v, expected)
+					}
+				}
+			}
+		}
 		if name == "$index_set" && len(v.args) == 3 {
 			// `m[k] = v` on a map, `xs[i] = v` on a list (desugar_assign)
 			ot := infer(c, v.args[0])
@@ -874,7 +900,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 		if zl, path, ok := foreign_module_call(c, v.callee); ok {
 			// `os.path.join(a, b)`, `fs.readFileSync(p)`: another language's standard library
 			root := path[:strings.index_byte(path, '.')]
-			d := err(c, "Z0201", v.callee.span, "unknown name `%s`: `%s` is `%s` in Zlang's standard library, which is always in scope", root, path, zl)
+			d := rerr(c, "Z0201", v.callee.span, "unknown name `%s`: `%s` is `%s` in Zlang's standard library, which is always in scope", root, path, zl)
 			if strings.has_prefix(zl, "Fs.list") do diag.with_help(d, "a whole tree is `Fs.glob(\"root/**/*.txt\")`")
 			diag.with_fix(d, fmt.tprintf("use `%s`", zl), v.callee.span, zl, .Machine)
 			if dot := strings.index_byte(zl, '.'); dot >= 0 {
@@ -1147,7 +1173,7 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 		if _, isl := v.args[0].v.(syntax.Lambda_E); isl {
 			n := expr_text(c, f.object)
 			repl := fmt.tprintf("for(0..%s)", n)
-			d := err(c, "Z0208", f.name_span, "Zlang counts with a range: `%s do |i| … end`", repl)
+			d := rerr(c, "Z0208", f.name_span, "Zlang counts with a range: `%s do |i| … end`", repl)
 			diag.with_fix(d, fmt.tprintf("write `%s`", repl), Span{f.object.span.lo, f.name_span.hi}, repl, .Machine)
 			r := syntax.Call_E{callee = syntax.new_expr(f.object.span, syntax.Ident_E{name = "Range"})}
 			append(&r.args, syntax.new_expr(f.object.span, syntax.Int_E{value = 0}), f.object)
@@ -1160,7 +1186,7 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 	}
 	// `s.split()` (Python): splitting on whitespace is `words()`
 	if target == "String.split" && len(v.args) == 0 {
-		d := err(c, "Z0303", f.name_span, "`split` takes the separator; splitting on whitespace is `.words()`")
+		d := rerr(c, "Z0303", f.name_span, "`split` takes the separator; splitting on whitespace is `.words()`")
 		diag.with_fix(d, "use `words`", f.name_span, "words", .Machine)
 		target = "String.words"
 		f.name = "words"
@@ -1180,7 +1206,7 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 			}
 			if key != nil {
 				repl := fmt.tprintf("sortBy(%s)%s", expr_text(c, key), reverse ? ".reverse()" : "")
-				d := err(c, "Z0303", f.name_span, "`sort` takes no key: sorting by one is `%s`", repl)
+				d := rerr(c, "Z0303", f.name_span, "`sort` takes no key: sorting by one is `%s`", repl)
 				if reverse do diag.with_help(d, "`.reverse()` after a stable sort puts equal keys in reverse order too (Python's `reverse=True` keeps their order); for descending numbers `sortBy(x => 0 - key(x))` keeps it")
 				diag.with_fix(d, fmt.tprintf("write `%s`", repl), Span{f.name_span.lo, e.span.hi}, repl, reverse ? .Review : .Machine)
 				target = "List.sortBy"
@@ -1201,7 +1227,7 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 	// `xs.sortBy((a, b) => …)`: a comparator where a key function goes
 	if target == "List.sortBy" && len(v.args) == 1 {
 		if lam, isl := v.args[0].v.(syntax.Lambda_E); isl && len(lam.params) == 2 {
-			d := err(c, "Z0301", f.name_span, "`sortBy` takes a key function (`p => p.1`); a comparator `(a, b) => …` goes to `sortWith`")
+			d := rerr(c, "Z0301", f.name_span, "`sortBy` takes a key function (`p => p.1`); a comparator `(a, b) => …` goes to `sortWith`")
 			diag.with_help(d, "`sortWith` wants a negative, zero or positive `Int`, like `b.1 - a.1` for descending order; with a key, descending is `sortBy(p => 0 - p.1)`")
 			diag.with_fix(d, "use `sortWith`", f.name_span, "sortWith", .Machine)
 			target = "List.sortWith"
@@ -1420,7 +1446,7 @@ foreign_free_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, name:
 	case: recv = fmt.tprintf("(%s)", arg)
 	}
 	repl := method == "show" ? fmt.tprintf("show(%s)", arg) : fmt.tprintf("%s.%s()", recv, method)
-	d := err(c, "Z0201", v.callee.span, "unknown name `%s`: Zlang writes `%s`", name, repl)
+	d := rerr(c, "Z0201", v.callee.span, "unknown name `%s`: Zlang writes `%s`", name, repl)
 	if review {
 		// a number from text may not be one: `toInt()` is an `Option`, and `unwrap` makes
 		// bad input a defect (Python's `int` raises); `match` or `unwrapOr(d)` handle it
@@ -2754,7 +2780,7 @@ adapt_tuple_blocks :: proc(c: ^Checker, params: []Type_Id, args: []^syntax.Expr)
 		for prm in lam.params do append(&names, prm.name)
 		first, last := lam.params[0].span, lam.params[len(lam.params) - 1].span
 		joined := strings.join(names[:], ", ", context.temp_allocator)
-		d := err(c, "Z0301", Span{first.lo, last.hi}, "each element here is one tuple, so the block takes one parameter: `|(%s)|` unpacks it", joined)
+		d := rerr(c, "Z0301", Span{first.lo, last.hi}, "each element here is one tuple, so the block takes one parameter: `|(%s)|` unpacks it", joined)
 		diag.with_fix(d, fmt.tprintf("write `(%s)`", joined), Span{first.lo, last.hi}, fmt.tprintf("(%s)", joined), .Machine)
 		// check it as the fixed form
 		hidden := fmt.aprintf("$tuple%d", first.lo)
@@ -2900,7 +2926,7 @@ foreign_receiver_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -
 	for a in args[1:] do append(&rest, expr_text(c, a))
 	repl := method == "show" ? fmt.tprintf("show(%s)", expr_text(c, args[0])) : fmt.tprintf("%s.%s(%s)", recv, method, strings.join(rest[:], ", ", context.temp_allocator))
 	root := path[:strings.index_byte(path, '.')]
-	d := err(c, "Z0201", v.callee.span, "unknown name `%s`: `%s(…)` is a method in Zlang, `%s`", root, path, repl)
+	d := rerr(c, "Z0201", v.callee.span, "unknown name `%s`: `%s(…)` is a method in Zlang, `%s`", root, path, repl)
 	diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Machine)
 	if method == "toInt" || method == "toFloat" do diag.with_help(d, "`%s` is an `Option`: `None` when the text isn't a number (Go's `err`)", method)
 	if method == "show" {
@@ -3010,7 +3036,7 @@ foreign_format_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> 
 	flush(&piece, &parts, v.args[0].span)
 	str := fmt.tprintf("\"%s\"", strings.to_string(text))
 	repl := is_printf ? fmt.tprintf("print(%s)", str) : str
-	d := err(c, "Z0201", v.callee.span, "unknown name `fmt`: Zlang strings interpolate, `%s`", repl)
+	d := rerr(c, "Z0201", v.callee.span, "unknown name `fmt`: Zlang strings interpolate, `%s`", repl)
 	diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, is_printf && !trailing_nl ? .Review : .Machine)
 	if is_printf && !trailing_nl do diag.with_help(d, "`print` ends the line; this format didn't")
 	interp := syntax.new_expr(v.args[0].span, syntax.Interp_E{parts = parts})
@@ -3033,7 +3059,7 @@ foreign_append :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, name: st
 	rest := make([dynamic]string, context.temp_allocator)
 	for a in v.args[1:] do append(&rest, expr_text(c, a))
 	repl := len(v.args) == 2 ? fmt.tprintf("%s.push(%s)", recv, rest[0]) : fmt.tprintf("%s.concat([%s])", recv, strings.join(rest[:], ", ", context.temp_allocator))
-	d := err(c, "Z0201", v.callee.span, "unknown name `append`: Zlang writes `%s`", repl)
+	d := rerr(c, "Z0201", v.callee.span, "unknown name `append`: Zlang writes `%s`", repl)
 	diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Machine)
 	obj := v.args[0]
 	args := make([dynamic]^syntax.Expr)
@@ -3158,7 +3184,7 @@ jest_matcher :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> bool {
 	case:
 		return false
 	}
-	d := err(c, "Z0201", ec.callee.span, "unknown name `expect`: Zlang's assertions are functions, `%s`", repl)
+	d := rerr(c, "Z0201", ec.callee.span, "unknown name `expect`: Zlang's assertions are functions, `%s`", repl)
 	diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Machine)
 	v.callee = syntax.new_expr(ec.callee.span, syntax.Ident_E{name = fname})
 	v.args = args

@@ -55,6 +55,7 @@ Diagnostic :: struct {
 	help:     string,
 	notes:    [dynamic]string,
 	fixes:    [dynamic]Fix,
+	sticky:   bool, // about code the checker rewrote: kept when that code is inferred again
 }
 
 Source :: struct {

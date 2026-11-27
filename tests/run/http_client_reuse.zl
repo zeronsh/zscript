@@ -1,0 +1,35 @@
+-- run-args: --allow +Net
+-- The HTTP client reuses a connection for the next request to the same host and port (spec
+-- §20.2): a server that counts its connections sees one for three requests. When the server
+-- drops each connection after one response (as an idle timeout would), every request still
+-- succeeds, on a new connection each time.
+fn serve(l: Listener, conns: Ref<Int>, once: Bool)
+    l.serve do |s|
+        conns.set(conns.get() + 1)
+        loop do
+            match s.readLine() with
+                None then break()
+                Some(_line) then
+                    loop do
+                        if s.readLine().unwrapOr("") == "" then break() end
+                    end
+                    writeText(s, "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+                    if once then break() end
+            end
+        end
+    end
+end
+
+fn main()
+    [false, true].each do |once|
+        l = Net.listen("127.0.0.1", 0)
+        url = "http://127.0.0.1:{l.port()}/"
+        conns = Ref.new(0)
+        Async.scope do
+            server = Async.spawn(() => serve(l, conns, once))
+            replies = [Http.get(url).text(), Http.get(url).text(), Http.get(url).text()]
+            print("once: {once}, {replies}, connections: {conns.get()}")
+            server.cancel()
+        end
+    end
+end

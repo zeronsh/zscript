@@ -1,0 +1,34 @@
+-- expect-codes: Z0301
+-- `for(xs)` over a list is reported with a machine fix (`xs.each do`) and checked as one, even
+-- in a component inferred twice (`.text()` resolves late): a rewrite's diagnostic is kept
+-- when the rewritten code is inferred again (it used to vanish).
+fn serve(l: Listener, conns: Ref<Int>, once: Bool)
+    l.serve do |s|
+        conns.set(conns.get() + 1)
+        loop do
+            match s.readLine() with
+                None then break()
+                Some(_line) then
+                    loop do
+                        if s.readLine().unwrapOr("") == "" then break() end
+                    end
+                    writeText(s, "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+                    if once then break() end
+            end
+        end
+    end
+end
+
+fn main()
+    for([false, true]) do |once|
+        l = Net.listen("127.0.0.1", 0)
+        url = "http://127.0.0.1:{l.port()}/"
+        conns = Ref.new(0)
+        Async.scope do
+            server = Async.spawn(() => serve(l, conns, once))
+            replies = [Http.get(url).text(), Http.get(url).text(), Http.get(url).text()]
+            print("once: {once}, {replies}, connections: {conns.get()}")
+            server.cancel()
+        end
+    end
+end

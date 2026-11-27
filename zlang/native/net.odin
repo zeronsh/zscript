@@ -7,6 +7,7 @@ import "core:strings"
 import "core:sync"
 import "core:sync/chan"
 import "core:thread"
+import "core:time"
 import "core:sys/posix"
 
 // TCP sockets for `Net` (spec §20.2). Every socket is non-blocking: connect, accept, read and
@@ -522,6 +523,101 @@ sock_close :: proc(id: int) {
 	sync.mutex_lock(&sock_lock)
 	defer sync.mutex_unlock(&sock_lock)
 	if s := sock_slot(id); s != nil do close_slot(s)
+}
+
+// ---------------------------------------------------------------- the HTTP client's idle connections
+
+// An open connection an HTTP exchange finished with, kept for the next request to the same
+// `scheme://host:port`. Nothing watches it (zero idle CPU): it is checked when taken, and
+// connections idle past POOL_IDLE are closed then or when another is parked.
+@(private)
+Pooled :: struct {
+	key:   string,
+	fd:    posix.FD,
+	tls:   rawptr,
+	since: time.Tick,
+}
+
+@(private)
+pool: [dynamic]Pooled
+@(private)
+POOL_PER_KEY :: 4
+@(private)
+POOL_MAX :: 64
+@(private)
+POOL_IDLE :: 90 * time.Second // Go's IdleConnTimeout
+
+@(private)
+pool_close :: proc(i: int) {
+	p := pool[i]
+	if p.tls != nil do tls_free(p.tls)
+	posix.close(p.fd)
+	delete(p.key, runtime.heap_allocator())
+	ordered_remove(&pool, i)
+}
+
+// Parks connection `id` for reuse under `key`: true when it was (its slot is then closed
+// without closing the connection), false when it can't be (it has unread bytes, or is
+// mid-handshake), and the caller's close closes it as usual.
+net_pool_put :: proc(id: int, key: string) -> bool {
+	sync.mutex_lock(&sock_lock)
+	defer sync.mutex_unlock(&sock_lock)
+	s := sock_slot(id)
+	if s == nil || s.listener || s.fd < 0 || s.connecting || len(s.r.buf) > 0 || s.r.eof || len(s.w.buf) > 0 || (s.tls != nil && s.r.tls == nil) || s.unix_path != "" do return false
+	now := time.tick_now()
+	same := 0
+	for i := len(pool) - 1; i >= 0; i -= 1 {
+		if time.tick_diff(pool[i].since, now) > POOL_IDLE {
+			pool_close(i)
+		} else if pool[i].key == key {
+			same += 1
+		}
+	}
+	// the oldest goes first: of this key's, else of all
+	if same >= POOL_PER_KEY {
+		for p, i in pool do if p.key == key {
+			pool_close(i)
+			break
+		}
+	}
+	if len(pool) >= POOL_MAX do pool_close(0)
+	if pool.allocator.procedure == nil do pool.allocator = runtime.heap_allocator()
+	// an idle connection is no longer watched: its peer closing it must not wake the poller
+	poller_forget(int(s.fd))
+	append(&pool, Pooled{key = strings.clone(key, runtime.heap_allocator()), fd = s.fd, tls = s.tls, since = now})
+	s.fd, s.r.fd, s.w.fd = -1, -1, -1
+	s.tls, s.r.tls, s.w.tls = nil, nil, nil
+	close_slot(s)
+	return true
+}
+
+// A parked connection to `key` as a new socket id, the most recently used first; -1 when
+// there is none. One the peer has closed (or sent something unasked) is closed instead.
+net_pool_take :: proc(key: string) -> int {
+	sync.mutex_lock(&sock_lock)
+	defer sync.mutex_unlock(&sock_lock)
+	now := time.tick_now()
+	for i := len(pool) - 1; i >= 0; i -= 1 {
+		if pool[i].key != key do continue
+		p := pool[i]
+		if time.tick_diff(p.since, now) > POOL_IDLE {
+			pool_close(i)
+			continue
+		}
+		// an idle HTTP connection has nothing to say: readable means closed (or broken)
+		pfd := posix.pollfd{fd = p.fd, events = {.IN}}
+		if posix.poll(&pfd, 1, 0) != 0 {
+			pool_close(i)
+			continue
+		}
+		delete(p.key, runtime.heap_allocator())
+		ordered_remove(&pool, i)
+		id := new_sock(p.fd, false)
+		ns := sock_slot(id)
+		ns.tls, ns.r.tls, ns.w.tls = p.tls, p.tls, p.tls
+		return id
+	}
+	return -1
 }
 
 // ---------------------------------------------------------------- UDP (spec §20.2)
