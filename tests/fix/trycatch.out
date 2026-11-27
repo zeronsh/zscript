@@ -1,0 +1,6 @@
+12
+failed: Bad("x")
+typed: Bad("y")
+cleanup
+no binding
+kotlin: Bad("w")

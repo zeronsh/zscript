@@ -90,7 +90,11 @@ lint_expr :: proc(c: ^Checker, e: ^syntax.Expr, src: string) {
 			t, tok := single_bool(v.then_b)
 			f, fok := single_bool(v.else_b)
 			if tok && fok && t != f {
-				repl := t ? text_of(src, v.cond) : fmt.tprintf("not (%s)", text_of(src, v.cond))
+				cond := text_of(src, v.cond)
+				repl := t ? cond : fmt.tprintf("not (%s)", cond)
+				if b, isb := v.cond.v.(syntax.Binary_E); t && isb && (b.op == .And || b.op == .Or) && cond[0] != '(' {
+					repl = fmt.tprintf("(%s)", cond) // the `if` was atomic; `a or b` in its place may not be
+				}
 				d := diag.warning(c.sink, "Z0603", e.span, "this `if` just returns its condition")
 				diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl)
 			}
@@ -201,8 +205,40 @@ lint_unwrap_or :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Match_E, src: st
 	id, isid := body.v.(syntax.Ident_E)
 	if !isid || id.name != bind.name do return
 	default_e := v.arms[none_arm].body
+	if b, isblk := default_e.v.(syntax.Block_E); isblk && len(b.stmts) == 1 {
+		if inner, ise := b.stmts[0].(^syntax.Expr); ise do default_e = inner
+	}
+	// `unwrapOr` evaluates its argument first: only a default with no effects and no cost
+	// may move there (`None then fail(…)` must stay a `match`, or it fails every time)
+	if !value_like(default_e) do return
 	repl := fmt.tprintf("%s.unwrapOr(%s)", text_of(src, v.scrutinee), strings.trim_space(text_of(src, default_e)))
 	if strings.contains(repl, "\n") do return
 	d := diag.warning(c.sink, "Z0606", e.span, "this `match` is `.unwrapOr(...)`")
 	diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl)
+}
+
+// An expression whose evaluation can't be observed: literals, names, field reads, and
+// constructors, lists and records of those. Moving it earlier changes nothing.
+@(private)
+value_like :: proc(e: ^syntax.Expr) -> bool {
+	if e == nil do return false
+	#partial switch v in e.v {
+	case syntax.Int_E, syntax.Float_E, syntax.Str_E, syntax.Bool_E, syntax.Unit_E, syntax.Ident_E:
+		return true
+	case syntax.Field_E:
+		return value_like(v.object)
+	case syntax.List_E:
+		for x in v.elems do if !value_like(x) do return false
+		return true
+	case syntax.Record_E:
+		if v.spread != nil && !value_like(v.spread) do return false
+		for f in v.fields do if !value_like(f.value) do return false
+		return true
+	case syntax.Call_E:
+		id, isid := v.callee.v.(syntax.Ident_E)
+		if !isid || len(id.name) == 0 || id.name[0] < 'A' || id.name[0] > 'Z' do return false // only constructors
+		for a in v.args do if !value_like(a) do return false
+		return true
+	}
+	return false
 }

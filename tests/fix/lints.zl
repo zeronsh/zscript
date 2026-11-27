@@ -1,0 +1,28 @@
+-- Idiom lints (Z0601-Z0606) must preserve meaning: the fixed program prints what this one
+-- prints (precedence kept by parentheses; an effectful default stays a match).
+fn main()
+    a = false
+    b = true
+    c = false
+    print((a or b) == false)
+    print((a or b) == true and c)
+    print((if a or b then true else false end) and c)
+    print(if a or b then false else true end)
+    o: Option<Int> = None
+    print(match o with
+        Some(x) then x
+        None then 5
+    end)
+    print(parse("12"))
+end
+
+type ParseError
+    Bad(text: String)
+end
+
+fn parse(s: String) -> Int ! {Fail<ParseError>}
+    match s.toInt() with
+        Some(n) then n
+        None then fail(Bad(s))
+    end
+end

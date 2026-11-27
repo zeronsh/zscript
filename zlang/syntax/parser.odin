@@ -735,6 +735,7 @@ foreign_statement :: proc(p: ^Parser) -> bool {
 		skip_until_end(p)
 		return true
 	case "try", "catch", "except", "rescue", "finally":
+		if w == "try" && n1.kind == .LBrace && peek(p, 2).kind == .Newline do return false // parse_primary rewrites it
 		d := diag.error(p.sink, "Z0111", t.span, "Zlang has no `%s`: errors are effects", w)
 		diag.with_help(d, "raise with `fail(MyError(...))`; recover with `handle expr() with fn Fail.raise(e) ... end end`")
 		skip_until_end(p)
@@ -1395,6 +1396,9 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 		if w == "switch" && switch_opener(p) > p.pos + 1 {
 			return foreign_switch(p)
 		}
+		if w == "try" && peek(p, 1).kind == .LBrace && peek(p, 2).kind == .Newline {
+			return foreign_try(p)
+		}
 		if w == "for" && peek(p, 1).kind == .LParen && c_style_for(p) {
 			// `for (i = 0; i < n; i++) { … }`: report once, skip the header and the braces
 			t := advance(p)
@@ -1495,7 +1499,10 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 			close := expect(p, .RParen, "to close the tuple")
 			return new_expr(diag.span_join(t.span, close.span), r)
 		}
-		expect(p, .RParen, "to close the parenthesis")
+		close := expect(p, .RParen, "to close the parenthesis")
+		// the span covers the parentheses: a fix that splices this expression's text (or
+		// replaces an expression containing it) keeps them balanced and keeps the grouping
+		if close.kind == .RParen do inner.span = diag.span_join(t.span, close.span)
 		return inner
 	case .FatArrow:
 		advance(p)
@@ -2346,8 +2353,8 @@ foreign_switch :: proc(p: ^Parser) -> ^Expr {
 	brace := p.toks[opener].span
 	src_of :: proc(p: ^Parser, lo, hi: u32) -> string {return strings.trim_space(p.src[lo - p.base:hi - p.base])}
 	scrut_text := src_of(p, kw.span.hi, brace.lo)
-	if len(scrut_text) >= 2 && scrut_text[0] == '(' && scrut_text[len(scrut_text) - 1] == ')' && scrut.span.lo > kw.span.hi {
-		scrut_text = src_of(p, scrut.span.lo, scrut.span.hi) // `switch (x)`: the parentheses go
+	if len(scrut_text) >= 2 && scrut_text[0] == '(' && scrut_text[len(scrut_text) - 1] == ')' {
+		if _, tuple := scrut.v.(Record_E); !tuple do scrut_text = strings.trim_space(scrut_text[1:len(scrut_text) - 1]) // `switch (x)`: the parentheses go
 	}
 	d := diag.error(p.sink, "Z0111", kw.span, "Zlang uses `match`, not `switch`: `match %s with Pattern then ... end`", scrut_text)
 	diag.with_help(d, "arms don't fall through, so there is no `break`; `case A, B:` is the or-pattern `A | B then`; `default:` is `_ then`")
@@ -2477,4 +2484,112 @@ decl_name :: proc(p: ^Parser, what, plural: string) -> (Token, string) {
 	t := expect(p, .Upper, fmt.tprintf("for the %s name (%s are capitalized)", what, plural))
 	if t.kind != .Upper do return t, fmt.aprintf("$bad%d", t.span.lo) // nothing usable: a name that clashes with nothing
 	return t, text(p, t)
+}
+
+// `try { … } catch (e) { … } [finally { … }]` (JavaScript, Java, C#, Kotlin, Swift's `do`):
+// parsed as `handle … with fn Fail.raise(e) … end end`, inside `ensure(=> cleanup) do … end`
+// for a `finally`, with that rewrite. A typed catch (`catch (IOException e)`) becomes a
+// catch-all, so its rewrite is for review; so is a `finally` of more than one statement,
+// which is parsed but not rewritten.
+@(private)
+foreign_try :: proc(p: ^Parser) -> ^Expr {
+	kw := advance(p)
+	open1 := advance(p) // `{`
+	d := diag.error(p.sink, "Z0111", kw.span, "Zlang has no `try`: errors are effects, recovered with `handle … with fn Fail.raise(e) … end end`")
+	diag.with_help(d, "raise with `fail(MyError(...))`; `fn Fail.raise(e: T)` recovers only errors of type `T`")
+	body := parse_block(p, {.RBrace})
+	close1 := expect(p, .RBrace, "to close the `try` block")
+	src_of :: proc(p: ^Parser, lo, hi: u32) -> string {return strings.trim_space(p.src[lo - p.base:hi - p.base])}
+	if !(at(p, .Ident) && text(p, peek(p)) == "catch") {
+		diag.with_note(d, "a `try` without `catch` recovers nothing: write the body on its own")
+		return body
+	}
+	advance(p) // `catch`
+	// the binding: `(e)`, `(e: T)` (Kotlin, TypeScript), `(T e)` (Java, C#), `e`, or none
+	name, ty_text := "", ""
+	review := false
+	if at(p, .LParen) {
+		lp := advance(p)
+		toks := make([dynamic]Token, context.temp_allocator)
+		for !at(p, .RParen) && !at(p, .EOF) && !at(p, .Newline) do append(&toks, advance(p))
+		rp := expect(p, .RParen, "to close the `catch` binding")
+		n := len(toks)
+		if n == 1 && toks[0].kind == .Ident {
+			name = text(p, toks[0])
+		} else if n >= 3 && toks[0].kind == .Ident && toks[1].kind == .Colon {
+			name = text(p, toks[0])
+			ty_text = src_of(p, toks[2].span.lo, rp.span.lo)
+		} else if n >= 2 && toks[n - 1].kind == .Ident {
+			name = text(p, toks[n - 1])
+			ty_text = src_of(p, lp.span.hi, toks[n - 1].span.lo)
+		} else if n > 0 {
+			review = true
+		}
+	} else if at(p, .Ident) {
+		name = text(p, advance(p))
+	}
+	switch ty_text {
+	case "Exception", "Error", "Throwable", "BaseException", "Any", "any", "unknown", "Object", "object", "dynamic", "error":
+		ty_text = "" // a catch-all
+	}
+	if strings.contains(ty_text, "|") || strings.contains(ty_text, "<") {
+		review = true // a multi-catch or generic type: the rewrite catches everything
+		ty_text = ""
+	}
+	open2 := expect(p, .LBrace, "to open the `catch` block")
+	handler := parse_block(p, {.RBrace})
+	close2 := expect(p, .RBrace, "to close the `catch` block")
+	cleanup: ^Expr
+	close3 := close2
+	cleanup_text := ""
+	if at(p, .Ident) && text(p, peek(p)) == "finally" && peek(p, 1).kind == .LBrace {
+		advance(p)
+		advance(p)
+		cleanup = parse_block(p, {.RBrace})
+		close3 = expect(p, .RBrace, "to close the `finally` block")
+		if b, isb := cleanup.v.(Block_E); isb && len(b.stmts) == 1 do cleanup_text = src_of(p, cleanup.span.lo, cleanup.span.hi)
+	}
+	param := name != "" ? name : "_"
+	if ty_text != "" do param = fmt.tprintf("%s: %s", param, ty_text)
+	// indentation of the `try` line, so the rewrite reads right before `zl fmt` runs
+	ls := kw.span.lo - p.base
+	for ls > 0 && p.src[ls - 1] != '\n' do ls -= 1
+	ind := p.src[ls:kw.span.lo - p.base]
+	fix := diag.Fix{title = "rewrite as `handle … with fn Fail.raise(e) … end end`", applicability = review ? .Review : .Machine}
+	head := cleanup != nil ? fmt.tprintf("ensure(=> %s) do\n%shandle", cleanup_text, ind) : "handle"
+	append(&fix.edits, diag.Edit{Span{kw.span.lo, open1.span.hi}, head})
+	append(&fix.edits, diag.Edit{Span{close1.span.lo, open2.span.hi}, fmt.tprintf("with\n%s    fn Fail.raise(%s)", ind, param)})
+	tail := fmt.tprintf("    end\n%send", ind)
+	if cleanup != nil do tail = fmt.tprintf("    end\n%send\n%send", ind, ind)
+	append(&fix.edits, diag.Edit{Span{close2.span.lo, close3.span.hi}, tail})
+	if cleanup == nil || cleanup_text != "" do append(&d.fixes, fix)
+	if review do diag.with_note(d, "the rewrite catches every error; narrow it with `fn Fail.raise(e: ErrorType)`")
+	cl := new(Clause)
+	cl.effect = "Fail"
+	cl.op = "raise"
+	cl.body = handler
+	cl.span = diag.span_join(close1.span, close2.span)
+	if name != "" {
+		pr := Param{name = name, span = close1.span}
+		if ty_text != "" {
+			te := new(Type_Expr)
+			te^ = Type_Expr{span = close1.span, v = Named_T{name = strings.clone(ty_text)}}
+			pr.ann = te
+		}
+		append(&cl.params, pr)
+		append(&cl.pats, new_pat(close1.span, Bind_P{name = name}))
+	} else {
+		append(&cl.params, Param{name = "$cp0", span = close1.span})
+		append(&cl.pats, new_pat(close1.span, Wild_P{}))
+	}
+	h := Handle_E{body = body}
+	append(&h.items, cl)
+	e := new_expr(diag.span_join(kw.span, close2.span), h)
+	if cleanup == nil do return e
+	// `finally`: ensure(=> cleanup) do <handle> end
+	clam := new_expr(cleanup.span, Lambda_E{body = cleanup})
+	blam := new_expr(e.span, Lambda_E{body = e, is_block = true})
+	c := Call_E{callee = new_expr(kw.span, Ident_E{name = "ensure"})}
+	append(&c.args, clam, blam)
+	return new_expr(diag.span_join(kw.span, close3.span), c)
 }

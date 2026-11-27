@@ -1,0 +1,37 @@
+-- try/catch/finally from JavaScript, Java and Kotlin, rewritten to handle … with Fail.raise.
+type ParseError
+    Bad(text: String)
+end
+
+fn parse(s: String) -> Int ! {Fail<ParseError>}
+    match s.toInt() with
+        Some(n) then n
+        None then fail(Bad(s))
+    end
+end
+
+fn main()
+    try {
+        print(parse("12"))
+        print(parse("x"))
+    } catch (e) {
+        print("failed: {e}")
+    }
+    try {
+        print(parse("y"))
+    } catch (ParseError e) {
+        print("typed: {e}")
+    } finally {
+        print("cleanup")
+    }
+    try {
+        print(parse("z"))
+    } catch {
+        print("no binding")
+    }
+    try {
+        print(parse("w"))
+    } catch (err: ParseError) {
+        print("kotlin: {err}")
+    }
+end
