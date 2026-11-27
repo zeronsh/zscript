@@ -1,0 +1,10 @@
+script: Hello, embedder, from C!
+welcome returned 24
+score(4) = 401
+script v2: HELLO, EMBEDDER, FROM C!
+score(4) after reload = 800
+broken reload errors: 1
+score(1) still = 200
+typed boundary: 2 {"code":"Z0940","message":"argument 1 of score must be Int (the host passed String)"}
+defect: 1 {"code":"Z0902","message":"division by zero","file":"script.zl","line":17,"col":5}
+after defect, score(2) = 400

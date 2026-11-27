@@ -180,6 +180,9 @@ error. Share changing state through a Ref:
 	{"Z0430", "capability not granted", `zl run --allow A,B runs a program only if every root effect main performs is in
 the list. The check is static (effects are exact), so nothing executes when it fails.
 Grant the effect or remove the code that needs it; zl sig shows which functions use it.`},
+	{"Z0940", "host call refused (embedding)", `zl_call checks arguments against the function's inferred parameter types before
+running anything: the host boundary is typed (spec §12.2). Pass the right zl_value tag,
+or check the signature with zl sig.`},
 	{"Z0501", "typed hole", `? (or ?name) is a hole: a placeholder the compiler type-checks around. It
 reports the type needed, the effects available, and values in scope that fit.
 Programs with holes still compile; reaching a hole at run time is a defect.`},

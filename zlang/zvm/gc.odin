@@ -208,16 +208,18 @@ gc_safepoint :: proc(vm: ^VM) {
 	gc_collect(vm)
 }
 
-gc_collect :: proc(vm: ^VM) {
-	top := top_of(vm)
-	// registers above the live window are dead: clear them so they can never be traced later
-	for i in top ..< vm.high_water do vm.regs[i] = UNIT
-	vm.high_water = top
-	for v in vm.regs[:top] do mark_val(v)
-	for &f in vm.frames do mark_frame(&f)
-	for prog in vm.programs do for v in prog.val_cache do mark_val(v)
-	mark_ptr(vm.root_caps)
-	mark_extra_roots(vm)
+gc_collect :: proc(current: ^VM) {
+	for vm in live_vms {
+		top := top_of(vm)
+		// registers above the live window are dead: clear them so they can never be traced later
+		for i in top ..< vm.high_water do vm.regs[i] = UNIT
+		vm.high_water = top
+		for v in vm.regs[:top] do mark_val(v)
+		for &f in vm.frames do mark_frame(&f)
+		for prog in vm.programs do for v in prog.val_cache do mark_val(v)
+		mark_ptr(vm.root_caps)
+		mark_extra_roots(vm)
+	}
 	for len(heap.marks) > 0 {
 		h := pop(&heap.marks)
 		trace(h)

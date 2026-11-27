@@ -5,3 +5,8 @@ cd "$(dirname "$0")"
 ODIN="${ODIN:-odin}"
 mkdir -p bin
 "$ODIN" build zlang/cli -out:bin/zl "-o:${OPT:-speed}" "$@"
+# the embedding library and the example C host (spec §12.3)
+"$ODIN" build zlang/embed -build-mode:shared -out:bin/libzl.so "-o:${OPT:-speed}"
+if command -v "${CC:-cc}" >/dev/null 2>&1; then
+  "${CC:-cc}" -Iinclude examples/embed/host.c -Lbin -lzl -Wl,-rpath,'$ORIGIN' -o bin/embed_host
+fi

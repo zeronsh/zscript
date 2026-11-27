@@ -28,6 +28,99 @@ Inst :: struct {
 	clauses:     [dynamic]Inst_Clause, // in source order; matched by op, then patterns
 	clause_caps: ^Caps,
 	native:      bool,
+	host:        Host_Fn, // embedding: a host-implemented effect
+	host_ctx:    rawptr,
+}
+
+// The embedding ABI's value (C layout): scalars and strings cross the boundary by value.
+Host_Tag :: enum i32 {
+	Unit,
+	Int,
+	Float,
+	Bool,
+	String,
+	Other, // any other value; `s` holds its `show` text
+}
+
+Host_Value :: struct {
+	tag: Host_Tag,
+	i:   i64,
+	f:   f64,
+	s:   cstring,
+}
+
+Host_Fn :: #type proc "c" (ctx: rawptr, op: cstring, args: [^]Host_Value, nargs: i32) -> Host_Value
+
+to_host :: proc(v: Val) -> Host_Value {
+	#partial switch v.tag {
+	case .Unit:  return Host_Value{tag = .Unit}
+	case .Int:   return Host_Value{tag = .Int, i = v.i}
+	case .Float: return Host_Value{tag = .Float, f = v.f}
+	case .Bool:  return Host_Value{tag = .Bool, i = v.b ? 1 : 0}
+	case .Str:   return Host_Value{tag = .String, s = strings.clone_to_cstring(as_str(v), context.temp_allocator)}
+	}
+	return Host_Value{tag = .Other, s = strings.clone_to_cstring(show(v), context.temp_allocator)}
+}
+
+from_host :: proc(h: Host_Value) -> Val {
+	switch h.tag {
+	case .Unit:  return UNIT
+	case .Int:   return vint(h.i)
+	case .Float: return vfloat(h.f)
+	case .Bool:  return vbool(h.i != 0)
+	case .String, .Other: return vstr(string(h.s))
+	}
+	return UNIT
+}
+
+// Registers a host-implemented effect: its operations call `fn` (spec §12.2).
+register_host_effect :: proc(vm: ^VM, effect: string, fn: Host_Fn, ctx: rawptr) {
+	heap.perm_mode = true
+	inst := gc_new(Inst, .Inst)
+	inst^ = Inst{effect = effect, native = true, host = fn, host_ctx = ctx}
+	vm.root_caps = push_cap(vm.root_caps, effect, inst)
+	heap.perm_mode = false
+}
+
+// Calls top-level fn `key` with arguments, as the main fiber.
+run_fn_args :: proc(vm: ^VM, key: string, args: []Val) -> (Val, bool) {
+	id, ok := vm.p.fn_ids[key]
+	if !ok {
+		fail(vm, "Z0910", "no function `%s`", key)
+		return UNIT, false
+	}
+	pr := resolve_fn(vm, vm.p.fns[id])
+	if len(args) != pr.nparams {
+		fail(vm, "Z0910", "`%s` takes %d argument(s), %d given", key, pr.nparams, len(args))
+		return UNIT, false
+	}
+	vm.sched = {}
+	vm.defect = nil
+	clear(&vm.frames) // a previous call may have ended in a defect mid-execution
+	vm.high_water = max(vm.high_water, 0)
+	s := &vm.sched
+	fb := new_fiber(vm, nil)
+	fb.is_main = true
+	fb.state = .Running
+	s.main = fb
+	s.current = fb
+	if !push_frame(vm, pr, nil, args, -1, vm.root_caps) do return UNIT, false
+	vm.frames[len(vm.frames) - 1].fiber_root = true
+	run(vm)
+	return s.main_result, vm.defect == nil
+}
+
+// All live VMs: they share the process heap, so a collection marks every VM's roots.
+live_vms: [dynamic]^VM
+
+vm_destroy :: proc(vm: ^VM) {
+	for x, i in live_vms {
+		if x == vm {
+			unordered_remove(&live_vms, i)
+			break
+		}
+	}
+	delete(vm.regs)
 }
 
 Frame :: struct {
@@ -159,6 +252,7 @@ STACK_REGS :: 1 << 20 // 16 MiB of registers; exceeding it is a defect, never co
 vm_init :: proc(vm: ^VM, p: ^Program) {
 	vm.p = p
 	load_slots(vm, p)
+	append(&live_vms, vm)
 	vm.regs = make([]Val, STACK_REGS)
 	vm.out = strings.builder_make()
 	vm.fuel = -1
@@ -802,6 +896,15 @@ perform :: proc(vm: ^VM, caps: ^Caps, effect, op: string, args: []Val, dest: int
 		return false
 	}
 	if inst.native && effect == "Async" do return native_async(vm, op, args, dest)
+	if inst.host != nil {
+		trace_effect(vm, effect, op, args)
+		hargs := make([]Host_Value, len(args), context.temp_allocator)
+		for a, i in args do hargs[i] = to_host(a)
+		r := inst.host(inst.host_ctx, strings.clone_to_cstring(op, context.temp_allocator), raw_data(hargs), i32(len(args)))
+		f := &vm.frames[len(vm.frames) - 1]
+		vm.regs[f.base + dest] = from_host(r)
+		return true
+	}
 	if inst.native {
 		v, ok := native_op(vm, effect, op, args)
 		if !ok do return false

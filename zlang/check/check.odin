@@ -565,7 +565,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 	store_init(&c.s)
 	c.level = 0
 	c.user_file = user_file
-	c.root_effects = ROOT_EFFECTS
+	if len(c.root_effects) == 0 do c.root_effects = ROOT_EFFECTS
 	register_builtins(c)
 	for d in c.sink.diags {
 		if d.severity == .Error && len(d.code) >= 3 && d.code[:3] == "Z01" do c.syntax_broken[d.file] = true

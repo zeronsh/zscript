@@ -4,6 +4,7 @@ package main
 
 import "../check"
 import "../diag"
+import "../driver"
 import "../format"
 import "../syntax"
 import "../t0"
@@ -17,7 +18,6 @@ import "core:strconv"
 import "core:strings"
 import "core:time"
 
-PRELUDE :: #load("../../std/prelude.zl", string)
 IDIOMS :: #load("../../docs/idioms.md", string)
 VERSION :: "0.2.0-bootstrap"
 
@@ -146,15 +146,7 @@ execute :: proc(s: ^Session, body: ^syntax.Expr, fuel: i64) -> Run_Result {
 	return r
 }
 
-Session :: struct {
-	program: ^zvm.Program,
-	user_module: ^syntax.Module,
-	sink:    diag.Sink,
-	checker: check.Checker,
-	modules: [dynamic]^syntax.Module,
-	user:    int,
-	json:    bool,
-}
+Session :: driver.Session
 
 main :: proc() {
 	// One growing arena for the whole process: the compiler and the T0 evaluator allocate
@@ -257,93 +249,9 @@ main :: proc() {
 }
 
 // Loads the prelude and `path`, parses and type-checks them.
-load :: proc(path: string, json: bool) -> (^Session, bool) {
-	s := new(Session)
-	s.json = json
-	data, err := os.read_entire_file(path, context.allocator)
-	if err != nil {
-		if json {
-			fmt.printf(`{{"error":"cannot read file","file":%q}}` + "\n", path)
-		} else {
-			fmt.eprintf("error: cannot read `%s`\n", path)
-		}
-		return s, false
-	}
-	pf := diag.add_source(&s.sink, "<prelude>", PRELUDE)
-	s.sink.current = pf
-	pm := new(syntax.Module)
-	pm^ = syntax.parse_module(PRELUDE, &s.sink, pf)
-	append(&s.modules, pm)
-	s.user = diag.add_source(&s.sink, path, string(data))
-	s.sink.current = s.user
-	um := new(syntax.Module)
-	um^ = syntax.parse_module(string(data), &s.sink, s.user)
-	loading := make(map[string]bool)
-	loaded := make(map[string]string) // absolute path → module prefix
-	load_imports(s, um, path, &loading, &loaded)
-	append(&s.modules, um)
-	s.user_module = um
-	s.checker.sink = &s.sink
-	check.check_program(&s.checker, s.modules[:], s.user)
-	return s, true
-}
+load :: driver.load
 
-// Loads every `alias = import("path")` of `m` (relative to `path`), dependencies first.
-// Each module's functions and values live under a prefix (`path.`); aliases map to it.
-load_imports :: proc(s: ^Session, m: ^syntax.Module, path: string, loading: ^map[string]bool, loaded: ^map[string]string) {
-	dir := filepath.dir(path)
-	for item in m.items {
-		l, ok := item.(^syntax.Let_S)
-		if !ok do continue
-		rel, isimp := check.import_path(l)
-		if !isimp do continue
-		file := strings.has_suffix(rel, ".zl") ? rel : fmt.tprintf("%s.zl", rel)
-		target := file
-		if !filepath.is_abs(file) do target, _ = filepath.join({dir, file})
-		abs, _ := filepath.abs(target)
-		prefix, done := loaded[abs]
-		if !done {
-			if loading[abs] {
-				s.sink.current = m.file
-				d := diag.error(&s.sink, "Z0233", l.value.span, "import cycle: `%s` is already being loaded", rel)
-				diag.with_help(d, "move the shared declarations into a third module both can import")
-				continue
-			}
-			data, err := os.read_entire_file(target, context.allocator)
-			if err != nil {
-				s.sink.current = m.file
-				diag.error(&s.sink, "Z0234", l.value.span, "cannot read module `%s` (looked for %s)", rel, target)
-				continue
-			}
-			loading[abs] = true
-			f := diag.add_source(&s.sink, target, string(data))
-			s.sink.current = f
-			mm := new(syntax.Module)
-			mm^ = syntax.parse_module(string(data), &s.sink, f)
-			prefix = fmt.aprintf("%s.", strings.trim_suffix(rel, ".zl"))
-			s.checker.file_prefix[f] = prefix
-			load_imports(s, mm, target, loading, loaded)
-			append(&s.modules, mm)
-			loading[abs] = false
-			loaded[abs] = prefix
-		}
-		al := s.checker.aliases[m.file]
-		if al == nil do al = make(map[string]string)
-		al[l.name] = prefix
-		s.checker.aliases[m.file] = al
-	}
-}
-
-print_diags :: proc(s: ^Session) {
-	b := strings.builder_make()
-	if s.json {
-		diag.render_json(&s.sink, &b)
-		fmt.print(strings.to_string(b))
-	} else {
-		diag.render_human(&s.sink, &b)
-		fmt.eprint(strings.to_string(b))
-	}
-}
+print_diags :: driver.print_diags
 
 cmd_check :: proc(args: []string, json: bool) -> int {
 	if len(args) < 1 {fmt.eprint(USAGE); return 2}
