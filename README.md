@@ -43,3 +43,22 @@ ODIN=odin ./build.sh
 ./bin/zl explain Z0307
 tests/run.sh
 ```
+
+## For agents
+
+The toolchain is built to be driven by agents (spec §13):
+
+- `zl idioms` prints the canonical style guide: one idiomatic form per construct.
+- `zl check --json` returns structured diagnostics with stable codes and exact fixes.
+- `?` holes ask the compiler what fits at that point.
+- `zl sig` shows every inferred signature, including effects, which are the code's exact authority.
+- `zl diff --git HEAD file.zl` reviews what new authority a change grants.
+- `zl run --allow Console --fuel N` runs untrusted code safely.
+
+Agents can also call the toolchain as an MCP server:
+
+```
+claude mcp add zl -- /path/to/zscript/bin/zl mcp
+```
+
+Its tools are `zl_check`, `zl_sig`, `zl_run`, `zl_test`, `zl_type`, `zl_fmt`, `zl_diff`, `zl_explain` and `zl_idioms`. Each accepts a file `path` or inline `source`.

@@ -34,6 +34,7 @@ usage:
   zl diff  <old.zl> <new.zl> | <file.zl> --git REV
                                            signature and authority (effects) changes, for review
   zl fmt   <file.zl>… [--check|--stdout]   rewrite in the canonical layout (no options, idempotent)
+  zl mcp                                   Model Context Protocol server on stdio (tools for agents)
   zl explain <CODE>                        explanation and idiomatic fix for a diagnostic code
   zl codes [--json]                        list every diagnostic code
   zl idioms                                the canonical style guide (one way to do each thing)
@@ -239,6 +240,8 @@ main :: proc() {
 		os.exit(cmd_codes(json))
 	case "diff":
 		os.exit(cmd_diff(positional[:], json))
+	case "mcp":
+		os.exit(cmd_mcp())
 	case "fmt":
 		os.exit(cmd_fmt(positional[:], slice.contains(args, "--check"), slice.contains(args, "--stdout")))
 	case "idioms":

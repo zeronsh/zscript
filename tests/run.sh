@@ -42,6 +42,10 @@ done
 for f in examples/*.zl; do
   if [[ "$($ZL run "$f" 2>&1)" == "$($ZL run "$f" --engine t0 2>&1)" ]]; then pass=$((pass+1)); echo "PASS $f (vm == t0)"; else fail=$((fail+1)); echo "FAIL $f (vm != t0)"; fi
 done
+# MCP server: a scripted JSON-RPC session must list the tools and run code
+mcp_out=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"zl_run","arguments":{"source":"fn main()\n    print(6 * 7)\nend\n"}}}' | $ZL mcp)
+if grep -q '"zl_check"' <<<"$mcp_out" && grep -q '42' <<<"$mcp_out"; then pass=$((pass+1)); echo "PASS zl mcp session"; else fail=$((fail+1)); echo "FAIL zl mcp session"; echo "$mcp_out" | head -5; fi
+
 # the repo's own Zlang is canonical, and formatting is idempotent
 for f in std/prelude.zl examples/*.zl tests/run/*.zl tests/run/*/*.zl; do
   if $ZL fmt "$f" --check >/dev/null; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $f (not canonical: zl fmt $f)"; fi
