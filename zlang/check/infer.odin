@@ -22,7 +22,22 @@ infer_inner :: proc(c: ^Checker, e: ^syntax.Expr, expected: Type_Id) -> Type_Id 
 	s := &c.s
 	switch &v in e.v {
 	case syntax.Int_E:
-		return s.t_int
+		// an `Int`, or a `Float` where the context needs one (Go's untyped constants, Swift's
+		// literals): decided now when the expected type is known, else when the component is
+		// (solve_num_constraints)
+		if expected != 0 {
+			if en := node(s, expected); en.kind == .Con {
+				if en.name == "Float" {
+					e.v = syntax.Float_E{value = f64(v.value)}
+					return s.t_float
+				}
+				return s.t_int
+			}
+		}
+		t := new_var(s, c.level)
+		s.nodes[t].lit = true
+		append(&c.num_cs, Num_C{t, e.span, .Lit, c.cur_file, e, c.cur_decl})
+		return t
 	case syntax.Float_E:
 		return s.t_float
 	case syntax.Str_E:
@@ -1029,7 +1044,9 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 		}
 		// `T.f(args)`: a static function of type `T` (also when `T` names its constructor,
 		// as in `type Semaphore  Semaphore(...) end` with `fn Semaphore.new`)
-		if id, ok := cv.object.v.(syntax.Ident_E); ok && is_upper(id.name) && (!(id.name in c.ctor_names) || fmt.tprintf("%s.%s", id.name, cv.name) in c.globals) {
+		// (a constructor's name may already be its full key, `Option.None`, when the component
+		// is inferred a second time)
+		if id, ok := cv.object.v.(syntax.Ident_E); ok && is_upper(id.name) && (!(id.name in c.ctor_names || id.name in c.ctors) || fmt.tprintf("%s.%s", id.name, cv.name) in c.globals) {
 			if ei, isfx := c.effects[id.name]; isfx {
 				if _, is_op := ei.ops[cv.name]; is_op || !(fmt.tprintf("%s.%s", id.name, cv.name) in c.globals) {
 					v.kind = .Op
@@ -1040,6 +1057,25 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 				// otherwise a static library function on the effect, e.g. `Async.scope`
 			}
 			key := fmt.tprintf("%s.%s", id.name, cv.name)
+			if (key == "Json.stringify" || key == "Json.parse") && len(v.args) == 1 {
+				// `JSON.stringify(todos)`, `back: List<Todo> = JSON.parse(text)` (JavaScript): a
+				// value that isn't `Json` is encoded with `Json.encode`, and text is decoded into
+				// the type the context names with `Json.decode`
+				other := ""
+				if key == "Json.stringify" {
+					an := node(s, infer(c, v.args[0]))
+					if (an.kind == .Con && an.name != "Json") || an.kind == .Record do other = "encode"
+				} else if expected != 0 {
+					en := node(s, expected)
+					if (en.kind == .Con && en.name != "Json") || en.kind == .Record do other = "decode"
+				}
+				if other != "" {
+					d := rerr(c, "Z0301", cv.name_span, other == "encode" ? "`Json.stringify` prints a `Json` value; any other value is written with `Json.encode`" : "`Json.parse` gives a `Json` value; text is read into a type with `Json.decode`")
+					diag.with_fix(d, fmt.tprintf("write `Json.%s`", other), cv.name_span, other, .Machine)
+					cv.name = other
+					return infer_call(c, e, v, expected)
+				}
+			}
 			if key == "Async.all" && len(v.args) == 1 {
 				if rec, isrec := v.args[0].v.(syntax.Record_E); isrec && rec.spread == nil && len(rec.fields) > 0 {
 					return infer_all_record(c, e, rec)
@@ -1204,6 +1240,12 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 	// 1. field of a record
 	if on.kind == .Record {
 		if _, ok := row_find(s, on.a, f.name); ok do return 0, false
+	}
+	if on.kind == .Var && on.lit {
+		// a method of an integer literal's value (`1.toString()`, `n.times`): it is an `Int`,
+		// as it would be by default, now that a method needs to know
+		unify(s, ot, s.t_int)
+		on = node(s, ot)
 	}
 	target := ""
 	if on.kind == .Record {

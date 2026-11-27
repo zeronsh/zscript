@@ -1,0 +1,14 @@
+-- expect-codes: Z0131
+-- A presence test doesn't narrow: after `if user != None` the name is still an Option, so
+-- reading a field through it is Z0131 with the refining `match` as the fix.
+type User = { name: String }
+
+fn main()
+    user = [{ name: "ada" }].find(u => u.name == "ada")
+    if user != None then
+        print(user.name)
+    end
+    if user != None then
+        print("present")
+    end
+end

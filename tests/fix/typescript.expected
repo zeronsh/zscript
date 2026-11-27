@@ -1,0 +1,39 @@
+type Todo
+    id: Float
+    title: String
+    done: Bool
+end
+
+fn summarize(todos: List<Todo>) -> String
+    open = todos.filter(t => not t.done)
+    "{open.len()} of {todos.len()} open"
+end
+
+fn main()
+    todos: List<Todo> = [
+        { id: 1, title: "write spec", done: true },
+        { id: 2, title: "build vm", done: false },
+        { id: 3, title: "ship", done: false },
+    ]
+    print(summarize(todos))
+    titles = todos.map(t => t.title.upper()).join(", ")
+    print(titles)
+    doneCount = 0
+    todos.each do |t|
+        if (t.done) then
+            doneCount = doneCount + 1
+            continue()
+        end
+        print("- {t.title}")
+    end
+    print("done: {doneCount}")
+    json = Json.encode(todos)
+    back: List<Todo> = Json.decode(json)
+    print(back[0].title)
+    first = todos.find(t => t.id == 2)
+    match first with
+        Some(first) then
+            print(first.title)
+        None then ()
+    end
+end

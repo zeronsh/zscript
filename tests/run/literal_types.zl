@@ -1,0 +1,26 @@
+-- An integer literal is an `Int`, or a `Float` where the context needs one (spec §3.2, register
+-- 121): a running total started at `0`, a mixed list, a record field, an annotated binding.
+-- Nothing else changes: with no `Float` around a literal is an `Int` (`fn inc(x) x + 1` takes
+-- `Int`s), a method on one makes it an `Int`, and `1 + "two"` is still a type error.
+type Price = { label: String, amount: Float }
+
+fn inc(x) x + 1 end
+
+fn main()
+    total = 0
+    [1.5, 2.25].each do |p| total = total + p end
+    print(total)
+    print([1, 2.5, 3])
+    print(1 + 2.5)
+    p: Price = { label: "tea", amount: 3 }
+    print(p)
+    half: Float = 7 / 2
+    print(half)
+    print(10 / 4)
+    print(inc(4))
+    print(5.toString().len())
+    -- a constructor value as a receiver, in a component inferred twice (`f` resolves late)
+    f = x => x.len()
+    print(f("abc"))
+    print(None.orElse(Some(2)))
+end

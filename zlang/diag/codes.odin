@@ -187,6 +187,16 @@ With nothing after it, call the function directly: withFile(path) do |f| ... end
 	{"Z0129", "map literal in braces", `A map literal is written with brackets: ["ann": 3, "bob": 9], and [:] is the
 empty map. Braces hold a record, whose field names are unquoted: { name: "Ada", age: 36 }.
 A key may be any expression: [user.id: user].`},
+	{"Z0130", "foreign type syntax", `Zlang's types have their own names: String, Int, Float, Bool, () for no value,
+List<T>, Map<K, V>, Set<T>. A list type is List<Todo>, not Todo[]. A lowercase name
+in a type is a type variable (fn first(xs: List<a>) -> a), so string would mean
+"any type" there; the fix writes the Zlang name.`},
+	{"Z0131", "test without narrowing", `Comparing an Option with None doesn't change its type: after if user != None, user
+is still an Option<User>. A match rebinds the name to the value inside (refinement):
+    match user with
+        Some(user) then print(user.name)
+        None then ()
+    end`},
 	{"Z0453", "main returns a value", `main returns Unit, or an Int that becomes the process's exit status (spec
 §20.1). It may also raise: an error that reaches the top is printed to stderr
 and the exit status is 1.

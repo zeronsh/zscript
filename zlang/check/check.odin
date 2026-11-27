@@ -89,6 +89,7 @@ Num_Kind :: enum u8 {
 	Num,    // Int or Float
 	Ord,    // Int, Float or String
 	Concat, // String or List<_>
+	Lit,    // an integer literal: Int, or Float where the context needs one (`total = 0` … `total + 2.5`)
 }
 
 Num_C :: struct {
@@ -1769,11 +1770,37 @@ infer_scc_pass :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int) {
 // Applies numeric defaulting (unresolved → Int) and validates operator constraints.
 @(private)
 solve_num_constraints :: proc(c: ^Checker) {
+	// integer literals first: one nothing made a `Float` is an `Int` (so `fn inc(x) x + 1`
+	// stays on `Int`s, as it always was), and one that became a `Float` is written as one
+	// (`0` → `0.0`) for the engines
 	for nc in c.num_cs {
+		if nc.kind != .Lit do continue
 		t := resolve(&c.s, nc.ty)
 		nd := c.s.nodes[t]
 		if nd.kind == .Var {
-			switch nc.kind {
+			unify(&c.s, t, c.s.t_int)
+			continue
+		}
+		if nd.kind == .Con && nd.name == "Float" {
+			if lit, is_int := nc.expr.v.(syntax.Int_E); is_int do nc.expr.v = syntax.Float_E{value = f64(lit.value)}
+			continue
+		}
+		if nd.kind == .Error || (nd.kind == .Con && nd.name == "Int") do continue
+		// `1 + "two"`: the arithmetic reports it (Z0305, with its fix), once
+		reported := false
+		for other in c.num_cs do if other.kind == .Num && resolve(&c.s, other.ty) == t do reported = true
+		if reported do continue
+		saved := c.sink.current
+		c.sink.current = nc.file
+		err(c, "Z0301", nc.span, "type mismatch: this integer is used as a `%s`", type_string(&c.s, t))
+		c.sink.current = saved
+	}
+	for nc in c.num_cs {
+		if nc.kind == .Lit do continue
+		t := resolve(&c.s, nc.ty)
+		nd := c.s.nodes[t]
+		if nd.kind == .Var {
+			#partial switch nc.kind {
 			case .Num:
 				if generic_arith(c, nc, t) do continue
 				unify(&c.s, t, c.s.t_int)
@@ -1788,7 +1815,7 @@ solve_num_constraints :: proc(c: ^Checker) {
 		if nc.kind == .Num && name != "Int" && name != "Float" && name != "" && nc.expr != nil {
 			if operator_call(c, nc, t, name) do continue
 		}
-		switch nc.kind {
+		#partial switch nc.kind {
 		case .Num:    ok = name == "Int" || name == "Float"
 		case .Ord:    ok = nd.kind != .Fun
 		case .Concat: ok = name == "String" || name == "List"
@@ -1797,7 +1824,7 @@ solve_num_constraints :: proc(c: ^Checker) {
 			saved := c.sink.current
 			c.sink.current = nc.file
 			ts := type_string(&c.s, t)
-			switch nc.kind {
+			#partial switch nc.kind {
 			case .Num:
 				d := err(c, "Z0305", nc.span, "arithmetic needs `Int` or `Float`, found `%s`", ts)
 				if name == "Time" || name == "Instant" {

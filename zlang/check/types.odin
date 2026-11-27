@@ -23,6 +23,7 @@ GENERIC :: max(u32)
 Node :: struct {
 	kind:   Kind,
 	is_row: bool,
+	lit:    bool,     // Var: an integer literal's type (Int unless something makes it Float)
 	level:  u32,      // Var: binding level (GENERIC once generalized)
 	link:   Type_Id,  // Var: bound target, 0 if unbound
 	name:   string,   // Con name / Row_Ext label
@@ -185,8 +186,15 @@ occurs_adjust :: proc(s: ^Store, v: Type_Id, t: Type_Id, level: u32) -> bool {
 @(private)
 bind :: proc(s: ^Store, v, t: Type_Id) -> bool {
 	vn := &s.nodes[v]
+	if vn.lit {
+		// an integer literal is an `Int` or a `Float`, nothing else
+		tn := s.nodes[t]
+		if tn.kind != .Var && tn.kind != .Error && !(tn.kind == .Con && (tn.name == "Int" || tn.name == "Float")) do return false
+	}
 	if occurs_adjust(s, v, t, vn.level) do return false
 	s.nodes[v].link = t
+	// a literal's variable joined to another variable makes that one a literal's too
+	if vn.lit && s.nodes[t].kind == .Var do s.nodes[t].lit = true
 	return true
 }
 

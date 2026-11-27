@@ -162,7 +162,9 @@ write_type :: proc(b: ^strings.Builder, s: ^Store, t: Type_Id, n: ^Namer) {
 	case .Error:
 		strings.write_string(b, "<error>")
 	case .Var:
-		strings.write_string(b, var_name(n, s, t))
+		// an integer literal's type: `Int` unless something makes it a `Float`
+		if nd.lit do strings.write_string(b, "Int")
+		else do strings.write_string(b, var_name(n, s, t))
 	case .Con:
 		if nd.name == "Handler" && len(nd.args) == 2 {
 			// a handler value: `Handler<Database>` (its record of operations is an implementation detail)

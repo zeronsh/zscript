@@ -1,0 +1,37 @@
+interface Todo {
+  id: number;
+  title: string;
+  done: boolean;
+}
+
+function summarize(todos: Todo[]): string {
+  const open = todos.filter(t => !t.done);
+  return `${open.length} of ${todos.length} open`;
+}
+
+function main() {
+  const todos: Todo[] = [
+    { id: 1, title: "write spec", done: true },
+    { id: 2, title: "build vm", done: false },
+    { id: 3, title: "ship", done: false },
+  ];
+  console.log(summarize(todos));
+  const titles = todos.map(t => t.title.toUpperCase()).join(", ");
+  console.log(titles);
+  let doneCount = 0;
+  for (const t of todos) {
+    if (t.done) {
+      doneCount++;
+      continue;
+    }
+    console.log(`- ${t.title}`);
+  }
+  console.log(`done: ${doneCount}`);
+  const json = JSON.stringify(todos);
+  const back: Todo[] = JSON.parse(json);
+  console.log(back[0].title);
+  const first = todos.find(t => t.id === 2);
+  if (first !== undefined) {
+    console.log(first.title);
+  }
+}

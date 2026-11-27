@@ -173,8 +173,17 @@ parse_item :: proc(p: ^Parser) -> (Item, bool) {
 			// `it("adds", () => { … })` (Jest, Mocha, Vitest)
 			if jest_block_ahead(p) do return jest_test(p, ""), true
 		}
-		if (text(p, t) == "struct" || text(p, t) == "class" || text(p, t) == "record") && peek(p, 1).kind == .Upper && peek(p, 2).kind == .LBrace {
-			// Rust's, C's, Swift's `struct Person { name: String }`
+		if text(p, t) == "export" && peek(p, 1).kind == .Ident && (text(p, peek(p, 1)) == "interface" || text(p, peek(p, 1)) == "function" || text(p, peek(p, 1)) == "const") {
+			// TypeScript's `export`: every top-level name of a Zlang module is visible to an
+			// importer
+			d := diag.error(p.sink, "Z0111", t.span, "Zlang has no `export`: a module's top-level names are what it exports")
+			diag.with_fix(d, "remove `export`", Span{t.span.lo, peek(p, 1).span.lo}, "")
+			advance(p)
+			return parse_item(p)
+		}
+		if (text(p, t) == "struct" || text(p, t) == "class" || text(p, t) == "record" || text(p, t) == "interface") && peek(p, 1).kind == .Upper && peek(p, 2).kind == .LBrace {
+			// Rust's, C's, Swift's `struct Person { name: String }`; TypeScript's
+			// `interface Todo { id: number; title: string }`
 			kw := advance(p)
 			n := advance(p)
 			td := new(Type_Decl)
@@ -938,6 +947,17 @@ foreign_statement :: proc(p: ^Parser) -> bool {
 			d := diag.error(p.sink, "Z0111", t.span, "functions are declared with `fn`, not `%s`", w)
 			diag.with_fix(d, "use `fn`", t.span, "fn")
 			p.toks[p.pos].kind = .Fn
+			return false
+		}
+	case "continue", "break":
+		// a bare `continue` (every C-family language, Python): Zlang's are calls of the loop's
+		// effects, `continue()`
+		if n1.kind == .Newline || n1.kind == .EOF || n1.kind == .End || n1.kind == .RBrace || n1.kind == .Else {
+			d := diag.error(p.sink, "Z0111", t.span, "`%s` is called in Zlang: `%s()`", w, w)
+			diag.with_fix(d, fmt.tprintf("write `%s()`", w), Span{t.span.hi, t.span.hi}, "()", .Machine)
+			// re-read as the call
+			at_end := Span{t.span.hi, t.span.hi}
+			inject_at(&p.toks, p.pos + 1, Token{kind = .LParen, span = at_end}, Token{kind = .RParen, span = at_end})
 			return false
 		}
 	case "return":
@@ -1952,7 +1972,10 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 		switch w {
 		case "null", "nil", "undefined", "None_":
 			d := diag.error(p.sink, "Z0111", t.span, "Zlang has no `%s`: absence is `None` (of type `Option<T>`)", w)
-			diag.with_fix(d, "use `None`", t.span, "None", .Review)
+			// compared with (`x != null`) it is exactly `None`; as a value it may change a type
+			prev := p.pos > 0 ? p.toks[p.pos - 1].kind : .EOF
+			compared := prev == .Eq || prev == .Neq || peek(p, 1).kind == .Eq || peek(p, 1).kind == .Neq
+			diag.with_fix(d, "use `None`", t.span, "None", compared ? .Machine : .Review)
 		case "this":
 			d := diag.error(p.sink, "Z0111", t.span, "Zlang has no `this`; methods take the value as their first parameter (`fn Point.norm(p) ... end`)")
 			_ = d
@@ -2275,7 +2298,89 @@ parse_if :: proc(p: ^Parser) -> ^Expr {
 		}
 	}
 	e := expect(p, .End, "to close the `if`")
+	if m := narrowing_if(p, start, cond, then_b, else_b, e); m != nil do return m
 	return new_expr(diag.span_join(start.span, e.span), If_E{cond = cond, then_b = then_b, else_b = else_b})
+}
+
+// `if x != None then … x.title … end` (TypeScript's and Kotlin's narrowing, `!= null`): the
+// test doesn't make `x` a value in Zlang, a `match` does, rebinding it (refinement, spec
+// §2.3). Only when the body reads something an `Option` doesn't have (`x.title`), so a
+// presence test that just compares stays as it is. Nil when it isn't one.
+@(private)
+narrowing_if :: proc(p: ^Parser, start: Token, cond, then_b, else_b: ^Expr, close: Token) -> ^Expr {
+	name := ""
+	is_none :: proc(x: ^Expr) -> bool {
+		id, ok := x.v.(Ident_E)
+		return ok && (id.name == "None" || id.name == "null" || id.name == "undefined" || id.name == "nil")
+	}
+	local :: proc(x: ^Expr) -> string {
+		if id, ok := x.v.(Ident_E); ok && len(id.name) > 0 && id.name[0] >= 'a' && id.name[0] <= 'z' && id.name != "null" && id.name != "undefined" && id.name != "nil" do return id.name
+		return ""
+	}
+	#partial switch v in cond.v {
+	case Binary_E:
+		if v.op == .Neq && is_none(v.rhs) do name = local(v.lhs)
+		if v.op == .Neq && is_none(v.lhs) do name = local(v.rhs)
+	case Call_E:
+		if f, isf := v.callee.v.(Field_E); isf && f.name == "isSome" && len(v.args) == 0 do name = local(f.object)
+	}
+	if name == "" do return nil
+	// does the body read the value (`name.field`, not an Option method)?
+	body := p.src[then_b.span.lo - p.base:then_b.span.hi - p.base]
+	reads := false
+	for i := 0; i + len(name) + 1 < len(body); i += 1 {
+		if !strings.has_prefix(body[i:], name) || body[i + len(name)] != '.' do continue
+		if i > 0 && (is_ident_byte(body[i - 1]) || body[i - 1] == '.') do continue
+		j := i + len(name) + 1
+		k := j
+		for k < len(body) && is_ident_byte(body[k]) do k += 1
+		switch body[j:k] {
+		case "", "map", "andThen", "unwrapOr", "unwrap", "expect", "isSome", "isNone", "orElse", "okOr", "orFail":
+		case: reads = true
+		}
+	}
+	if !reads do return nil
+	span := diag.span_join(start.span, close.span)
+	d := diag.error(p.sink, "Z0131", span, "`%s` is still an `Option` after this test: a `match` makes it the value", name)
+	diag.with_help(d, "`match %s with Some(%s) then … end` rebinds `%s` to the value inside (refinement)", name, name, name)
+	ls := start.span.lo - p.base
+	for ls > 0 && p.src[ls - 1] != '\n' do ls -= 1
+	indent := p.src[ls:start.span.lo - p.base]
+	f := diag.Fix{title = fmt.tprintf("write `match %s with Some(%s) then … None then … end`", name, name), applicability = .Machine}
+	// the header up to `then` becomes the match and its first arm
+	then_tok := then_b.span.lo
+	hdr_hi := cond.span.hi
+	for q := int(cond.span.hi - p.base); q < len(p.src) && q < int(then_tok - p.base); q += 1 {
+		if strings.has_prefix(p.src[q:], "then") {
+			hdr_hi = u32(q + 4) + p.base
+			break
+		}
+	}
+	append(&f.edits, diag.Edit{Span{start.span.lo, hdr_hi}, fmt.tprintf("match %s with\n%s    Some(%s) then", name, indent, name)})
+	m := Match_E{scrutinee = new_expr(cond.span, Ident_E{name = name})}
+	some := Ctor_P{name = "Some"}
+	append(&some.args, new_pat(cond.span, Bind_P{name = name}))
+	append(&m.arms, Arm{pat = new_pat(cond.span, some), body = then_b})
+	if else_b != nil {
+		// `else` becomes the `None` arm
+		for q := int(then_b.span.hi - p.base); q < len(p.src) && q < int(else_b.span.lo - p.base); q += 1 {
+			if strings.has_prefix(p.src[q:], "else") {
+				append(&f.edits, diag.Edit{Span{u32(q) + p.base, u32(q + 4) + p.base}, "None then"})
+				break
+			}
+		}
+		append(&m.arms, Arm{pat = new_pat(cond.span, Ctor_P{name = "None"}), body = else_b})
+	} else {
+		append(&f.edits, diag.Edit{Span{close.span.lo, close.span.lo}, fmt.tprintf("    None then ()\n%s", indent)})
+		append(&m.arms, Arm{pat = new_pat(cond.span, Ctor_P{name = "None"}), body = new_expr(close.span, Unit_E{})})
+	}
+	append(&d.fixes, f)
+	return new_expr(span, m)
+}
+
+@(private)
+is_ident_byte :: proc(b: u8) -> bool {
+	return b == '_' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
 }
 
 // Parses `if cond then ... [else ...]` where the final `end` closes the whole chain.
@@ -2483,6 +2588,7 @@ parse_string_lit :: proc(p: ^Parser, t: Token) -> ^Expr {
 		return new_expr(t.span, Str_E{value = ""})
 	}
 	inner_off := t.span.lo + 1
+	template := raw[0] == '`'
 	raw = raw[1:len(raw) - 1]
 	parts: [dynamic]^Expr
 	b := strings.builder_make()
@@ -2490,16 +2596,33 @@ parse_string_lit :: proc(p: ^Parser, t: Token) -> ^Expr {
 	i := 0
 	for i < len(raw) {
 		c := raw[i]
+		if template {
+			// a template literal (reported by the lexer): `${…}` holes, every other
+			// character as written
+			if c == '\\' && i + 1 < len(raw) && raw[i + 1] == '`' {
+				strings.write_byte(&b, '`')
+				i += 2
+				continue
+			}
+			if c == '$' && i + 1 < len(raw) && raw[i + 1] == '{' {
+				i += 1 // the hole is read below, from its `{`
+				c = '{'
+			} else if c == '{' || c == '"' {
+				strings.write_byte(&b, c)
+				i += 1
+				continue
+			}
+		}
 		if c == '\\' {
 			i += decode_escape(p, raw, i, &b, inner_off)
 			continue
 		}
-		if c == '{' && !brace_opens_hole(raw, i) {
+		if c == '{' && !template && !brace_opens_hole(raw, i) {
 			strings.write_byte(&b, '{') // a literal brace (lexer.odin, brace_opens_hole)
 			i += 1
 			continue
 		}
-		if c == '{' && i + 1 < len(raw) && raw[i + 1] == '{' {
+		if c == '{' && !template && i + 1 < len(raw) && raw[i + 1] == '{' {
 			// Python's and C#'s doubled brace: Zlang has one way, `\{`
 			d := diag.error(p.sink, "Z0126", Span{inner_off + u32(i), inner_off + u32(i + 2)}, "a literal brace is written `\\{` in Zlang")
 			diag.with_fix(d, "write `\\{`", Span{inner_off + u32(i), inner_off + u32(i + 2)}, "\\{")
@@ -2714,7 +2837,113 @@ parse_pattern1 :: proc(p: ^Parser) -> ^Pattern {
 // ---------------------------------------------------------------- type syntax
 
 parse_type :: proc(p: ^Parser) -> ^Type_Expr {
+	te := parse_type_base(p)
+	// `Todo[]` (TypeScript, Java, C#): a list
+	for at(p, .LBracket) && peek(p, 1).kind == .RBracket {
+		advance(p)
+		close := advance(p)
+		inner := p.src[te.span.lo - p.base:te.span.hi - p.base]
+		span := diag.span_join(te.span, close.span)
+		d := diag.error(p.sink, "Z0130", span, "a list type is written `List<%s>`", inner)
+		diag.with_fix(d, fmt.tprintf("write `List<%s>`", inner), span, fmt.tprintf("List<%s>", inner), .Machine)
+		n := Named_T{name = "List"}
+		append(&n.args, te)
+		lt := new(Type_Expr)
+		lt^ = Type_Expr{span = span, v = n}
+		te = lt
+	}
+	return te
+}
+
+// A named type at the cursor (`Name`, `Name<Args>`, `mod.Name`, `Name[Ctors]`); `name`
+// overrides the written name (a foreign one, already reported).
+@(private)
+parse_named_type :: proc(p: ^Parser, name: string) -> ^Type_Expr {
 	t := peek(p)
+	qualified := t.kind == .Ident && peek(p, 1).kind == .Dot && peek(p, 2).kind == .Upper
+	advance(p)
+	n := Named_T{name = name != "" ? name : text(p, t)}
+	end_span := t.span
+	if qualified {
+		// `net.Error`: a type of the module imported as `net` (spec §20.6)
+		advance(p)
+		u := advance(p)
+		n.name = fmt.aprintf("%s.%s", text(p, t), text(p, u))
+		end_span = u.span
+	}
+	if accept(p, .Lt) {
+		for !at(p, .Gt) && !at(p, .EOF) {
+			append(&n.args, parse_type(p))
+			// `Fail<A | B>` lists the members of an error union (the form `zl sig` prints)
+			if !accept(p, .Comma) && !accept(p, .Pipe) do break
+		}
+		end_span = expect(p, .Gt, "to close the type arguments").span
+	}
+	if at(p, .LBracket) && peek(p, 1).kind != .RBracket { // `T[]` is a list (parse_type)
+		advance(p)
+		// a restricted constructor set: only these constructors (spec §5.3)
+		for at(p, .Upper) {
+			append(&n.ctors, text(p, advance(p)))
+			if !accept(p, .Pipe) && !accept(p, .Comma) do break
+		}
+		end_span = expect(p, .RBracket, "to close the constructor set (`UserError[InvalidId | UserNotFound]`)").span
+	}
+	te := new(Type_Expr)
+	te^ = Type_Expr{span = diag.span_join(t.span, end_span), v = n}
+	return te
+}
+
+// Other languages' names for Zlang's types (`string`, `number`, `Array`, `HashMap`).
+@(private)
+foreign_type_name :: proc(w: string) -> string {
+	switch w {
+	case "Array", "Vec", "ArrayList", "list", "Sequence", "IList", "ReadonlyArray": return "List"
+	case "HashMap", "Dictionary", "dict", "Dict", "Record", "TreeMap", "BTreeMap", "IDictionary": return "Map"
+	case "HashSet", "TreeSet", "BTreeSet", "set": return "Set"
+	case "void", "None", "Void", "nil": return "()"
+	}
+	m := foreign_prim(w)
+	return m == w ? "" : m
+}
+
+@(private)
+parse_type_base :: proc(p: ^Parser) -> ^Type_Expr {
+	t := peek(p)
+	if t.kind == .Ident || t.kind == .Upper {
+		// `string`, `number`, `Array<T>`, `HashMap<K, V>`: Zlang's own names (a lowercase
+		// type name is a type variable, so `string` would silently mean "any type")
+		w := text(p, t)
+		if zl := foreign_type_name(w); zl != "" && !(t.kind == .Ident && peek(p, 1).kind == .Dot) {
+			d := diag.error(p.sink, "Z0130", t.span, "Zlang's name for `%s` is `%s`", w, zl)
+			diag.with_fix(d, fmt.tprintf("write `%s`", zl), t.span, zl, .Machine)
+			if zl == "()" {
+				advance(p)
+				te := new(Type_Expr)
+				te^ = Type_Expr{span = t.span, v = Unit_T{}}
+				return te
+			}
+			if t.kind == .Ident {
+				// read the rest as the named type it is
+				advance(p)
+				n := Named_T{name = zl}
+				end_span := t.span
+				if accept(p, .Lt) {
+					for !at(p, .Gt) && !at(p, .EOF) {
+						append(&n.args, parse_type(p))
+						if !accept(p, .Comma) do break
+					}
+					end_span = expect(p, .Gt, "to close the type arguments").span
+				}
+				te := new(Type_Expr)
+				te^ = Type_Expr{span = diag.span_join(t.span, end_span), v = n}
+				return te
+			}
+			p.toks[p.pos].kind = .Upper
+			// an Upper foreign name continues below with its Zlang name
+			res := parse_named_type(p, zl)
+			return res
+		}
+	}
 	qualified := t.kind == .Ident && peek(p, 1).kind == .Dot && peek(p, 2).kind == .Upper
 	#partial switch t.kind {
 	case .Upper, .Ident:
@@ -2724,35 +2953,7 @@ parse_type :: proc(p: ^Parser) -> ^Type_Expr {
 			te^ = Type_Expr{span = t.span, v = Var_T{name = text(p, t)}}
 			return te
 		}
-		advance(p)
-		n := Named_T{name = text(p, t)}
-		end_span := t.span
-		if qualified {
-			// `net.Error`: a type of the module imported as `net` (spec §20.6)
-			advance(p)
-			u := advance(p)
-			n.name = fmt.aprintf("%s.%s", text(p, t), text(p, u))
-			end_span = u.span
-		}
-		if accept(p, .Lt) {
-			for !at(p, .Gt) && !at(p, .EOF) {
-				append(&n.args, parse_type(p))
-				// `Fail<A | B>` lists the members of an error union (the form `zl sig` prints)
-				if !accept(p, .Comma) && !accept(p, .Pipe) do break
-			}
-			end_span = expect(p, .Gt, "to close the type arguments").span
-		}
-		if accept(p, .LBracket) {
-			// a restricted constructor set: only these constructors (spec §5.3)
-			for at(p, .Upper) {
-				append(&n.ctors, text(p, advance(p)))
-				if !accept(p, .Pipe) && !accept(p, .Comma) do break
-			}
-			end_span = expect(p, .RBracket, "to close the constructor set (`UserError[InvalidId | UserNotFound]`)").span
-		}
-		te := new(Type_Expr)
-		te^ = Type_Expr{span = diag.span_join(t.span, end_span), v = n}
-		return te
+		return parse_named_type(p, "")
 	case .LParen:
 		advance(p)
 		params: [dynamic]^Type_Expr

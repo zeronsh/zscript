@@ -309,6 +309,76 @@ lex_string :: proc(l: ^Lexer) {
 	push(l, .String, start, l.pos)
 }
 
+// A template literal (JavaScript): `` `total: ${n}` `` is the string `"total: {n}"`. Read as
+// one string token (the parser decodes its `${…}` holes), with the fix to Zlang's spelling:
+// `"` escaped, a literal `{` as `\{`, a line break as `\n`.
+@(private)
+template_literal :: proc(l: ^Lexer, s: int) {
+	src := l.src
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_byte(&b, '"')
+	i := s + 1
+	nested := false
+	closed := false
+	for i < len(src) {
+		c := src[i]
+		if c == '`' {
+			closed = true
+			break
+		}
+		if c == '\\' && i + 1 < len(src) {
+			if src[i + 1] == '`' do strings.write_byte(&b, '`')
+			else do strings.write_string(&b, src[i:i + 2])
+			i += 2
+			continue
+		}
+		if c == '$' && i + 1 < len(src) && src[i + 1] == '{' {
+			// a hole: copied as it is up to its matching `}`
+			j := i + 2
+			depth := 1
+			for j < len(src) && depth > 0 {
+				switch src[j] {
+				case '{': depth += 1
+				case '}': depth -= 1
+				case '`': nested = true
+				case '"':
+					j += 1
+					for j < len(src) && src[j] != '"' && src[j] != '\n' {
+						if src[j] == '\\' do j += 1
+						j += 1
+					}
+				}
+				if depth > 0 do j += 1
+			}
+			strings.write_byte(&b, '{')
+			strings.write_string(&b, src[i + 2:min(j, len(src))])
+			strings.write_byte(&b, '}')
+			i = j + 1
+			continue
+		}
+		switch c {
+		case '"':  strings.write_string(&b, "\\\"")
+		case '{':  strings.write_string(&b, "\\{")
+		case '\n': strings.write_string(&b, "\\n")
+		case '\r':
+		case:      strings.write_byte(&b, c)
+		}
+		i += 1
+	}
+	if !closed {
+		d := diag.error(l.sink, "Z0102", sp(l, s, s + 1), "this template literal is never closed with a backquote")
+		diag.with_help(d, "Zlang strings use double quotes: \"total: {n}\"")
+		l.pos = len(src)
+		push(l, .String, s, l.pos)
+		return
+	}
+	strings.write_byte(&b, '"')
+	d := diag.error(l.sink, "Z0102", sp(l, s, i + 1), "strings use double quotes in Zlang, and interpolate with `{x}`, not `${x}`")
+	diag.with_fix(d, "write a double-quoted string", sp(l, s, i + 1), strings.clone(strings.to_string(b)), nested ? .Review : .Machine)
+	l.pos = i + 1
+	push(l, .String, s, l.pos)
+}
+
 @(private)
 foreign_op :: proc(l: ^Lexer, start, n: int, msg, replacement: string, k: Tok) {
 	d := diag.error(l.sink, "Z0103", sp(l, start, start + n), "%s", msg)
@@ -386,6 +456,8 @@ lex_punct :: proc(l: ^Lexer) {
 	case '|':
 		if c1 == '|' do foreign_op(l, s, 2, "Zlang uses `or`, not `||`", "or", .Or)
 		else do one(l, .Pipe, 1)
+	case '`':
+		template_literal(l, s)
 	case '\'':
 		if c1 == '\'' && l.pos + 2 < len(l.src) && l.src[l.pos + 2] == '\'' {
 			// a raw string: `'''` to `'''`, any lines, no escapes, no interpolation

@@ -1,6 +1,8 @@
--- expect-codes: Z0110 Z0111 Z0201 Z0112
+-- expect-codes: Z0110 Z0111 Z0201 Z0112 Z0130 Z0301
 -- Go's error model has no rewrite (Zlang raises typed errors with `fail`), but it is
 -- explained where it appears and doesn't cascade: `(T, error)` results, `v, err := f()`.
+-- Go's `int` is Zlang's `Int` (Z0130; a lowercase type name would be a type variable), so
+-- returning the parsed `Option<Int>` as the `Int` result is the real mismatch it is (Z0301).
 func parse(s string) (int, error) {
     n, err := strconv.Atoi(s)
     return n, err

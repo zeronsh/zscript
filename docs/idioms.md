@@ -22,6 +22,7 @@ xs = [1, 2, 3]
 xs[0] = 10                -- same: value semantics
 _ = sideEffect()          -- discard deliberately
 total: Int = 0            -- an annotation, when it helps the reader (or the checker)
+sum = 0                   -- an integer literal is a Float where the context needs one: sum + 2.5 is fine
 sql = '''
     SELECT name FROM users
     WHERE id = ?

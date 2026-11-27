@@ -1,0 +1,12 @@
+-- expect-codes: Z0130 Z0130 Z0130
+-- Other languages' type names: `string` (a lowercase name is a type variable, so it would
+-- silently mean any type), `Todo[]`, `HashMap<K, V>`.
+fn label(xs: Todo[], m: HashMap<String, Int>) -> string
+    "{xs.len()} {m.len()}"
+end
+
+type Todo = { id: Int }
+
+fn main()
+    print(label([], [:]))
+end
