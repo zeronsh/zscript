@@ -23,5 +23,5 @@ fn main()
     stats.each do |(path, size, lines)|
         print("{path:28} {size:>4} bytes {lines:>2} lines")
     end
-    print("total: " ++ show(stats.map(s => s.1).sum()))
+    print("total: {stats.map(s => s.1).sum()}")
 end

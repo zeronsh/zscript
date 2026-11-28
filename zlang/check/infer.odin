@@ -2341,6 +2341,9 @@ infer_lambda :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Lambda_E, expected
 @(private)
 infer_binary :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Binary_E) -> Type_Id {
 	s := &c.s
+	if v.op == .Plus {
+		if t, ok := concat_to_interp(c, e, v); ok do return t
+	}
 	lt := infer(c, v.lhs)
 	rt := infer(c, v.rhs)
 	#partial switch v.op {
@@ -3248,6 +3251,86 @@ foreign_rename :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^synt
 		diag.with_fix(d, fmt.tprintf("did you mean `.%s`?", zl), f.name_span, zl, .Machine)
 	}
 	f.name = zl
+}
+
+// `"total: " + n + " items"` (Java, JavaScript, C#, Python): text built with `+` is one
+// interpolation, `"total: {n} items"`, whatever the parts' types. Operands before the first
+// text are added as numbers first, as those languages do (`1 + 2 + "x"` is `"{1 + 2}x"`).
+@(private)
+concat_to_interp :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Binary_E) -> (Type_Id, bool) {
+	s := &c.s
+	ops := make([dynamic]^syntax.Expr, context.temp_allocator)
+	flatten :: proc(x: ^syntax.Expr, ops: ^[dynamic]^syntax.Expr) {
+		if b, isb := x.v.(syntax.Binary_E); isb && b.op == .Plus {
+			flatten(b.lhs, ops)
+			append(ops, b.rhs)
+			return
+		}
+		append(ops, x)
+	}
+	flatten(e, &ops)
+	first := -1
+	for x, i in ops {
+		#partial switch _ in x.v {
+		case syntax.Str_E, syntax.Interp_E:
+			if first < 0 do first = i
+		}
+	}
+	if first < 0 do return 0, false
+	src := c.sink.sources[c.cur_file].text
+	b := strings.builder_make(context.temp_allocator)
+	parts := make([dynamic]^syntax.Expr)
+	strings.write_byte(&b, '"')
+	add_expr :: proc(b: ^strings.Builder, parts: ^[dynamic]^syntax.Expr, x: ^syntax.Expr, text: string) {
+		fmt.sbprintf(b, "{{%s}}", text)
+		append(parts, x)
+	}
+	start := 0
+	if first >= 2 {
+		// the numbers before the text are added first
+		sum := ops[0]
+		for k in 1 ..< first do sum = syntax.new_expr(diag.span_join(sum.span, ops[k].span), syntax.Binary_E{op = .Plus, lhs = sum, rhs = ops[k]})
+		add_expr(&b, &parts, sum, src[ops[0].span.lo:ops[first - 1].span.hi])
+		start = first
+	}
+	for x in ops[start:] {
+		#partial switch xv in x.v {
+		case syntax.Str_E, syntax.Interp_E:
+			raw := src[x.span.lo:x.span.hi]
+			if len(raw) >= 2 && raw[0] == '"' do strings.write_string(&b, raw[1:len(raw) - 1])
+			else do return 0, false // a raw or synthesized string: leave it to `++`
+			if lit, isl := xv.(syntax.Str_E); isl {
+				append(&parts, syntax.new_expr(x.span, syntax.Str_E{value = lit.value}))
+			} else if ip, isi := xv.(syntax.Interp_E); isi {
+				for q in ip.parts do append(&parts, q)
+			}
+		case:
+			// `"total: " + show(n)`: a hole shows its value already
+			inner := x
+			if call, isc := x.v.(syntax.Call_E); isc && len(call.args) == 1 {
+				if id, isid := call.callee.v.(syntax.Ident_E); isid && (id.name == "show" || id.name == "str" || id.name == "String") do inner = call.args[0]
+			}
+			add_expr(&b, &parts, inner, expr_text(c, inner))
+		}
+	}
+	strings.write_byte(&b, '"')
+	repl := strings.to_string(b)
+	d := rerr(c, "Z0305", e.span, "text is built with interpolation: `%s`", repl)
+	// text first is concatenation in every language; a number first is too in Java and
+	// JavaScript, but a mistake in Python: that one is for review
+	// (variables already known to hold text before it count as text)
+	text_first := first == 0
+	if !text_first {
+		text_first = true
+		for x in ops[:first] {
+			id, isid := x.v.(syntax.Ident_E)
+			l := isid ? lookup_local(c, id.name) : nil
+			if l == nil || !(node(s, l.ty).kind == .Con && node(s, l.ty).name == "String") do text_first = false
+		}
+	}
+	diag.with_fix(d, "write the interpolation", e.span, repl, text_first ? .Machine : .Review)
+	e.v = syntax.Interp_E{parts = parts}
+	return infer(c, e), true
 }
 
 // `_0`, `_1`, …: a tuple's field names (written `t.0`).

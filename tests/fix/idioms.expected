@@ -17,7 +17,7 @@ fn main()
     print(xs.sort())
     print(show(xs))
     a = "a"
-    print(a ++ "b")
+    print("{a}b")
     f = (x, y) => x * y
     print(f(2, 3))
     n = 1

@@ -45,7 +45,7 @@ by_id = {r['id']: r for r in replies if 'id' in r}
 diags = [r for r in replies if r.get('method') == 'textDocument/publishDiagnostics']
 checks = [
     ('initialize', by_id[1]['result']['capabilities']['hoverProvider'] is True),
-    ('diagnostics', diags and diags[0]['params']['diagnostics'][0]['code'] == 'Z0301' and diags[0]['params']['diagnostics'][0]['range']['start']['line'] == 7),
+    ('diagnostics', diags and diags[0]['params']['diagnostics'][0]['code'] == 'Z0305' and diags[0]['params']['diagnostics'][0]['range']['start']['line'] == 7),
     ('hover on x', 'Int' in by_id[2]['result']['contents']['value']),
     ('hover on fn name', 'fn double : (Int) -> Int' in by_id[3]['result']['contents']['value'] and 'Doubles' in by_id[3]['result']['contents']['value']),
     ('definition', by_id[4]['result']['range']['start']['line'] == 1),
