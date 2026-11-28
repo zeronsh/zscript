@@ -5,7 +5,10 @@
 // and match arms align with their opener; arm bodies are indented under the arm; lines that
 // continue an expression (a leading binary operator or `.`) and lines inside open brackets
 // get one extra level; at most one blank line in a row; no trailing whitespace; one final
-// newline. Formatting is idempotent.
+// newline. Within a line, the spacing between tokens is canonical too (`respace`): one space
+// around binary operators and `=`, after `,` and `:`, inside record braces; none inside
+// parentheses and brackets, around `.` and `..`, before a call's `(`, or between a type and
+// its `<…>`. Formatting is idempotent.
 package format
 
 import "../diag"
@@ -132,6 +135,9 @@ format_source :: proc(src: string) -> (string, bool) {
 		prev_comment = (is_comment || is_attr) && indent == 0
 		prev_indent0_code = true
 		for _ in 0 ..< indent do strings.write_string(&out, INDENT)
+		if ft >= 0 && !is_comment {
+			if spaced, ok := respace(src, toks[:], ft, start, end_); ok do content = spaced
+		}
 		strings.write_string(&out, content)
 		strings.write_byte(&out, '\n')
 		wrote_any = true
@@ -261,4 +267,164 @@ continues_line :: proc(k: syntax.Tok) -> bool {
 		return true
 	}
 	return false
+}
+
+// The line whose tokens start at `ft` (source range [start, end)) with canonical spacing, and
+// its trailing comment as written. Not ok when a token runs past the line (a multi-line raw
+// string), which is left as it is.
+@(private)
+respace :: proc(src: string, toks: []syntax.Token, ft: int, start, end_: int) -> (string, bool) {
+	text :: proc(src: string, t: syntax.Token) -> string {return src[t.span.lo:t.span.hi]}
+	last := ft
+	for last + 1 < len(toks) && toks[last + 1].kind != .Newline && toks[last + 1].kind != .EOF do last += 1
+	if int(toks[last].span.hi) > end_ do return "", false
+	// a `;` the lexer read as a line break (only with errors) keeps the line as written
+	if last + 1 < len(toks) && toks[last + 1].kind == .Newline && int(toks[last + 1].span.lo) < end_ && src[toks[last + 1].span.lo] == ';' do return "", false
+	operand_end :: proc(k: syntax.Tok) -> bool {
+		#partial switch k {
+		case .Ident, .Upper, .Int, .Float, .String, .True, .False, .RParen, .RBracket, .RBrace, .Question, .End:
+			return true
+		}
+		return false
+	}
+	// where a one-line `fn`'s body starts (after its parameters, `-> T` and `! {…}`): there an
+	// expression begins, so `-` is a sign and `[` a list
+	body_start := make([]bool, last - ft + 1, context.temp_allocator)
+	match_close :: proc(toks: []syntax.Token, i, last: int, open, close: syntax.Tok) -> int {
+		depth := 0
+		for j := i; j <= last; j += 1 {
+			if toks[j].kind == open do depth += 1
+			if toks[j].kind == close {
+				depth -= 1
+				if depth == 0 do return j
+			}
+		}
+		return last + 1
+	}
+	skip_type :: proc(toks: []syntax.Token, k, last: int) -> int {
+		k := k
+		if k > last do return k
+		#partial switch toks[k].kind {
+		case .LParen:
+			k = match_close(toks, k, last, .LParen, .RParen) + 1
+			if k <= last && toks[k].kind == .Arrow do k = skip_type(toks, k + 1, last)
+			return k
+		case .LBrace:
+			return match_close(toks, k, last, .LBrace, .RBrace) + 1
+		case .Upper, .Ident:
+			k += 1
+			for k + 1 <= last && toks[k].kind == .Dot && toks[k + 1].kind == .Upper do k += 2
+			if k <= last && toks[k].kind == .Lt && toks[k].span.lo == toks[k - 1].span.hi do k = match_close(toks, k, last, .Lt, .Gt) + 1
+			if k <= last && toks[k].kind == .LBracket do k = match_close(toks, k, last, .LBracket, .RBracket) + 1 // `E[A | B]`
+			return k
+		}
+		return k + 1
+	}
+	for i := ft; i <= last; i += 1 {
+		if toks[i].kind != .Fn do continue
+		j := i + 1
+		for j <= last && toks[j].kind != .LParen && toks[j].kind != .Newline do j += 1
+		if j > last do continue
+		k := match_close(toks, j, last, .LParen, .RParen) + 1
+		if k <= last && toks[k].kind == .Arrow do k = skip_type(toks, k + 1, last)
+		if k + 1 <= last && toks[k].kind == .Bang && toks[k + 1].kind == .LBrace do k = match_close(toks, k + 1, last, .LBrace, .RBrace) + 1
+		if k <= last && toks[k].kind != .With do body_start[k - ft] = true
+	}
+	b := strings.builder_make(context.temp_allocator)
+	braces := make([dynamic]bool, context.temp_allocator) // per open `{`: an effect row (`! {E}`)?
+	type_depth := 0   // inside `List<…>` type arguments
+	pipe_open := false // inside a block's `|…|` parameters
+	unary := false     // the previous token was a prefix operator
+	for i := ft; i <= last; i += 1 {
+		t := toks[i]
+		k := t.kind
+		if i > ft {
+			p := toks[i - 1]
+			pk := p.kind
+			adjacent := p.span.hi == t.span.lo
+			space := true
+			// what goes before this token
+			#partial switch k {
+			case .RParen, .RBracket, .Comma, .Dot, .DotDot, .DotDotEq, .Colon:
+				space = false
+			case .LParen:
+				space = !(operand_end(pk) || pk == .Fn || pk == .Gt && type_depth == 0 && adjacent)
+				if body_start[i - ft] do space = true
+			case .LBracket:
+				space = !operand_end(pk)
+			case .Gt:
+				if type_depth > 0 do space = false
+				// `>>`, `>>>`: one operator written as adjacent `>`s
+				if pk == .Gt && adjacent && type_depth == 0 do space = false
+			case .Lt:
+				if pk == .Upper && adjacent do space = false
+			case .Pipe:
+				if pipe_open do space = false
+			case .Ident, .Upper, .Int, .Float, .String, .True, .False, .Question:
+			}
+			// what comes after the previous token
+			#partial switch pk {
+			case .LParen, .LBracket, .Dot, .DotDot, .DotDotEq, .Ellipsis, .Hash:
+				space = false
+			case .Lt:
+				if type_depth > 0 && k != .Lt do space = false
+			case .Pipe:
+				if pipe_open do space = false
+			case .Bang:
+				space = true
+			}
+			if body_start[i - ft] {
+				space = true // a body after a one-line header: `fn f(x) [x] end`
+			}
+			if unary do space = false
+			// an effect row is written tight, `! {Async, Fail<E>}`
+			if pk == .LBrace && len(braces) > 0 && braces[len(braces) - 1] do space = false
+			if k == .RBrace && len(braces) > 0 && braces[len(braces) - 1] do space = false
+			if k == .RBrace && pk == .LBrace do space = false // `{}`
+			if pk == .LBracket && k == .Colon do space = false // `[:]`
+			if pk == .Colon && k == .RBracket && i >= ft + 2 && toks[i - 2].kind == .LBracket do space = false
+			if (k == .LBrace || k == .RBrace) && (pk == .LParen || pk == .LBracket) do space = false
+			if k == .RBrace && (pk == .RParen || pk == .RBracket) do space = true
+			if k == .LBrace && pk == .Dot do space = false
+			if pk == .Dot && k == .LBrace do space = false
+			if k == .Ge && type_depth > 0 do space = false
+			if space do strings.write_byte(&b, ' ')
+		}
+		if k == .Ge && type_depth > 0 {
+			// `Map<K, V>= v`: the type's `>` and the binding's `=`
+			strings.write_string(&b, "> =")
+			type_depth -= 1
+			unary = false
+			continue
+		}
+		strings.write_string(&b, text(src, t))
+		// state for the next token
+		unary = false
+		#partial switch k {
+		case .LBrace:
+			append(&braces, i > ft && toks[i - 1].kind == .Bang)
+		case .RBrace:
+			if len(braces) > 0 do pop(&braces)
+		case .Minus, .Tilde:
+			// a prefix operator when nothing it could subtract from comes before it
+			if i == ft || !operand_end(toks[i - 1].kind) || body_start[i - ft] do unary = true
+		case .Not:
+		case .Lt:
+			if i > ft && toks[i - 1].kind == .Upper && toks[i - 1].span.hi == t.span.lo do type_depth += 1
+		case .Gt:
+			if type_depth > 0 do type_depth -= 1
+		case .Pipe:
+			if i > ft && toks[i - 1].kind == .Do do pipe_open = true
+			else if pipe_open do pipe_open = false
+		}
+	}
+	// the trailing comment, after the gap the source had (at least one space)
+	tail := src[toks[last].span.hi:end_]
+	tail = strings.trim_right(tail, " \t\r")
+	if strings.trim_left(tail, " \t") != "" {
+		gap := len(tail) - len(strings.trim_left(tail, " \t"))
+		strings.write_string(&b, strings.repeat(" ", max(gap, 1), context.temp_allocator))
+		strings.write_string(&b, strings.trim_left(tail, " \t"))
+	}
+	return strings.to_string(b), true
 }

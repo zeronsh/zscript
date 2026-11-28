@@ -1,0 +1,27 @@
+fn neg(a: Int) -> Int -a end
+
+fn shift(x: Int) -> Int x >> 2 end
+
+fn rows(xs: List<Map<String, List<Int>>>) -> Int xs.len() end
+
+fn eff() -> Int ! {Console} 1 end
+
+fn clause()
+    r = handle eff() with fn Console.print(_s) () end end
+    r
+end
+
+fn main()
+    xs = [3, -1, 2]
+    print(xs.map(x => -x).filter(x => x < 0))
+    print(neg(3) + shift(64) * 2)
+    e: Map<String, Int> = [:]
+    p = { x: 1, y: 2 }
+    print(e.len() + p.x)
+    xs.each do |x| print(x) end
+    print(0..3)  -- a range, the comment's gap kept
+    r = { ...{ a: 1 }, a: 2 }
+    print(r)
+    print(clause())
+    print(rows([]))
+end

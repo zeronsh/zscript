@@ -236,6 +236,13 @@ for f in tests/run/*.zl; do
   rm -f "$c"
 done
 if [[ -z "$fix_bad" ]]; then pass=$((pass+1)); echo "PASS zl fix preserves behaviour ($fix_changed programs rewritten)"; else fail=$((fail+1)); echo "FAIL zl fix changed behaviour:$fix_bad"; fi
+# zl fmt: messy spacing becomes the canonical form, and formatting it again changes nothing
+for src in tests/fmt/*.zl; do
+  fmttmp=$(mktemp --suffix=.zl); cp "$src" "$fmttmp"
+  $ZL fmt "$fmttmp" >/dev/null 2>&1
+  if diff -q "$fmttmp" "${src%.zl}.expected" >/dev/null && $ZL fmt "$fmttmp" --check >/dev/null 2>&1; then pass=$((pass+1)); echo "PASS zl fmt $(basename $src)"; else fail=$((fail+1)); echo "FAIL zl fmt $(basename $src)"; diff "$fmttmp" "${src%.zl}.expected" | head; fi
+  rm -f "$fmttmp"
+done
 # zl fix: a foreign-style draft becomes idiomatic; review-level fixes are left alone
 # (with a `.out`, the fixed program must also run and print it)
 for draft in tests/fix/*.zl; do

@@ -12,7 +12,7 @@ fn heading(level: Int) -> Style
     match level with
         1 then { size: 24, bold: true }
         2 then { size: 18 }
-        _ then if level > 5 then { color: "gray" } else { } end
+        _ then if level > 5 then { color: "gray" } else {} end
     end
 end
 

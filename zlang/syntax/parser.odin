@@ -3939,7 +3939,7 @@ parse_named_type :: proc(p: ^Parser, name: string) -> ^Type_Expr {
 			// `Fail<A | B>` lists the members of an error union (the form `zl sig` prints)
 			if !accept(p, .Comma) && !accept(p, .Pipe) do break
 		}
-		end_span = expect(p, .Gt, "to close the type arguments").span
+		end_span = close_type_args(p)
 	}
 	if at(p, .LBracket) && peek(p, 1).kind != .RBracket { // `T[]` is a list (parse_type)
 		advance(p)
@@ -3953,6 +3953,20 @@ parse_named_type :: proc(p: ^Parser, name: string) -> ^Type_Expr {
 	te := new(Type_Expr)
 	te^ = Type_Expr{span = diag.span_join(t.span, end_span), v = n}
 	return te
+}
+
+// The `>` that closes type arguments. A `>=` right after them (`m: Map<K, V>= [:]`) is that `>`
+// followed by the binding's `=`: the token is split, as `>>` already is two `>`s.
+@(private)
+close_type_args :: proc(p: ^Parser) -> Span {
+	if at(p, .Ge) {
+		t := p.toks[p.pos]
+		gt := Token{kind = .Gt, span = Span{t.span.lo, t.span.lo + 1}}
+		eq := Token{kind = .Assign, span = Span{t.span.lo + 1, t.span.hi}}
+		p.toks[p.pos] = eq
+		inject_at(&p.toks, p.pos, gt)
+	}
+	return expect(p, .Gt, "to close the type arguments").span
 }
 
 // Other languages' names for Zlang's types (`string`, `number`, `Array`, `HashMap`).
@@ -4465,7 +4479,7 @@ parse_type_base :: proc(p: ^Parser) -> ^Type_Expr {
 						append(&n.args, parse_type(p))
 						if !accept(p, .Comma) do break
 					}
-					end_span = expect(p, .Gt, "to close the type arguments").span
+					end_span = close_type_args(p)
 				}
 				te := new(Type_Expr)
 				te^ = Type_Expr{span = diag.span_join(t.span, end_span), v = n}
