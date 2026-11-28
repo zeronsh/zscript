@@ -61,6 +61,7 @@ The spec (`spec/zlang-design.md`) describes the design. This file describes the 
 - **Frontier-append lists.** `push` onto a list whose view ends at the block's used frontier appends in place, with amortised doubling; otherwise it copies. Building a list is now linear, and the higher-order benchmark went from about 0.2 s to 0.09 s.
 
 - **Inline caches for field reads.** Each `GetField` remembers the last record shape it saw and the field's index there, so a read is a compare and a load instead of a scan of the field names; parallel workers, which share the code, skip it. `bench/fields.zl` (300 steps over 1,000 six-field records) went from 0.20 s to 0.18 s.
+- **Same-shape record updates.** `{ ...p, x: … }` that only replaces existing fields copies the record and overwrites those slots, keeping its shape, instead of merging names, sorting them and looking the shape up: `bench/fields.zl` went from 0.18 s to 0.12 s.
 
 These are bootstrap numbers for the portable switch-dispatch interpreter, not the targets in §14.
 

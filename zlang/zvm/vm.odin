@@ -1226,6 +1226,25 @@ op_arity :: #force_inline proc(vm: ^VM, od: ^Op_Desc) -> int {
 
 @(private)
 update_record :: proc(p: ^Program, base: ^Rec_O, d: ^Rec_Desc, vals: []Val) -> Val {
+	// the common case: every updated field exists already, so the result has the base's shape
+	// and only the updated slots differ (no merge, sort or shape lookup)
+	same := true
+	idxs: [16]int
+	if len(d.names) <= len(idxs) {
+		for name, i in d.names {
+			idxs[i] = -1
+			for n, j in base.shape.names do if n == name {idxs[i] = j; break}
+			if idxs[i] < 0 {same = false; break}
+		}
+	} else do same = false
+	if same {
+		r := gc_new(Rec_O, .Rec)
+		r.shape = base.shape
+		r.vals = gc_vals(len(base.vals))
+		copy(r.vals, base.vals)
+		for i in 0 ..< len(d.names) do r.vals[idxs[i]] = vals[i]
+		return vptr(.Rec, r)
+	}
 	names := make([dynamic]string, context.temp_allocator)
 	out := make([dynamic]Val, context.temp_allocator)
 	for n, i in base.shape.names {
