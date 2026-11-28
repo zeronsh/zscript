@@ -193,7 +193,7 @@ native_io :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 			if err != .None do return ctor_val(vm, "Result.Err", net_error_val(vm, err, msg)), true
 			return ctor_val(vm, "Result.Ok", ctor_val(vm, "Listener.ListenerHandle", vint(i64(id)))), true
 		case "tryListenTls":
-			id, err, msg := native.net_listen_tls(as_str(args[0]), int(args[1].i), as_str(args[2]), as_str(args[3]))
+			id, err, msg := native.net_listen_tls(as_str(args[0]), int(args[1].i), as_str(args[2]), as_str(args[3]), tls_config(args[4]))
 			if err != .None do return ctor_val(vm, "Result.Err", net_error_val(vm, err, msg)), true
 			return ctor_val(vm, "Result.Ok", ctor_val(vm, "Listener.ListenerHandle", vint(i64(id)))), true
 		case "poolTake":
@@ -381,4 +381,22 @@ read_file_val :: proc(path: string) -> (Val, os.Error) {
 	o := gc_new(Str_O, .Str)
 	o.s = got == 0 ? "" : string(buf[:got])
 	return vptr(.Str, o), nil
+}
+
+// A `TlsOptions` record as the native layer's configuration (its strings stay the VM's).
+tls_config :: proc(v: Val) -> native.Tls_Config {
+	cfg: native.Tls_Config
+	if v.tag != .Rec do return cfg
+	r := as_rec(v)
+	if x, ok := rec_get(r, "alpn"); ok && x.tag == .List {
+		items := as_list(x).items
+		names := make([]string, len(items), context.temp_allocator)
+		for it, i in items do names[i] = as_str(it)
+		cfg.alpn = names
+	}
+	if x, ok := rec_get(r, "cert"); ok do cfg.cert = as_str(x)
+	if x, ok := rec_get(r, "key"); ok do cfg.key = as_str(x)
+	if x, ok := rec_get(r, "roots"); ok do cfg.roots = as_str(x)
+	if x, ok := rec_get(r, "requireClientCert"); ok do cfg.require_client_cert = x.b
+	return cfg
 }

@@ -424,13 +424,13 @@ sock_shutdown_write :: proc(id: int) {
 // Starts TLS on a connected socket (verifying that the certificate names `host`) or advances
 // its handshake: .Got, .Would_Block on `fd` (see sock_waits_writable), or .Closed with the
 // failure. Call again after each Would_Block.
-net_tls_step :: proc(id: int, host: string) -> (st: Io_Status, fd: int, msg: string) {
+net_tls_step :: proc(id: int, host: string, cfg: Tls_Config = {}) -> (st: Io_Status, fd: int, msg: string) {
 	sync.mutex_lock(&sock_lock)
 	defer sync.mutex_unlock(&sock_lock)
 	s := sock_slot(id)
 	if s == nil do return .Closed, -1, "the socket is closed"
 	if s.tls == nil {
-		ssl, m := tls_client_new(int(s.fd), host)
+		ssl, m := tls_client_new(int(s.fd), host, cfg)
 		if ssl == nil do return .Closed, -1, m
 		s.tls = ssl
 	}
@@ -449,8 +449,8 @@ net_tls_step :: proc(id: int, host: string) -> (st: Io_Status, fd: int, msg: str
 
 // Listens on host:port like net_listen, with every accepted connection speaking TLS as the
 // server whose certificate (and chain) and key are the given PEM text.
-net_listen_tls :: proc(host: string, port: int, cert: string, key: string) -> (id: int, err: Net_Err, msg: string) {
-	ctx, m := tls_server_ctx(cert, key)
+net_listen_tls :: proc(host: string, port: int, cert: string, key: string, cfg: Tls_Config = {}) -> (id: int, err: Net_Err, msg: string) {
+	ctx, m := tls_server_ctx(cert, key, cfg)
 	if ctx == nil do return -1, .Tls, m
 	id, err, msg = net_listen(host, port)
 	if err != .None {
@@ -780,4 +780,23 @@ unix_listen :: proc(path: string) -> (id: int, err: Net_Err, msg: string) {
 	id = new_sock(fd, true)
 	if s := sock_slot(id); s != nil do s.unix_path = strings.clone(path, runtime.heap_allocator())
 	return id, .None, ""
+}
+
+// The application protocol a TLS socket's handshake agreed on (ALPN), or "".
+net_alpn :: proc(id: int) -> string {
+	sync.mutex_lock(&sock_lock)
+	defer sync.mutex_unlock(&sock_lock)
+	s := sock_slot(id)
+	if s == nil || s.r.tls == nil do return ""
+	return tls_alpn(s.r.tls)
+}
+
+// The certificate the peer of a TLS socket presented (a server's, or a client's when the server
+// asked for one): subject, issuer, PEM.
+net_peer_certificate :: proc(id: int, allocator := context.allocator) -> (subject, issuer, pem: string, ok: bool) {
+	sync.mutex_lock(&sock_lock)
+	defer sync.mutex_unlock(&sock_lock)
+	s := sock_slot(id)
+	if s == nil || s.r.tls == nil do return
+	return tls_peer_certificate(s.r.tls, allocator)
 }

@@ -1,0 +1,10 @@
+-- A TLS listener that prefers `h2`, for run.sh's `openssl s_client -alpn` check: prints its
+-- port, then accepts one connection.
+fn main()
+    cert = Fs.read(Env.get("ZL_TLS_CERT").unwrapOr(""))
+    key = Fs.read(Env.get("ZL_TLS_KEY").unwrapOr(""))
+    l = Net.listenTls("127.0.0.1", 0, cert, key, alpn: ["h2", "http/1.1"])
+    print(l.port())
+    s = l.accept()
+    writeText(s, "agreed on {s.alpn()}\n")
+end

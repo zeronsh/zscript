@@ -70,7 +70,9 @@ effect Async
     sockReadExact(sock: Int, n: Int) -> Option<Bytes>
     sockWrite(sock: Int, data: Bytes) -> Result<Unit, IoError>
     sockShutdown(sock: Int) -> Unit
-    netTls(sock: Int, host: String) -> Result<Unit, NetError>
+    netTls(sock: Int, host: String, opts: TlsOptions) -> Result<Unit, NetError>
+    netAlpn(sock: Int) -> String
+    netPeerCert(sock: Int) -> Option<PeerCertData>
     netTlsAccept(sock: Int) -> Result<Unit, NetError>
     childRead(child: Int, stream: Int, maxBytes: Int) -> Option<Bytes>
     childReadLine(child: Int, stream: Int) -> Option<String>
@@ -188,7 +190,7 @@ end
 effect Net
     tryConnect(host: String, port: Int) -> Result<Int, NetError>
     tryListen(host: String, port: Int) -> Result<Listener, NetError>
-    tryListenTls(host: String, port: Int, cert: String, key: String) -> Result<Listener, NetError>
+    tryListenTls(host: String, port: Int, cert: String, key: String, opts: TlsOptions) -> Result<Listener, NetError>
     poolTake(key: String) -> Int
     poolPut(sock: Int, key: String) -> Bool
     tryUdp(host: String, port: Int) -> Result<UdpSocket, NetError>
@@ -2121,14 +2123,56 @@ fn Net.connect(host: String, port: Int) -> Socket ! {Net, Async, Fail<NetError>}
     end
 end
 
+--- Options of TLS connections and listeners (spec §20.2).
+type TlsOptions
+    --- Application protocols (ALPN, RFC 7301): offered by a client, or accepted by a server in
+    --- its order of preference (`["h2", "http/1.1"]`). The one agreed on is `s.alpn()`; a
+    --- server that shares none with its client fails the handshake.
+    alpn: List<String> = []
+    --- A client's certificate (PEM, then any intermediates) and its key, for servers that ask.
+    cert: String = ""
+    key: String = ""
+    --- Trusted certificates (PEM) instead of the system's: a client checks its server against
+    --- them, a server checks its clients' certificates (and then asks clients for one).
+    roots: String = ""
+    --- A server: refuse clients without a certificate the roots trust (mutual TLS).
+    requireClientCert: Bool = false
+end
+
+--- The certificate a TLS peer presented: subject and issuer as RFC 2253 text
+--- (`CN=client one,O=Acme`), and the certificate itself as PEM.
+type PeerCertificate = { subject: String, issuer: String, pem: String }
+
+--- The raw result of `Async.netPeerCert`.
+type PeerCertData
+    PeerCertData(String, String, String)
+end
+
 --- Connects with TLS, verifying that the server's certificate names `host` against the
---- system's trusted roots (`SSL_CERT_FILE` overrides them): `Net.connectTls("example.com", 443)`.
-fn Net.connectTls(host: String, port: Int) -> Socket ! {Net, Async, Fail<NetError>}
+--- system's trusted roots (`SSL_CERT_FILE` overrides them, `roots:` replaces them):
+--- `Net.connectTls("example.com", 443)`, `Net.connectTls(host, 443, alpn: ["h2"])`.
+fn Net.connectTls(host: String, port: Int, opts: TlsOptions) -> Socket ! {Net, Async, Fail<NetError>}
     s = Net.connect(host, port)
-    match Async.netTls(s._slot(), host) with
+    match Async.netTls(s._slot(), host, opts) with
         Ok(_) then s
         Err(e) then fail(e)
     end
+end
+
+--- The application protocol the TLS handshake agreed on (ALPN), if any.
+fn Socket.alpn(s) -> Option<String> ! {Async}
+    match Async.netAlpn(s._slot()) with
+        "" then None
+        p then Some(p)
+    end
+end
+
+--- The certificate the TLS peer presented: the server's, or a client's when this side is a
+--- server that asked for one (`roots:` or `requireClientCert:`).
+fn Socket.peerCertificate(s) -> Option<PeerCertificate> ! {Async}
+    Async.netPeerCert(s._slot()).map(d => match d with
+        PeerCertData(subject, issuer, pem) then { subject: subject, issuer: issuer, pem: pem }
+    end)
 end
 
 --- Listens on `host:port` ("" for every interface; port 0 picks a free port, see `port`).
@@ -2143,8 +2187,8 @@ end
 --- holding the certificate and then any intermediates, `key` its private key (PEM too, not
 --- encrypted). `Net.listenTls("", 8443, Fs.read("cert.pem"), Fs.read("key.pem"))`; serve it
 --- with `l.serve` or `Http.serveOn`.
-fn Net.listenTls(host: String, port: Int, cert: String, key: String) -> Listener ! {Net, Fail<NetError>}
-    match Net.tryListenTls(host, port, cert, key) with
+fn Net.listenTls(host: String, port: Int, cert: String, key: String, opts: TlsOptions) -> Listener ! {Net, Fail<NetError>}
+    match Net.tryListenTls(host, port, cert, key, opts) with
         Ok(l) then l
         Err(e) then fail(e)
     end
@@ -2531,7 +2575,7 @@ fn Http.stream(req: Request) -> HttpStream ! {Net, Async, Fail<NetError>}
         Err(e) then fail(e)
     end
     if u.scheme == "https" then
-        match Async.netTls(id, u.host) with
+        match Async.netTls(id, u.host, TlsOptions()) with
             Ok(_) then ()
             Err(e) then fail(e)
         end

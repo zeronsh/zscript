@@ -1,0 +1,7 @@
+server agreed on Some("h2"), client certificate None
+client agreed on Some("h2"): Some("hello")
+server is CN=localhost, issued by CN=zl test CA, pem true
+no common protocol: refused
+without a certificate: None
+server sees Some("CN=client one,O=Acme")
+with a certificate: Some("welcome")

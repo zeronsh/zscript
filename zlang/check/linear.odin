@@ -3,6 +3,7 @@ package check
 import "../diag"
 import "../syntax"
 import "core:fmt"
+import "core:strings"
 
 // Linearity, stage 1 (spec §5.5, §6.5): resources have one owner and close themselves.
 //
@@ -408,7 +409,13 @@ drop_temp :: proc(lv: ^Lv, e: ^syntax.Expr) {
 	if !tracked(l) do return
 	if l.affine {
 		d := lerr(lv, "Z0450", e.span, "this `%s` is never closed: nothing owns it", type_string(&lv.c.s, e.ty))
-		if d != nil do diag.with_help(d, "bind it to a name so its scope closes it: `f = File.open(path)`, then use `f`")
+		if d != nil {
+			text := expr_text(lv.c, e)
+			if len(text) > 60 || strings.contains_rune(text, '\n') do text = "…"
+			name := strings.to_lower(type_string(&lv.c.s, e.ty), context.temp_allocator)
+			if i := strings.index_any(name, "<[ "); i > 0 do name = name[:i]
+			diag.with_help(d, fmt.tprintf("bind it to a name so its scope closes it: `%s = %s`, then use `%s`", name, text, name))
+		}
 	} else {
 		require_unrestricted(lv, l.vars[:], e.span, "drops it")
 	}

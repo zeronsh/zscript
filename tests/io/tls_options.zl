@@ -1,0 +1,62 @@
+-- TLS options (spec §20.2), driven by run.sh with a throwaway CA, a server certificate and a
+-- client certificate: ALPN (the server's preference wins; no common protocol fails the
+-- handshake), private roots instead of the system's, mutual TLS, and the peer's certificate.
+-- The suite runs it with `SSL_CERT_FILE=/dev/null`: only `roots:` can make the server trusted.
+fn main()
+    ca = Fs.read(Env.get("ZL_TLS_CA").unwrapOr(""))
+    cert = Fs.read(Env.get("ZL_TLS_CERT").unwrapOr(""))
+    key = Fs.read(Env.get("ZL_TLS_KEY").unwrapOr(""))
+    ccert = Fs.read(Env.get("ZL_TLS_CLIENT_CERT").unwrapOr(""))
+    ckey = Fs.read(Env.get("ZL_TLS_CLIENT_KEY").unwrapOr(""))
+    -- ALPN, with the roots given instead of the system's
+    l = Net.listenTls("127.0.0.1", 0, cert, key, alpn: ["h2", "http/1.1"])
+    Async.scope do
+        server = Async.spawn do
+            s = l.accept()
+            print("server agreed on {s.alpn()}, client certificate {s.peerCertificate().map(c => c.subject)}")
+            writeText(s, "hello\n")
+        end
+        c = Net.connectTls("localhost", l.port(), alpn: ["http/1.1", "h2"], roots: ca)
+        print("client agreed on {c.alpn()}: {c.readLine()}")
+        match c.peerCertificate() with
+            Some(pc) then print("server is {pc.subject}, issued by {pc.issuer}, pem {pc.pem.startsWith("-----BEGIN CERTIFICATE-----")}")
+            None then print("no server certificate")
+        end
+        server.join()
+    end
+    -- no protocol in common: the handshake fails
+    Async.scope do
+        _s = Async.spawn do
+            _conn = l.accept()
+            ()
+        end
+        handle
+            _c = Net.connectTls("localhost", l.port(), alpn: ["h3"], roots: ca)
+            print("connected without a common protocol")
+        with
+            fn Fail.raise(TlsFailed(_)) print("no common protocol: refused") end
+        end
+        _s.cancel()
+    end
+    -- mutual TLS: the server requires a certificate its roots trust
+    m = Net.listenTls("127.0.0.1", 0, cert, key, roots: ca, requireClientCert: true)
+    Async.scope do
+        server = Async.spawn do
+            s = m.accept()
+            print("server sees {s.peerCertificate().map(c => c.subject)}")
+            writeText(s, "welcome\n")
+        end
+        handle
+            -- with TLS 1.3 the client's handshake ends before the server checks it, so the
+            -- refusal arrives as the end of the stream
+            bare = Net.connectTls("localhost", m.port(), roots: ca)
+            print("without a certificate: {bare.readLine()}")
+        with
+            fn Fail.raise(e: NetError) print("without a certificate: refused") end
+            fn Fail.raise(e: IoError) print("without a certificate: refused") end
+        end
+        c = Net.connectTls("localhost", m.port(), roots: ca, cert: ccert, key: ckey)
+        print("with a certificate: {c.readLine()}")
+        server.join()
+    end
+end

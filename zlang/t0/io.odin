@@ -196,7 +196,7 @@ native_io :: proc(effect, op: string, args: []Value) -> (Value, bool) {
 			if err != .None do return ctor("Result.Err", net_error_val(err, msg)), true
 			return ctor("Result.Ok", ctor("Listener.ListenerHandle", i64(id))), true
 		case "tryListenTls":
-			id, err, msg := native.net_listen_tls(args[0].(string), int(args[1].(i64)), args[2].(string), args[3].(string))
+			id, err, msg := native.net_listen_tls(args[0].(string), int(args[1].(i64)), args[2].(string), args[3].(string), t0_tls_config(args[4]))
 			if err != .None do return ctor("Result.Err", net_error_val(err, msg)), true
 			return ctor("Result.Ok", ctor("Listener.ListenerHandle", i64(id))), true
 		case "poolTake":
@@ -355,4 +355,23 @@ net_error_val :: proc(err: native.Net_Err, msg: string) -> Value {
 	case .Tls:     name = "NetError.TlsFailed"
 	}
 	return ctor(name, msg)
+}
+
+// A `TlsOptions` record as the native layer's configuration.
+t0_tls_config :: proc(v: Value) -> native.Tls_Config {
+	cfg: native.Tls_Config
+	r, ok := v.(^Record_V)
+	if !ok do return cfg
+	if x, has := record_get(r, "alpn"); has {
+		if l, isl := x.(^List_V); isl {
+			names := make([]string, len(l.items), context.temp_allocator)
+			for it, i in l.items do names[i] = it.(string)
+			cfg.alpn = names
+		}
+	}
+	if x, has := record_get(r, "cert"); has do cfg.cert = x.(string)
+	if x, has := record_get(r, "key"); has do cfg.key = x.(string)
+	if x, has := record_get(r, "roots"); has do cfg.roots = x.(string)
+	if x, has := record_get(r, "requireClientCert"); has do cfg.require_client_cert = x.(bool)
+	return cfg
 }

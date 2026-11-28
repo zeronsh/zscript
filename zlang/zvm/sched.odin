@@ -545,7 +545,7 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 		fb.scope = sc
 		append(&s.queue, fb)
 		return set(vm, dest, vptr(.Fiber, fb))
-	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext", "netFinishConnect", "netAccept", "netLocalPort", "sockRead", "sockReadLine", "sockReadExact", "sockWrite", "sockShutdown", "netTls", "netTlsAccept", "watchNext", "sockSendTo", "sockReceiveFrom":
+	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext", "netFinishConnect", "netAccept", "netLocalPort", "sockRead", "sockReadLine", "sockReadExact", "sockWrite", "sockShutdown", "netTls", "netTlsAccept", "watchNext", "sockSendTo", "sockReceiveFrom", "netAlpn", "netPeerCert":
 		// a child's I/O (or a signal) is input from outside: recorded when it completes, replayed from the log
 		if vm.replaying {
 			v, waits, ok := replay_op(vm, op_effect(op), op, args)
@@ -914,8 +914,14 @@ child_attempt :: proc(vm: ^VM, op: string, args: []Val, retry := false) -> (v: V
 		conn, st, wfd := native.net_accept(id)
 		if st == .Would_Block do return UNIT, false, wfd
 		return vint(i64(conn)), true, -1
+	case "netAlpn":
+		return vstr(native.net_alpn(id)), true, -1
+	case "netPeerCert":
+		subject, issuer, pem, ok := native.net_peer_certificate(id, context.temp_allocator)
+		if !ok do return ctor_val(vm, "Option.None"), true, -1
+		return ctor_val(vm, "Option.Some", ctor_val(vm, "PeerCertData.PeerCertData", vstr(subject), vstr(issuer), vstr(pem))), true, -1
 	case "netTls":
-		st, wfd, msg := native.net_tls_step(id, as_str(args[1]))
+		st, wfd, msg := native.net_tls_step(id, as_str(args[1]), tls_config(args[2]))
 		switch st {
 		case .Got, .Eof:   return ctor_val(vm, "Result.Ok", UNIT), true, -1
 		case .Would_Block: return UNIT, false, wfd

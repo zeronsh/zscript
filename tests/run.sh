@@ -136,6 +136,20 @@ if command -v openssl >/dev/null 2>&1; then
   got=$(ZL_TLS_PORT=$tport SSL_CERT_FILE=/dev/null $ZL run --allow +Net tests/io/tls.zl 2>&1)
   if grep -q 'TlsFailed("localhost: certificate verification failed' <<<"$got"; then pass=$((pass+1)); echo "PASS TLS untrusted"; else fail=$((fail+1)); echo "FAIL TLS untrusted"; echo "$got" | head -3; fi
   kill $tpid 2>/dev/null; wait $tpid 2>/dev/null
+  # TLS options: ALPN, private roots, mutual TLS, peer certificates, in both engines
+  openssl req -newkey rsa:2048 -nodes -keyout "$tdir/cli.key" -out "$tdir/cli.csr" -subj "/O=Acme/CN=client one" 2>/dev/null
+  openssl x509 -req -in "$tdir/cli.csr" -CA "$tdir/ca.pem" -CAkey "$tdir/ca.key" -CAcreateserial -out "$tdir/cli.pem" -days 2 2>/dev/null
+  for eng in vm t0; do
+    got=$(ZL_TLS_CA="$tdir/ca.pem" ZL_TLS_CERT="$tdir/srv.pem" ZL_TLS_KEY="$tdir/srv.key" ZL_TLS_CLIENT_CERT="$tdir/cli.pem" ZL_TLS_CLIENT_KEY="$tdir/cli.key" SSL_CERT_FILE=/dev/null timeout 20 $ZL run --allow +Net tests/io/tls_options.zl --engine $eng 2>&1)
+    if [[ "$got" == "$(cat tests/io/tls_options.out)" ]]; then pass=$((pass+1)); echo "PASS TLS options [$eng]"; else fail=$((fail+1)); echo "FAIL TLS options [$eng]"; diff <(echo "$got") tests/io/tls_options.out | head -5; fi
+  done
+  # ALPN with openssl on the other side: s_client against zl's server, zl's client against s_server
+  ZL_TLS_CA="$tdir/ca.pem" ZL_TLS_CERT="$tdir/srv.pem" ZL_TLS_KEY="$tdir/srv.key" $ZL run --allow +Net tests/io/tls_alpn_serve.zl > "$tdir/aport" 2>&1 &
+  apid=$!
+  for _ in $(seq 50); do [[ -s "$tdir/aport" ]] && break; sleep 0.1; done
+  agot=$(echo | timeout 10 openssl s_client -connect "127.0.0.1:$(head -1 "$tdir/aport")" -servername localhost -CAfile "$tdir/ca.pem" -alpn "spdy/3,h2" 2>/dev/null | grep -a "ALPN protocol")
+  kill $apid 2>/dev/null; wait $apid 2>/dev/null
+  if [[ "$agot" == "ALPN protocol: h2" ]]; then pass=$((pass+1)); echo "PASS ALPN with openssl s_client"; else fail=$((fail+1)); echo "FAIL ALPN with openssl s_client: $agot"; fi
   # a TLS server: zl's own client against it in both engines, then openssl s_client
   for eng in vm t0; do
     got=$(ZL_TLS_CERT="$tdir/srv.pem" ZL_TLS_KEY="$tdir/srv.key" SSL_CERT_FILE="$tdir/ca.pem" timeout 20 $ZL run --allow +Net tests/io/tls_server.zl --engine $eng 2>&1)

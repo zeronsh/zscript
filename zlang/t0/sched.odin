@@ -450,7 +450,7 @@ native_async :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, op: string, args:
 		fb.scope = sc
 		append(&s.queue, fb)
 		done(st, k, fb)
-	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext", "netFinishConnect", "netAccept", "netLocalPort", "sockRead", "sockReadLine", "sockReadExact", "sockWrite", "sockShutdown", "netTls", "netTlsAccept", "watchNext", "sockSendTo", "sockReceiveFrom":
+	case "childRead", "childReadLine", "childWrite", "childCloseStdin", "childWait", "childKill", "signalNext", "netFinishConnect", "netAccept", "netLocalPort", "sockRead", "sockReadLine", "sockReadExact", "sockWrite", "sockShutdown", "netTls", "netTlsAccept", "watchNext", "sockSendTo", "sockReceiveFrom", "netAlpn", "netPeerCert":
 		v, ok, fd := child_attempt(m, op, args)
 		if ok {
 			done(st, k, v)
@@ -720,8 +720,14 @@ child_attempt :: proc(m: ^Machine, op: string, args: []Value, retry := false) ->
 		conn, st, wfd := native.net_accept(id)
 		if st == .Would_Block do return Unit_V{}, false, wfd
 		return i64(conn), true, -1
+	case "netAlpn":
+		return native.net_alpn(id), true, -1
+	case "netPeerCert":
+		subject, issuer, pem, ok := native.net_peer_certificate(id)
+		if !ok do return ctor("Option.None"), true, -1
+		return ctor("Option.Some", ctor("PeerCertData.PeerCertData", subject, issuer, pem)), true, -1
 	case "netTls":
-		st, wfd, msg := native.net_tls_step(id, args[1].(string))
+		st, wfd, msg := native.net_tls_step(id, args[1].(string), t0_tls_config(args[2]))
 		switch st {
 		case .Got, .Eof:   return ctor("Result.Ok", Unit_V{}), true, -1
 		case .Would_Block: return Unit_V{}, false, wfd
