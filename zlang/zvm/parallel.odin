@@ -73,7 +73,9 @@ parallel_map :: proc(vm: ^VM, xs: Val, f: Val) -> (Val, bool) {
 		}
 		free_heap(&job.wheap)
 		if job.vm != nil {
-			delete(job.vm.regs) // its slot tables belong to the main VM
+			// its slot tables belong to the main VM; its register stack is its own
+			if job.vm.regs_mapped do free_regs(job.vm.regs)
+			else do delete(job.vm.regs)
 			free(job.vm)
 		}
 	}

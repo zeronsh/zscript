@@ -11,6 +11,7 @@ import "core:os"
 import "core:strconv"
 import "core:slice"
 import "core:sync"
+import "core:mem/virtual"
 import "core:strings"
 import "core:unicode/utf8"
 
@@ -139,7 +140,8 @@ vm_destroy :: proc(vm: ^VM) {
 			break
 		}
 	}
-	delete(vm.regs)
+	if vm.regs_mapped do free_regs(vm.regs)
+	else do delete(vm.regs)
 	// an isolate takes its heap with it; a VM on a shared heap leaves its objects to the
 	// next collection there
 	if vm.isolated do isolate_free(&vm.own_heap, vm.programs[:])
@@ -213,6 +215,7 @@ VM :: struct {
 	handles:     Host_Handles,      // values handed to an embedding host (host.odin)
 	max_memory:  int,               // bytes live after a collection; 0 = no budget (spec §12.4)
 	stack_regs:  int,               // register stack size (workers use a smaller one)
+	regs_mapped: bool,              // regs came from the OS (alloc_regs), not the allocator
 	replay:      [dynamic]Replay_Event, // `--replay`: recorded results of host-boundary inputs
 	replay_pos:  int,
 	replaying:   bool,
@@ -416,7 +419,7 @@ vm_init :: proc(vm: ^VM, p: ^Program, slots_of: ^VM = nil) {
 	append(&live_vms, vm)
 	vm.heap_id = heap.id
 	vm.serial_id = sync.atomic_add(&next_vm_serial, 1)
-	vm.regs = make([]Val, vm.stack_regs > 0 ? vm.stack_regs : STACK_REGS)
+	vm.regs, vm.regs_mapped = alloc_regs(vm.stack_regs > 0 ? vm.stack_regs : STACK_REGS)
 	vm.out = strings.builder_make()
 	vm.fuel = -1
 	vm.slice_end = -1
@@ -433,6 +436,20 @@ vm_init :: proc(vm: ^VM, p: ^Program, slots_of: ^VM = nil) {
 	}
 	heap.perm_mode = false
 	if heap.threshold == 0 do heap.threshold = gc_initial_threshold()
+}
+
+// The register stack comes straight from the OS: its pages arrive zeroed and cost nothing
+// until a frame touches them, so a VM's 16 MiB stack is free to create (zeroing it through the
+// allocator took about 0.6 ms per VM, most of a VM's creation).
+alloc_regs :: proc(n: int) -> (regs: []Val, mapped: bool) {
+	data, err := virtual.reserve_and_commit(uint(n * size_of(Val)))
+	if err != nil do return make([]Val, n), false
+	return ([^]Val)(raw_data(data))[:n], true
+}
+
+free_regs :: proc(regs: []Val) {
+	if len(regs) == 0 do return
+	virtual.release(raw_data(regs), uint(len(regs) * size_of(Val)))
 }
 
 push_cap :: proc(next: ^Caps, effect: string, inst: ^Inst) -> ^Caps {
