@@ -378,6 +378,10 @@ main :: proc() {
 		os.exit(cmd_add(positional[:]))
 	case "fetch":
 		os.exit(cmd_fetch())
+	case "key":
+		os.exit(cmd_key(positional[:]))
+	case "sign":
+		os.exit(cmd_sign(positional[:]))
 	case "lsp":
 		os.exit(cmd_lsp())
 	case "fix":

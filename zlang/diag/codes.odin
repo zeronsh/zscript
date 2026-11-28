@@ -359,6 +359,16 @@ the call and the record's fields must be known there:
     total = Row.fold(counts, 0, (n, x) => n + x.len())
 
 A function value has a single type, so it can't serve every field.`},
+	{"Z0243", "package signature does not verify", `The manifest pins the publisher's key for this dependency, and the archive's
+signature (the file at the url plus .sig) is missing or wasn't made with that
+key: the archive may not be the publisher's. Publishers sign with
+    zl key new release.key          -- prints the public key, ed25519-…
+    zl sign app-1.0.tar.gz --key release.key
+and a dependency pins the key with zl add <url> --key ed25519-…`},
+	{"Z0244", "package content changed since first use", `This url served different content when it was first fetched on this machine
+(the cache's first-use log). An archive at a fixed url shouldn't change, so this
+is refused unless the change is expected (a re-released version):
+    zl add <url> --accept-new`},
 	{"Z0313", "binding pattern can fail", `A pattern on the left of ` + "`=`" + ` takes a value apart, so it must match every value of
 its type. Tuples and records always do; a constructor of a type with several does not:
 

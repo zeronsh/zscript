@@ -128,9 +128,10 @@ untar_gz :: proc(archive: []u8, dir: string) -> (msg: string) {
 	return ""
 }
 
-// Downloads `url`, checks it against `want` (when given) and unpacks it into the cache.
+// Downloads `url`, checks it against `want` (when given) and, with a publisher `key`, its
+// signature (`url.sig`), then records it in the first-use log and unpacks it into the cache.
 @(private = "file")
-fetch_into_cache :: proc(url, want: string) -> (hash: string, ok: bool) {
+fetch_into_cache :: proc(url, want: string, key := "", accept_new := false) -> (hash: string, ok: bool) {
 	tmp := fmt.tprintf("%s.download", package_tmp())
 	if !download(url, tmp) do return "", false
 	data, err := os.read_entire_file(tmp, context.allocator)
@@ -141,6 +142,18 @@ fetch_into_cache :: proc(url, want: string) -> (hash: string, ok: bool) {
 		fmt.eprintf("error[Z0237]: %s has hash %s, but the manifest pins %s; refusing it\n", url, hash, want)
 		return "", false
 	}
+	if key != "" {
+		// the publisher signed the archive's hash: `zl sign` writes `<archive>.sig` next to it
+		stmp := fmt.tprintf("%s.sig", package_tmp())
+		got_sig := download(fmt.tprintf("%s.sig", url), stmp)
+		sig_data, serr := os.read_entire_file(stmp, context.allocator)
+		os.remove(stmp)
+		if !got_sig || serr != nil || !verify_signature(key, hash, strings.trim_space(string(sig_data))) {
+			fmt.eprintf("error[Z0243]: %s is not signed by the key the manifest pins (%s); refusing it\n", url, key)
+			return "", false
+		}
+	}
+	if !first_use_check(url, hash, accept_new) do return "", false
 	dest := driver.package_cache_path(hash)
 	if os.exists(dest) do return hash, true
 	if msg := untar_gz(data, dest); msg != "" {
@@ -168,17 +181,24 @@ dep_name :: proc(url: string) -> string {
 }
 
 cmd_add :: proc(args: []string) -> int {
-	if len(args) < 1 {fmt.eprintln("usage: zl add <url> [--name name]"); return 2}
+	if len(args) < 1 {fmt.eprintln("usage: zl add <url> [--name name] [--key ed25519-…] [--accept-new]"); return 2}
 	url := args[0]
 	name := dep_name(url)
-	for a, i in args do if a == "--name" && i + 1 < len(args) do name = args[i + 1]
-	hash, ok := fetch_into_cache(url, "")
+	key := ""
+	accept_new := false
+	for a, i in args {
+		if a == "--name" && i + 1 < len(args) do name = args[i + 1]
+		if a == "--key" && i + 1 < len(args) do key = args[i + 1]
+		if a == "--accept-new" do accept_new = true
+	}
+	hash, ok := fetch_into_cache(url, "", key, accept_new)
 	if !ok do return 1
+	key_field := key != "" ? fmt.tprintf(", key: %q", key) : ""
 	mpath, has := driver.find_manifest(".")
 	if !has {
 		mpath = "package.zl"
 		base := filepath.base(os.get_working_directory(context.allocator) or_else ".")
-		text := fmt.tprintf("export({{\n    name: %q,\n    version: \"0.1.0\",\n    deps: {{\n        %s: {{ url: %q, hash: %q }},\n    }},\n}})\n", base, name, url, hash)
+		text := fmt.tprintf("export({{\n    name: %q,\n    version: \"0.1.0\",\n    deps: {{\n        %s: {{ url: %q, hash: %q%s }},\n    }},\n}})\n", base, name, url, hash, key_field)
 		if os.write_entire_file(mpath, transmute([]u8)text) != nil {
 			fmt.eprintln("error: cannot write package.zl")
 			return 2
@@ -186,7 +206,7 @@ cmd_add :: proc(args: []string) -> int {
 	} else {
 		data, _ := os.read_entire_file(mpath, context.allocator)
 		text := string(data)
-		entry := fmt.tprintf("\n        %s: {{ url: %q, hash: %q }},", name, url, hash)
+		entry := fmt.tprintf("\n        %s: {{ url: %q, hash: %q%s }},", name, url, hash, key_field)
 		if i := strings.index(text, "deps: {"); i >= 0 {
 			at := i + len("deps: {")
 			text = strings.concatenate({text[:at], entry, text[at:]})
@@ -225,7 +245,7 @@ fetch_all :: proc(mpath: string) -> bool {
 			root = driver.package_cache_path(d.hash)
 			if !os.exists(root) {
 				fmt.printf("fetching %s\n", d.url)
-				if _, got := fetch_into_cache(d.url, d.hash); !got do return false
+				if _, got := fetch_into_cache(d.url, d.hash, d.key); !got do return false
 			}
 		}
 		sub, _ := filepath.join({root, "package.zl"})

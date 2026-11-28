@@ -21,6 +21,7 @@ Dependency :: struct {
 	path: string, // a path dependency, relative to the package
 	url:  string,
 	hash: string, // `sha256-<hex>` of the archive
+	key:  string, // `ed25519-<hex>`: the publisher's key; the archive must be signed with it (register 158)
 }
 
 Manifest :: struct {
@@ -129,6 +130,7 @@ read_manifest :: proc(path: string, sink: ^diag.Sink = nil) -> (m: Manifest, ok:
 					case "path": dep.path = v
 					case "url":  dep.url = v
 					case "hash": dep.hash = v
+					case "key":  dep.key = v
 					}
 				}
 				if dep.path == "" && (dep.url == "" || dep.hash == "") {
