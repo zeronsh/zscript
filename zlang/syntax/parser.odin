@@ -233,6 +233,25 @@ parse_item :: proc(p: ^Parser) -> (Item, bool) {
 			advance(p)
 			return parse_item(p)
 		}
+		{
+			// Java/C#: `public class Main {`, `static int f(…) {`, `int main(void) {`
+			k := p.pos
+			for k < len(p.toks) && p.toks[k].kind == .Ident && is_modifier(text(p, p.toks[k])) do k += 1
+			if k + 2 < len(p.toks) && p.toks[k].kind == .Ident && text(p, p.toks[k]) == "class" && p.toks[k + 1].kind == .Upper && p.toks[k + 2].kind == .LBrace && k + 3 < len(p.toks) && p.toks[k + 3].kind == .Newline {
+				// a class with methods (a `struct`-like one with fields only is read below)
+				q := k + 3
+				depth := 1
+				has_method := false
+				for q < len(p.toks) && depth > 0 {
+					if p.toks[q].kind == .LBrace do depth += 1
+					if p.toks[q].kind == .RBrace do depth -= 1
+					if depth == 1 && p.toks[q].kind == .LParen do has_method = true
+					q += 1
+				}
+				if has_method do return java_static_class(p, p.pos)
+			}
+			if f := java_method(p); f != nil do return f, true
+		}
 		if text(p, t) == "impl" && (peek(p, 1).kind == .Upper || peek(p, 1).kind == .Lt) {
 			// `impl Reading { fn level(&self) … }` (Rust): functions of the type
 			if it, ok := rust_impl(p); ok do return it, true
@@ -545,6 +564,22 @@ parse_params :: proc(p: ^Parser, close: Tok) -> [dynamic]Param {
 	skip_nl(p)
 	for !at(p, close) && !at(p, .EOF) {
 		t := peek(p)
+		if close == .RParen && java_param_ahead(p) {
+			// `String s`, `int n`, `List<String> xs`, `String[] args` (Java, C#, C): the name, then
+			// its type: `s: String`
+			ty_lo := t.span.lo
+			te := parse_type(p)
+			name := expect(p, .Ident, "for the parameter name")
+			ty_src := p.src[ty_lo - p.base:te.span.hi - p.base]
+			d := diag.error(p.sink, "Z0110", Span{ty_lo, name.span.hi}, "a parameter is written `%s: %s`", text(p, name), ty_src)
+			diag.with_fix(d, "write `name: Type`", Span{ty_lo, name.span.hi}, fmt.tprintf("%s: %s", text(p, name), ty_src), .Machine)
+			append(&ps, Param{name = text(p, name), span = name.span, ann = te})
+			prev_param_hi = name.span.hi
+			skip_nl(p)
+			if !accept(p, .Comma) do break
+			skip_nl(p)
+			continue
+		}
 		if t.kind == .Amp && (peek(p, 1).kind == .Ident) {
 			// `&self`, `&mut self` (Rust): a method takes the value; one that changes it in
 			// place returns the new value instead (Z0133)
@@ -967,6 +1002,7 @@ same_line :: proc(p: ^Parser, a, b: u32) -> bool {
 foreign_statement :: proc(p: ^Parser) -> bool {
 	t := peek(p)
 	if (t.kind == .LBracket || t.kind == .LBrace) && destructuring(p) do return true
+	if typed_local(p) do return false // re-read as `name: Type = value`
 	if t.kind == .LBrace && (peek(p, 1).kind == .Newline || peek(p, 1).kind == .EOF) {
 		// `{` ending a line opens a foreign block; any other `{` starts a record literal.
 		// Its body already continues until `end`, so deleting the `{` is exact (the matching
@@ -1755,6 +1791,206 @@ entry_update :: proc(p: ^Parser, e: ^Expr) -> (Stmt, bool) {
 	return desugar_assign(p, target, value, span), true
 }
 
+// A Java/C parameter at the cursor: a type (a primitive name, or a capitalized one with `<…>`
+// or `[]`) and then the name, before `,` or `)`.
+@(private)
+java_param_ahead :: proc(p: ^Parser) -> bool {
+	k := p.pos
+	t := p.toks[k]
+	if t.kind == .Ident {
+		w := text(p, t)
+		if foreign_prim(w) == w && w != "var" do return false
+		k += 1
+	} else if t.kind == .Upper {
+		k += 1
+		if p.toks[k].kind == .Lt {
+			depth := 0
+			for k < len(p.toks) && p.toks[k].kind != .Newline {
+				if p.toks[k].kind == .Lt do depth += 1
+				if p.toks[k].kind == .Gt do depth -= 1
+				k += 1
+				if depth == 0 do break
+			}
+		}
+	} else {
+		return false
+	}
+	for k + 1 < len(p.toks) && p.toks[k].kind == .LBracket && p.toks[k + 1].kind == .RBracket do k += 2
+	return k + 1 < len(p.toks) && p.toks[k].kind == .Ident && (p.toks[k + 1].kind == .Comma || p.toks[k + 1].kind == .RParen)
+}
+
+// Java's and C#'s modifiers, which Zlang has no use for.
+@(private)
+is_modifier :: proc(w: string) -> bool {
+	switch w {
+	case "public", "private", "protected", "static", "final", "abstract", "synchronized", "override", "virtual", "internal", "sealed", "readonly", "inline":
+		return true
+	}
+	return false
+}
+
+// `public static int count(String s) {` (Java, C#), `int main(void) {` (C): a function with its
+// result type first, `fn count(s: String) -> Int`. Nil (nothing consumed) when the tokens at
+// the cursor aren't one. `main`'s `String[] args` goes: Zlang's `main` takes none.
+@(private)
+java_method :: proc(p: ^Parser) -> ^Fn_Decl {
+	start := p.pos
+	k := p.pos
+	for k < len(p.toks) && p.toks[k].kind == .Ident && is_modifier(text(p, p.toks[k])) do k += 1
+	// the result type, as tokens: up to the name before `(`
+	j := k
+	if j < len(p.toks) && (p.toks[j].kind == .Upper || p.toks[j].kind == .Ident) {
+		j += 1
+		if j < len(p.toks) && p.toks[j].kind == .Lt {
+			depth := 0
+			for j < len(p.toks) && p.toks[j].kind != .Newline {
+				if p.toks[j].kind == .Lt do depth += 1
+				if p.toks[j].kind == .Gt do depth -= 1
+				j += 1
+				if depth == 0 do break
+			}
+		}
+		for j + 1 < len(p.toks) && p.toks[j].kind == .LBracket && p.toks[j + 1].kind == .RBracket do j += 2
+	}
+	if j == k || j + 1 >= len(p.toks) || p.toks[j].kind != .Ident || p.toks[j + 1].kind != .LParen do return nil
+	rt := p.toks[k]
+	if rt.kind == .Ident && foreign_prim(text(p, rt)) == text(p, rt) && text(p, rt) != "void" do return nil
+	name := p.toks[j]
+	// the `)` and the `{` after it
+	q := j + 1
+	depth := 0
+	for q < len(p.toks) {
+		if p.toks[q].kind == .LParen do depth += 1
+		if p.toks[q].kind == .RParen {
+			depth -= 1
+			if depth == 0 do break
+		}
+		q += 1
+	}
+	if q + 1 >= len(p.toks) || p.toks[q + 1].kind != .LBrace do return nil
+	rparen := p.toks[q]
+	void := rt.kind == .Ident && text(p, rt) == "void"
+	ty_src := p.src[rt.span.lo - p.base:p.toks[j - 1].span.hi - p.base]
+	is_main := text(p, name) == "main"
+	d := diag.error(p.sink, "Z0111", Span{p.toks[start].span.lo, name.span.hi}, "functions are declared `fn %s(…)%s`", text(p, name), void ? "" : fmt.tprintf(" -> %s", ty_src))
+	fx := diag.Fix{title = "write `fn`", applicability = .Machine}
+	append(&fx.edits, diag.Edit{Span{p.toks[start].span.lo, name.span.lo}, "fn "})
+	if is_main && q > j + 2 {
+		append(&fx.edits, diag.Edit{Span{p.toks[j + 1].span.hi, rparen.span.lo}, ""})
+	}
+	if !void do append(&fx.edits, diag.Edit{Span{rparen.span.hi, rparen.span.hi}, fmt.tprintf(" -> %s", ty_src)})
+	append(&d.fixes, fx)
+	// the result type, parsed where it stands, then `fn` read in front of the name
+	p.pos = k
+	ret: ^Type_Expr
+	if void {
+		advance(p)
+	} else {
+		marks := len(p.sink.diags)
+		ret = parse_type(p)
+		resize(&p.sink.diags, marks) // its spelling is in this fix
+	}
+	for p.pos < j do advance(p)
+	p.pos = j - 1
+	p.toks[p.pos] = Token{kind = .Fn, span = p.toks[p.pos].span}
+	f := parse_fn(p, false)
+	if ret != nil do f.ret_ann = ret
+	if is_main do clear(&f.params)
+	return f
+}
+
+// `public class Main { static … }` (Java, C#): a class of static methods only, which are
+// top-level functions in Zlang; the class and its braces go. Nil when it has instance fields or
+// a constructor (reported, without a fix).
+@(private)
+java_static_class :: proc(p: ^Parser, start: int) -> (Item, bool) {
+	k := start
+	for k < len(p.toks) && p.toks[k].kind == .Ident && is_modifier(text(p, p.toks[k])) do k += 1
+	kw := p.toks[k]
+	name := p.toks[k + 1]
+	open := p.toks[k + 2]
+	for p.pos <= k + 2 do advance(p)
+	d := diag.error(p.sink, "Z0132", kw.span, "Zlang has no classes: the methods of `%s` are top-level functions", text(p, name))
+	di := len(p.sink.diags) - 1
+	fx := diag.Fix{title = "remove the class around its functions", applicability = .Machine}
+	hdr_hi := open.span.hi
+	if at(p, .Newline) do hdr_hi = peek(p).span.hi
+	append(&fx.edits, diag.Edit{Span{p.toks[start].span.lo, hdr_hi}, ""})
+	ok := true
+	count := 0
+	for {
+		skip_nl(p)
+		if at(p, .RBrace) || at(p, .EOF) do break
+		if f := java_method(p); f != nil {
+			append(&p.extra_items, f)
+			count += 1
+			continue
+		}
+		ok = false
+		diag.with_note(&p.sink.diags[di], "only static methods convert by themselves: give fields and constructors a `type` of their own")
+		skip_line(p)
+	}
+	close := expect(p, .RBrace, "to close the class")
+	ls := close.span.lo
+	for ls > p.base && (p.src[ls - p.base - 1] == ' ' || p.src[ls - p.base - 1] == '\t') do ls -= 1
+	hi := close.span.hi
+	if at(p, .Newline) do hi = peek(p).span.hi
+	append(&fx.edits, diag.Edit{Span{ls, hi}, ""})
+	if ok do append(&p.sink.diags[di].fixes, fx)
+	if count == 0 do return nil, false
+	last := p.extra_items[len(p.extra_items) - 1]
+	pop(&p.extra_items)
+	return last, true
+}
+
+// `int count = 0;`, `List<String> words = new ArrayList<>();`, `String s = …` (Java, C#, C, C++):
+// Zlang declares by assigning, with the type as an annotation, `count: Int = 0`. The tokens
+// are put in that order for the parser; true when they were.
+@(private)
+typed_local :: proc(p: ^Parser) -> bool {
+	t := peek(p)
+	k := p.pos
+	if t.kind == .Ident {
+		w := text(p, t)
+		if foreign_prim(w) == w || w == "string" do return false
+		k += 1
+	} else if t.kind == .Upper {
+		k += 1
+		for k + 1 < len(p.toks) && p.toks[k].kind == .Dot && p.toks[k + 1].kind == .Upper do k += 2
+		if k < len(p.toks) && p.toks[k].kind == .Lt && p.toks[k].span.lo == p.toks[k - 1].span.hi {
+			depth := 0
+			for k < len(p.toks) {
+				if p.toks[k].kind == .Lt do depth += 1
+				if p.toks[k].kind == .Gt do depth -= 1
+				if p.toks[k].kind == .Newline || p.toks[k].kind == .EOF do return false
+				k += 1
+				if depth == 0 do break
+			}
+		}
+	} else {
+		return false
+	}
+	// `int[]`, `String[]`
+	for k + 1 < len(p.toks) && p.toks[k].kind == .LBracket && p.toks[k + 1].kind == .RBracket do k += 2
+	if k + 1 >= len(p.toks) || p.toks[k].kind != .Ident || p.toks[k + 1].kind != .Assign do return false
+	name := p.toks[k]
+	type_lo, type_hi := t.span.lo, p.toks[k - 1].span.hi
+	ty_src := p.src[type_lo - p.base:type_hi - p.base]
+	d := diag.error(p.sink, "Z0110", Span{type_lo, name.span.hi}, "a variable is declared by assigning it, its type an annotation: `%s: %s = …`", text(p, name), ty_src)
+	diag.with_fix(d, "write `name: Type`", Span{type_lo, name.span.hi}, fmt.tprintf("%s: %s", text(p, name), ty_src), .Machine)
+	// reorder: name, `:`, the type's tokens, then `=` as before
+	type_toks := make([dynamic]Token, context.temp_allocator)
+	for q := p.pos; q < k; q += 1 do append(&type_toks, p.toks[q])
+	p.toks[p.pos] = name
+	p.toks[p.pos + 1] = Token{kind = .Colon, span = Span{name.span.hi, name.span.hi}}
+	// the type's tokens fill the slots up to the name's old one
+	need := len(type_toks) + 2
+	have := k + 1 - p.pos
+	if need > have do inject_at(&p.toks, p.pos + 2, ..type_toks[:need - have])
+	for tt, q in type_toks do p.toks[p.pos + 2 + q] = tt
+	return true
+}
+
 // `[a, b] = xs` and `{ name, price } = item` (JavaScript's destructuring, Python's unpacking):
 // one assignment per name, `a = xs[0]`, `name = item.name`. A machine fix when the source is a
 // name or a field path (reading it again is free); else for review. False when the statement
@@ -2099,6 +2335,20 @@ parse_stmt :: proc(p: ^Parser) -> Stmt {
 	start := p.pos
 	e := parse_expr(p)
 	if m, ok := entry_update(p, e); ok do return m
+	if c, isc := e.v.(Call_E); isc && len(c.args) == 1 {
+		// `Collections.sort(words)` (Java): sorting in place is assigning the sorted list
+		if f, isf := c.callee.v.(Field_E); isf && (f.name == "sort" || f.name == "reverse" || f.name == "shuffle") {
+			if root, isr := f.object.v.(Ident_E); isr && root.name == "Collections" {
+				if target, ist := c.args[0].v.(Ident_E); ist {
+					repl := fmt.tprintf("%s = %s.%s()", target.name, target.name, f.name)
+					d := diag.error(p.sink, "Z0111", e.span, "Zlang's lists don't change in place: `%s`", repl)
+					diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Machine)
+					value := new_expr(e.span, Call_E{callee = new_expr(e.span, Field_E{object = c.args[0], name = f.name, name_span = f.name_span})})
+					return desugar_assign(p, c.args[0], value, e.span)
+				}
+			}
+		}
+	}
 	if at(p, .Assign) {
 		eq := advance(p)
 		v := parse_expr(p)
@@ -2990,6 +3240,46 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 		}
 		if w == "make" && peek(p, 1).kind == .LParen {
 			if m := go_make(p); m != nil do return m
+		}
+		if w == "new" && peek(p, 1).kind == .Upper {
+			// `new ArrayList<>()`, `new HashMap<String, Integer>()`, `new Point(1, 2)` (Java, C#,
+			// JavaScript): a collection's empty literal, or the constructor called as it is
+			kw := advance(p)
+			ty := peek(p)
+			tname := text(p, ty)
+			k := p.pos + 1
+			if p.toks[k].kind == .Lt {
+				depth := 0
+				for k < len(p.toks) && p.toks[k].kind != .Newline {
+					if p.toks[k].kind == .Lt do depth += 1
+					if p.toks[k].kind == .Gt do depth -= 1
+					k += 1
+					if depth == 0 do break
+				}
+			}
+			empty := ""
+			switch foreign_type_name(tname) {
+			case "List": empty = "[]"
+			case "Map":  empty = "[:]"
+			case "Set":  empty = "Set.new()"
+			}
+			if tname == "StringBuilder" do empty = "\"\""
+			if empty != "" && k + 1 < len(p.toks) && p.toks[k].kind == .LParen && p.toks[k + 1].kind == .RParen {
+				close := p.toks[k + 1]
+				for p.pos <= k + 1 do advance(p)
+				span := diag.span_join(kw.span, close.span)
+				d := diag.error(p.sink, "Z0111", kw.span, "Zlang has no `new`: an empty %s is `%s`", tname, empty)
+				diag.with_fix(d, fmt.tprintf("write `%s`", empty), span, empty, .Machine)
+				switch empty {
+				case "[]": return new_expr(span, List_E{})
+				case "\"\"": return new_expr(span, Str_E{value = ""})
+				}
+				owner := empty == "[:]" ? "Map" : "Set"
+				return new_expr(span, Call_E{callee = new_expr(span, Field_E{object = new_expr(span, Ident_E{name = owner}), name = "new", name_span = span})})
+			}
+			d := diag.error(p.sink, "Z0111", kw.span, "Zlang has no `new`: a value is built by calling its constructor")
+			diag.with_fix(d, "remove `new`", Span{kw.span.lo, ty.span.lo}, "", .Machine)
+			return parse_primary(p)
 		}
 		if peek(p, 1).kind == .Bang && t.span.hi == peek(p, 1).span.lo && (peek(p, 2).kind == .LParen || peek(p, 2).kind == .LBracket) {
 			// `println!(…)`, `vec![…]`, `format!(…)` (Rust's macros)
@@ -4627,7 +4917,8 @@ for_each_header :: proc(p: ^Parser) -> (names: [dynamic]Token, start: int, paren
 		}
 	}
 	// inside the parentheses: an optional declaration word or type, the name, then `of`/`in`/`:`
-	if word(p, j, "const") || word(p, j, "let") || word(p, j, "var") || word(p, j, "final") || word(p, j, "auto") || tk(p, j).kind == .Upper {
+	if word(p, j, "const") || word(p, j, "let") || word(p, j, "var") || word(p, j, "final") || word(p, j, "auto") || tk(p, j).kind == .Upper || (tk(p, j).kind == .Ident && foreign_prim(text(p, tk(p, j))) != text(p, tk(p, j))) {
+		// (`for (char c : s)`, `for (int v : xs)`: a primitive type names it too)
 		if tk(p, j + 1).kind == .Ident do j += 1
 	}
 	if tk(p, j).kind == .Ident && (word(p, j + 1, "of") || word(p, j + 1, "in") || tk(p, j + 1).kind == .Colon) {
@@ -5233,7 +5524,8 @@ foreign_stdlib_module :: proc(name: string) -> bool {
 	case "os", "sys", "json", "re", "time", "math", "subprocess", "pathlib", "shutil", "glob",
 	     "random", "datetime", "collections", "itertools", "functools", "typing", "fs", "path",
 	     "child_process", "util", "process", "io", "strings", "strconv", "fmt", "bufio", "csv",
-	     "argparse", "logging", "asyncio", "threading", "dataclasses", "enum", "string":
+	     "argparse", "logging", "asyncio", "threading", "dataclasses", "enum", "string",
+	     "java", "javax", "kotlin", "scala":
 		return true
 	}
 	return false

@@ -1,0 +1,5 @@
+apple: Some(2)
+banana: Some(3)
+kiwi: Some(2)
+total vowels: 7
+longest: banana (6)

@@ -501,6 +501,26 @@ infer_field :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Field_E) -> Type_Id
 			return infer_ident(c, e, &e.v.(syntax.Ident_E))
 		}
 	}
+	if id, ok := v.object.v.(syntax.Ident_E); ok && is_upper(id.name) && lookup_local(c, id.name) == nil {
+		// `String::length` (Java's method reference, `::` read as `.`): the function
+		// `x => x.len()`, when the type has that method (by Zlang's name)
+		key := fmt.tprintf("%s.%s", id.name, v.name)
+		mname := v.name
+		if !(key in c.globals) {
+			if zl, okf := foreign_method(c, id.name, v.name); okf do mname = zl
+		}
+		mkey := fmt.tprintf("%s.%s", id.name, mname)
+		if g, isg := c.globals[mkey]; isg && g.kind == .Fn && g.fn_decl != nil && len(g.fn_decl.params) == 1 && !(id.name in c.ctor_names) {
+			repl := fmt.tprintf("x => x.%s()", mname)
+			d := rerr(c, "Z0208", e.span, "a method as a function is a lambda: `%s`", repl)
+			diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Machine)
+			lam := syntax.Lambda_E{}
+			append(&lam.params, syntax.Param{name = "$m", span = e.span})
+			lam.body = syntax.new_expr(e.span, syntax.Call_E{callee = syntax.new_expr(e.span, syntax.Field_E{object = syntax.new_expr(e.span, syntax.Ident_E{name = "$m"}), name = mname, name_span = v.name_span})})
+			e.v = lam
+			return infer_lambda(c, e, &e.v.(syntax.Lambda_E), 0)
+		}
+	}
 	if id, ok := v.object.v.(syntax.Ident_E); ok && is_upper(id.name) {
 		// `Float.pi`: a constant that belongs to a type
 		key := fmt.tprintf("%s.%s", id.name, v.name)
@@ -1557,8 +1577,12 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 	// every value immutable, so each is the value itself
 	if len(v.args) == 0 && (on.kind == .Var || (on.kind == .Con && (on.name == "List" || on.name == "String" || on.name == "Map" || on.name == "Set" || on.name == "Option"))) {
 		identity := false
-		switch f.name {
-		case "iter", "into_iter", "iter_mut", "collect", "cloned", "copied", "clone", "to_vec", "to_owned", "as_slice", "by_ref", "into", "as_ref", "deref":
+		// a method the type really has is never dropped (`Set.toList` makes a list)
+		has_own := on.kind == .Con && fmt.tprintf("%s.%s", on.name, f.name) in c.globals
+		// a map's `iter()`, `toList()`, `stream()` are its entries (a foreign name, below)
+		if on.kind == .Con && (on.name == "Map" || on.name == "Set") && f.name != "clone" && f.name != "cloned" && f.name != "to_owned" do has_own = true
+		if !has_own do switch f.name {
+		case "iter", "into_iter", "iter_mut", "collect", "cloned", "copied", "clone", "to_vec", "to_owned", "as_slice", "by_ref", "into", "as_ref", "deref", "stream", "toList", "asList":
 			identity = on.kind == .Con || !(f.name in c.methods)
 		case "to_string", "as_str", "toString":
 			identity = on.kind == .Con && on.name == "String"
@@ -1581,6 +1605,34 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 			e.v = f.object.v
 			e.span = f.object.span
 			return infer(c, e), true
+		}
+	}
+	// `xs.max(Comparator.comparing(f))`, `sort(Comparator.comparing(f))` (Java): by a key,
+	// `maxBy(f)`, `sortBy(f)`
+	if on.kind == .Con && on.name == "List" && len(v.args) == 1 && (f.name == "max" || f.name == "min" || f.name == "sort" || f.name == "sorted") {
+		if cc, iscc := v.args[0].v.(syntax.Call_E); iscc && len(cc.args) == 1 {
+			if cf, iscf := cc.callee.v.(syntax.Field_E); iscf && cf.name == "comparing" {
+				if cid, iscid := cf.object.v.(syntax.Ident_E); iscid && cid.name == "Comparator" {
+					zl := f.name == "max" ? "maxBy" : f.name == "min" ? "minBy" : "sortBy"
+					repl := fmt.tprintf("%s(%s)", zl, expr_text(c, cc.args[0]))
+					d := rerr(c, "Z0208", f.name_span, "a key goes straight to `%s`: `.%s`", zl, repl)
+					diag.with_fix(d, fmt.tprintf("write `.%s`", repl), Span{f.name_span.lo, e.span.hi}, repl, .Machine)
+					f.name = zl
+					v.args[0] = cc.args[0]
+					return try_method(c, e, v, f, ot)
+				}
+			}
+		}
+	}
+	// `opt.orElse(value)` (Java): the value when absent is `unwrapOr` (Zlang's `orElse` takes
+	// another `Option`)
+	if on.kind == .Con && on.name == "Option" && f.name == "orElse" && len(v.args) == 1 {
+		an := node(s, infer(c, v.args[0]))
+		if an.kind == .Con && an.name != "Option" {
+			d := rerr(c, "Z0208", f.name_span, "`orElse` takes another `Option`; a plain value when absent is `unwrapOr`")
+			diag.with_fix(d, "write `unwrapOr`", f.name_span, "unwrapOr", .Machine)
+			f.name = "unwrapOr"
+			return try_method(c, e, v, f, ot)
 		}
 	}
 	// `xs.forEach((x, i) => …)`, `xs.map((x, i) => …)` (JavaScript): the index comes from
@@ -2344,6 +2396,7 @@ infer_binary :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Binary_E) -> Type_
 	if v.op == .Plus {
 		if t, ok := concat_to_interp(c, e, v); ok do return t
 	}
+	if t, ok := index_of_test(c, e, v); ok do return t
 	lt := infer(c, v.lhs)
 	rt := infer(c, v.rhs)
 	#partial switch v.op {
@@ -3187,6 +3240,7 @@ foreign_method :: proc(c: ^Checker, owner, name: string) -> (string, bool) {
 	case "strip":                                       cands = {"trim"}
 	case "padLeft", "PadLeft", "rjust":                 cands = {"padStart"}
 	case "splitlines", "lines":                         cands = {"lines"}
+	case "toCharArray", "split('')":                    cands = {"chars"}
 	case "millis", "asMillis", "as_millis", "Milliseconds", "toMillis", "inMilliseconds", "inWholeMilliseconds", "totalMilliseconds": cands = {"toMs"}
 	case "as_secs", "as_secs_f64", "Seconds", "inSeconds", "total_seconds", "totalSeconds": cands = {"toSeconds"}
 	case "as_nanos", "Nanoseconds", "inNanoseconds", "toNanos": cands = {"toNs"}
@@ -3251,6 +3305,45 @@ foreign_rename :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^synt
 		diag.with_fix(d, fmt.tprintf("did you mean `.%s`?", zl), f.name_span, zl, .Machine)
 	}
 	f.name = zl
+}
+
+// `s.indexOf(x) >= 0`, `!= -1`, `> -1` and `== -1`, `< 0` (Java, JavaScript): a containment test,
+// `s.contains(x)` or `not s.contains(x)` (Zlang's `indexOf` is an `Option`).
+@(private)
+index_of_test :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Binary_E) -> (Type_Id, bool) {
+	call, isc := v.lhs.v.(syntax.Call_E)
+	if !isc || len(call.args) != 1 do return 0, false
+	f, isf := call.callee.v.(syntax.Field_E)
+	if !isf || (f.name != "indexOf" && f.name != "find" && f.name != "IndexOf") do return 0, false
+	n: i64
+	#partial switch r in v.rhs.v {
+	case syntax.Int_E: n = r.value
+	case syntax.Unary_E:
+		lit, isl := r.operand.v.(syntax.Int_E)
+		if r.op != .Minus || !isl do return 0, false
+		n = -lit.value
+	case: return 0, false
+	}
+	present, absent := false, false
+	#partial switch v.op {
+	case .Ge:  present = n == 0
+	case .Gt:  present = n == -1
+	case .Neq: present = n == -1
+	case .Eq:  absent = n == -1
+	case .Lt:  absent = n == 0
+	}
+	if !present && !absent do return 0, false
+	repl := fmt.tprintf("%s%s.contains(%s)", absent ? "not " : "", expr_text(c, f.object), expr_text(c, call.args[0]))
+	d := rerr(c, "Z0301", e.span, "`%s` is an `Option` in Zlang; a containment test is `%s`", f.name, repl)
+	diag.with_fix(d, fmt.tprintf("write `%s`", repl), e.span, repl, .Machine)
+	contains := syntax.Call_E{callee = syntax.new_expr(f.name_span, syntax.Field_E{object = f.object, name = "contains", name_span = f.name_span})}
+	append(&contains.args, call.args[0])
+	if absent {
+		e.v = syntax.Unary_E{op = .Not, operand = syntax.new_expr(e.span, contains)}
+	} else {
+		e.v = contains
+	}
+	return infer(c, e), true
 }
 
 // `"total: " + n + " items"` (Java, JavaScript, C#, Python): text built with `+` is one
@@ -3505,7 +3598,13 @@ foreign_module_call :: proc(c: ^Checker, callee: ^syntax.Expr) -> (zl: string, p
 			cur = v.object
 			continue
 		case syntax.Ident_E:
-			if len(v.name) == 0 || v.name[0] < 'a' || v.name[0] > 'z' do return "", "", false
+			if len(v.name) == 0 do return "", "", false
+			if v.name[0] >= 'A' && v.name[0] <= 'Z' {
+				// `System.out.println` (Java): a capitalized root that names nothing in Zlang
+				if v.name in c.types || v.name in c.effects || v.name in c.ctor_names do return "", "", false
+			} else if v.name[0] < 'a' || v.name[0] > 'z' {
+				return "", "", false
+			}
 			if lookup_local(c, v.name) != nil do return "", "", false
 			if _, _, g := resolve_global(c, v.name); g do return "", "", false
 			if fa, hasf := c.aliases[c.cur_file]; hasf && v.name in fa do return "", "", false
@@ -3551,7 +3650,10 @@ foreign_module_call :: proc(c: ^Checker, callee: ^syntax.Expr) -> (zl: string, p
 	case "math.pow", "Math.pow", "math.Pow":                                 zl = "Float.pow"
 	case "math.log", "Math.log", "math.Log":                                 zl = "Float.ln"
 	case "sys.exit", "process.exit", "os.Exit":                              zl = "Process.exit"
-	case "console.log", "console.info", "fmt.Println", "fmt.Print", "sys.stdout.write": zl = "print"
+	case "console.log", "console.info", "fmt.Println", "fmt.Print", "sys.stdout.write", "System.out.println", "System.out.print": zl = "print"
+	case "System.err.println", "System.err.print":                        zl = "eprint"
+	case "Math.max":                                                         zl = "max"
+	case "Math.min":                                                         zl = "min"
 	case "console.error", "console.warn", "fmt.Fprintln", "sys.stderr.write":         zl = "eprint"
 	case:                                                                    return "", "", false
 	}
@@ -3570,7 +3672,14 @@ foreign_path :: proc(c: ^Checker, callee: ^syntax.Expr) -> string {
 			cur = v.object
 			continue
 		case syntax.Ident_E:
-			if len(v.name) == 0 || v.name[0] < 'a' || v.name[0] > 'z' do return ""
+			if len(v.name) == 0 do return ""
+			if v.name[0] >= 'A' && v.name[0] <= 'Z' {
+				// `System.out.println`, `Collections.sort`, `Math.max` (Java, C#, JavaScript): a
+				// capitalized root that names nothing in Zlang
+				if v.name in c.types || v.name in c.effects || v.name in c.ctor_names do return ""
+			} else if v.name[0] < 'a' || v.name[0] > 'z' {
+				return ""
+			}
 			if lookup_local(c, v.name) != nil do return ""
 			if _, _, g := resolve_global(c, v.name); g do return ""
 			if fa, hasf := c.aliases[c.cur_file]; hasf && v.name in fa do return ""
@@ -3642,6 +3751,10 @@ foreign_receiver_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -
 @(private)
 foreign_format_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> bool {
 	path := foreign_path(c, v.callee)
+	if f, isf := v.callee.v.(syntax.Field_E); isf && f.name == "format" && len(v.args) >= 2 {
+		// `String.format("%s: %d", a, b)` (Java): the same verbs as Go's `Sprintf`
+		if id, isid := f.object.v.(syntax.Ident_E); isid && id.name == "String" do path = "fmt.Sprintf"
+	}
 	is_printf := path == "fmt.Printf"
 	is_sprintf := path == "fmt.Sprintf"
 	if (!is_printf && !is_sprintf) || len(v.args) == 0 do return false

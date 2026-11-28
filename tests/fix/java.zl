@@ -1,0 +1,35 @@
+import java.util.*;
+
+public class Main {
+    static int countVowels(String s) {
+        int count = 0;
+        for (char c : s.toCharArray()) {
+            if ("aeiou".indexOf(c) >= 0) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    public static void main(String[] args) {
+        List<String> words = new ArrayList<>();
+        words.add("banana");
+        words.add("kiwi");
+        words.add("apple");
+        Map<String, Integer> vowels = new HashMap<>();
+        for (String w : words) {
+            vowels.put(w, countVowels(w));
+        }
+        Collections.sort(words);
+        for (String w : words) {
+            System.out.println(w + ": " + vowels.get(w));
+        }
+        int total = 0;
+        for (int v : vowels.values()) {
+            total += v;
+        }
+        System.out.println("total vowels: " + total);
+        String longest = words.stream().max(Comparator.comparing(String::length)).orElse("");
+        System.out.println(String.format("longest: %s (%d)", longest, longest.length()));
+    }
+}

@@ -1,0 +1,31 @@
+fn countVowels(s: String) -> Int
+    count: Int = 0
+    s.chars().each do |c|
+        if "aeiou".contains(c) then
+            count = count + 1
+        end
+    end
+    count
+end
+
+fn main()
+    words: List<String> = []
+    words = words.push("banana")
+    words = words.push("kiwi")
+    words = words.push("apple")
+    vowels: Map<String, Int> = [:]
+    words.each do |w|
+        vowels = vowels.set(w, countVowels(w))
+    end
+    words = words.sort()
+    words.each do |w|
+        print("{w}: {vowels.get(w)}")
+    end
+    total: Int = 0
+    vowels.values().each do |v|
+        total = total + v
+    end
+    print("total vowels: {total}")
+    longest: String = words.maxBy(x => x.len()).unwrapOr("")
+    print("longest: {longest} ({longest.len()})")
+end
