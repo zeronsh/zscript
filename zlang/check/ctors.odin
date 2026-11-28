@@ -49,7 +49,12 @@ resolve_ctor :: proc(c: ^Checker, name: string, span: Span, expected: Type_Id = 
 	if found && c.cur_file != 0 {
 		// a native resource's constructor wraps a host handle: only the prelude builds or
 		// opens one, so user code can't forge or inspect handles (spec §12.4)
-		if ci := c.ctors[key]; is_native_resource(c, ci.type_name) || is_opaque_type(c, ci.type_name) {
+		if ci := c.ctors[key]; ci.file in c.native_files && ci.file != c.cur_file {
+			// a native library's type (register 156): only its descriptor builds or takes apart
+			// its values, so a handle can't be forged or closed twice
+			d := err(c, "Z0452", span, "`%s` values come from a native library; `%s` can't be built or taken apart here", ci.type_name, ci.name)
+			diag.with_help(d, "use the functions the library declares for `%s`", ci.type_name)
+		} else if is_native_resource(c, ci.type_name) || is_opaque_type(c, ci.type_name) {
 			d := err(c, "Z0452", span, "`%s` values come from the runtime; `%s` can't be built or taken apart here", ci.type_name, ci.name)
 			if ci.type_name == "Bytes" do diag.with_help(d, "make one with `text.toBytes()`, `Bytes.fromList([...])`, `Bytes.fromHex(s)` or `Fs.readBytes(path)`")
 			else do diag.with_help(d, "open one with `%s.open(path)` or `%s.create(path)`", ci.type_name, ci.type_name)

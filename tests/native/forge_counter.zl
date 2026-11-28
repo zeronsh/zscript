@@ -1,0 +1,6 @@
+-- expect Z0452: a native library's `Counter` can't be built or taken apart by the program
+fn main() ! {Console, Counters}
+    h = Counters.create(1)
+    c = CounterOf(h)
+    print(c.bump())
+end

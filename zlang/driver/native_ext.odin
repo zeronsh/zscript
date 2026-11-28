@@ -37,11 +37,20 @@ load_native_ext :: proc(path: string) -> (ext: Native_Ext, err: string) {
 	f := diag.add_source(&sink, path, ext.descriptor)
 	sink.current = f
 	m := syntax.parse_module(ext.descriptor, &sink, f)
+	// one effect, and the types and functions that wrap it: a handle the library returns as a
+	// `HostRef` becomes a resource when the descriptor wraps it in a type with `fn T.close`
+	// (register 156); the descriptor's types are opaque to the program
 	for item in m.items {
-		if e, is_eff := item.(^syntax.Effect_Decl); is_eff do ext.effect = e.name
-		else do return ext, fmt.aprintf("the descriptor of `%s` may only declare its effect", path)
+		#partial switch it in item {
+		case ^syntax.Effect_Decl:
+			if ext.effect != "" do return ext, fmt.aprintf("the descriptor of `%s` declares more than one effect", path)
+			ext.effect = it.name
+		case ^syntax.Type_Decl, ^syntax.Fn_Decl:
+		case:
+			return ext, fmt.aprintf("the descriptor of `%s` may declare its effect, and types and functions over it, only", path)
+		}
 	}
-	if sink.error_count > 0 || ext.effect == "" do return ext, fmt.aprintf("the descriptor of `%s` is not one `effect … end` declaration", path)
+	if sink.error_count > 0 || ext.effect == "" do return ext, fmt.aprintf("the descriptor of `%s` declares no `effect … end`", path)
 	return ext, ""
 }
 

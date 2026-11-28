@@ -56,6 +56,7 @@ load_text_extra :: proc(path, text: string, json: bool, host_effects: []string, 
 	// native extensions' descriptors: their effects, declared for the program (spec §20.4)
 	for e in natives {
 		nf := diag.add_source(&s.sink, e.path, e.descriptor)
+		s.checker.native_files[nf] = true
 		s.sink.current = nf
 		nm := new(syntax.Module)
 		nm^ = syntax.parse_module(e.descriptor, &s.sink, nf)

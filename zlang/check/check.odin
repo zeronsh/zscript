@@ -182,6 +182,7 @@ Checker :: struct {
 	constraints:    [dynamic]Constraint,
 	fn_constraints: map[string][dynamic]Fn_Constraint, // generalized: `where a: Shape`
 	cur_decl:       string, // the top-level declaration being inferred
+	native_files:   map[int]bool, // native libraries' descriptors: their types are opaque elsewhere
 	in_union_ann: bool,   // reading a member of `Fail<...>`, where `T[A | B]` sets are allowed
 	rec_fields:   [dynamic]string, // exhaustiveness: the field universe of the current match
 	or_alt:       bool, // checking a later alternative of an or-pattern: its binders reuse the first's

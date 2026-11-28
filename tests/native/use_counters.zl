@@ -1,0 +1,18 @@
+-- A native library's handles as resources (register 156): `Counter` closes where its owner's
+-- scope ends, on every exit path; `Counters.live` shows the C side released each one.
+fn tally(start: Int) -> Int ! {Counters}
+    c = Counter.open(start)
+    c.bump()
+    c.bump()
+end
+
+fn holdOne() -> Unit ! {Console, Counters}
+    a = Counter.open(100)
+    print("{a.bump()}, live while open: {Counters.live()}")
+end
+
+fn main() ! {Console, Counters}
+    print(tally(10))
+    holdOne()
+    print("live at the end: {Counters.live()}")
+end
