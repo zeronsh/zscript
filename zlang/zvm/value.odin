@@ -7,6 +7,8 @@
 // a fresh copy — the copy-out design of §9.4.
 package zvm
 
+import "base:runtime"
+import "../diag"
 import "../syntax"
 import "core:fmt"
 import "core:math"
@@ -105,12 +107,91 @@ vstr :: proc(s: string) -> Val {
 	return vptr(.Str, o)
 }
 
-as_str :: #force_inline proc(v: Val) -> string {return (^Str_O)(v.p).s}
-as_list :: #force_inline proc(v: Val) -> ^List_O {return (^List_O)(v.p)}
-as_rec :: #force_inline proc(v: Val) -> ^Rec_O {return (^Rec_O)(v.p)}
-as_ctor :: #force_inline proc(v: Val) -> ^Ctor_O {return (^Ctor_O)(v.p)}
-as_clo :: #force_inline proc(v: Val) -> ^Clo_O {return (^Clo_O)(v.p)}
-as_box :: #force_inline proc(v: Val) -> ^Box_O {return (^Box_O)(v.p)}
+// Accessors check the tag (register 149): code the compiler wrote never fails the check, but
+// an image is data, and one forged or corrupted to use a value as the wrong kind must not read
+// memory as that kind. A mismatch counts a fault and hands back a valid stand-in of the kind
+// asked for (empty, inert), so execution stays memory-safe until `run` turns the fault into
+// defect Z0951. The check is a compare and a well-predicted branch.
+as_str :: #force_inline proc(v: Val) -> string {
+	if v.tag != .Str do return fault_str()
+	return (^Str_O)(v.p).s
+}
+as_list :: #force_inline proc(v: Val) -> ^List_O {
+	if v.tag != .List do return fault_list()
+	return (^List_O)(v.p)
+}
+as_rec :: #force_inline proc(v: Val) -> ^Rec_O {
+	if v.tag != .Rec do return fault_rec()
+	return (^Rec_O)(v.p)
+}
+as_ctor :: #force_inline proc(v: Val) -> ^Ctor_O {
+	if v.tag != .Ctor do return fault_ctor()
+	return (^Ctor_O)(v.p)
+}
+as_clo :: #force_inline proc(v: Val) -> ^Clo_O {
+	if v.tag != .Clo do return fault_clo()
+	return (^Clo_O)(v.p)
+}
+as_box :: #force_inline proc(v: Val) -> ^Box_O {
+	if v.tag != .Box do return fault_box()
+	return (^Box_O)(v.p)
+}
+as_ref :: #force_inline proc(v: Val) -> ^Ref_O {
+	if v.tag != .Ref do return fault_ref()
+	return (^Ref_O)(v.p)
+}
+
+// Faults since the running VM last checked (per thread: parallel workers run their own code).
+@(thread_local)
+type_faults: int
+
+@(private = "file")
+Stand_In :: struct($T: typeid) {
+	h: Header,
+	o: T,
+}
+
+// Each fault returns a fresh copy of the stand-in, so whatever the faulting code writes into one
+// can't reach the next; they are permanent (never collected) and own nothing.
+@(private = "file")
+stand_in :: proc($T: typeid, o: T) -> ^T {
+	s := new(Stand_In(T), runtime.heap_allocator())
+	s.h.perm = true
+	s.h.kind = .Box
+	s.o = o
+	return &s.o
+}
+
+@(private = "file")
+stand_in_ctor := Ctor_Info{name = "?", type_name = "?"}
+@(private = "file")
+stand_in_shape := Shape{}
+
+@(cold)
+fault_str :: proc() -> string {type_faults += 1; return ""}
+@(cold)
+fault_list :: proc() -> ^List_O {type_faults += 1; return stand_in(List_O, {})}
+@(cold)
+fault_rec :: proc() -> ^Rec_O {type_faults += 1; return stand_in(Rec_O, {shape = &stand_in_shape})}
+@(cold)
+fault_ctor :: proc() -> ^Ctor_O {type_faults += 1; return stand_in(Ctor_O, {ctor = &stand_in_ctor})}
+// An inert function: called (or run as a `handle` body) with any arguments, it returns `()`.
+// It belongs to the running program, as every frame's code does.
+@(cold)
+fault_clo :: proc() -> ^Clo_O {
+	type_faults += 1
+	pr := new(Proto, runtime.heap_allocator())
+	pr.name = "<stand-in>"
+	pr.nregs = 8
+	append(&pr.code, Instr{op = .LoadUnit}, Instr{op = .Ret})
+	append(&pr.spans, diag.Span{}, diag.Span{})
+	if cur_vm != nil do pr.prog = cur_vm.p
+	return stand_in(Clo_O, {kind = .Proto, proto = pr})
+}
+@(cold)
+fault_box :: proc() -> ^Box_O {type_faults += 1; return stand_in(Box_O, {})}
+@(cold)
+fault_ref :: proc() -> ^Ref_O {type_faults += 1; return stand_in(Ref_O, {})}
 
 rec_get :: proc(r: ^Rec_O, name: string) -> (Val, bool) {
 	for n, i in r.shape.names do if n == name do return r.vals[i], true
@@ -240,7 +321,7 @@ write_val :: proc(b: ^strings.Builder, v: Val, top: bool) {
 		write_val(b, as_box(v).v, top)
 	case .Ref:
 		strings.write_string(b, "Ref(")
-		write_val(b, (^Ref_O)(v.p).v, false)
+		write_val(b, as_ref(v).v, false)
 		strings.write_byte(b, ')')
 	}
 }

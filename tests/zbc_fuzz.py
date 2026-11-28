@@ -22,5 +22,15 @@ for i in range(count):
     if p.returncode not in (0, 1, 2, 70):  # 1: an error raised out of main; 70: a defect (spec §20.1)
         crashed += 1
         print(f'crash: seed {i}, exit {p.returncode}')
+# semantic corruption (register 149): opcodes swapped after loading, so the structural
+# verifier passes code that uses values as the wrong kind; that must be a defect, not a crash
+for src in ['effects.zl', 'orders.zl']:
+    img = os.path.join(tmp, 'sem.zbc')
+    subprocess.run([ZL, 'build', os.path.join(os.path.dirname(__file__), '..', 'examples', src), '-o', img], check=True, capture_output=True)
+    for i in range(count):
+        p = subprocess.run([ZL, 'run', img, '--fuel', '2000000'], capture_output=True, timeout=30, env={**os.environ, 'ZVM_SCRAMBLE': str(i + 1)})
+        if p.returncode not in (0, 1, 2, 70):
+            crashed += 1
+            print(f'crash: {src} scramble {i + 1}, exit {p.returncode}: {p.stderr.decode()[-300:]}')
 print(f'{count} corrupted images, {crashed} crashes')
 sys.exit(1 if crashed else 0)

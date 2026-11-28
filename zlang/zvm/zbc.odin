@@ -5,6 +5,8 @@ import "../syntax"
 import "core:fmt"
 import "core:mem"
 import "core:slice"
+import "core:os"
+import "core:strconv"
 import "core:strings"
 
 // ZBC: the serialized program (spec §8.7) and its verifier.
@@ -683,6 +685,7 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 	if r.pos != len(data) do return nil, nil, "malformed ZBC (trailing bytes)"
 	p.val_cache = make([]Val, len(p.vals))
 	p.val_state = make([]u8, len(p.vals))
+	scramble_for_tests(p)
 	if err := verify(p); err != "" do return nil, nil, err
 	return p, srcs[:], ""
 }
@@ -696,6 +699,9 @@ verify :: proc(p: ^Program) -> string {
 	}
 	all := make([dynamic]^Proto, context.temp_allocator)
 	for pr in p.protos do append(&all, pr)
+	// top-level code runs without a closure, so it can capture nothing
+	for pr in p.fns do if len(pr.caps) > 0 do return fmt.tprintf("function `%s`: a top-level function has captures", pr.name)
+	for pr in p.vals do if len(pr.caps) > 0 do return fmt.tprintf("value `%s`: a top-level value has captures", pr.name)
 	for pr in p.fns do append(&all, pr)
 	for pr in p.vals do append(&all, pr)
 	for _, nh in p.named {
@@ -817,3 +823,47 @@ verify_proto :: proc(p: ^Program, pr: ^Proto) -> string {
 
 @(private)
 _mem_marker :: proc() {_ = mem.Allocator{}}
+
+// `ZVM_SCRAMBLE=<seed>` (tests/zbc_fuzz.py only): replaces about one opcode in twenty with a
+// random one before verification, keeping the operands. What the structural verifier still
+// accepts is a program that uses values as the wrong kind, which must end in a defect (Z0951)
+// or a normal exit, never a crash (register 149).
+@(private)
+scramble_for_tests :: proc(p: ^Program) {
+	seed_s := os.get_env("ZVM_SCRAMBLE", context.temp_allocator)
+	if seed_s == "" do return
+	seed, _ := strconv.parse_u64(seed_s)
+	state := seed * 6364136223846793005 + 1442695040888963407
+	next :: proc(s: ^u64) -> u64 {
+		s^ = s^ * 6364136223846793005 + 1442695040888963407
+		return s^ >> 33
+	}
+	all := make([dynamic]^Proto, context.temp_allocator)
+	for pr in p.protos do append(&all, pr)
+	for pr in p.fns do append(&all, pr)
+	// most swaps stay within a class of the same operand shape, so they pass the structural
+	// verifier and exercise the run-time checks; the rest are any opcode
+	classes := [][]Op{
+		{.AddI, .SubI, .MulI, .DivI, .ModI, .AddF, .SubF, .MulF, .DivF, .ModF, .Eq, .Ne, .LtI, .LeI, .LtF, .LeF, .LtS, .LeS, .LtV, .LeV, .ConcatS, .ConcatL, .Index},
+		{.Move, .Not, .NegI, .NegF, .BNot, .LoadBox},
+		{.GetArg, .ListGet, .ListRest},
+		{.TestLen, .TestLenGe},
+		{.CallV, .TailCallV},
+	}
+	for pr in all {
+		if pr.file == 0 do continue // the program's own code: the prelude stays as built
+		for &ins in pr.code {
+			if next(&state) % 12 != 0 do continue
+			swapped := false
+			if next(&state) % 10 < 8 {
+				for cl in classes {
+					if !slice.contains(cl, ins.op) do continue
+					ins.op = cl[next(&state) % u64(len(cl))]
+					swapped = true
+					break
+				}
+			}
+			if !swapped && next(&state) % 4 == 0 do ins.op = Op(next(&state) % u64(len(Op)))
+		}
+	}
+}

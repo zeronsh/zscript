@@ -325,7 +325,7 @@ close_resources :: proc(v: Val) {
 	case .List:
 		for x in as_list(v).items do close_resources(x)
 	case .Ref:
-		close_resources((^Ref_O)(v.p).v)
+		close_resources(as_ref(v).v)
 	case .Chan:
 		// a channel's owner is done with it: resources still queued in it close with it
 		ch := (^Chan_O)(v.p)

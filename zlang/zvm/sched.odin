@@ -595,6 +595,7 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 		if !ok do return false
 		return set(vm, dest, v)
 	case "join":
+		if args[0].tag != .Fiber {type_fault(vm); return false} // a forged image (register 149)
 		fb := (^Fiber)(args[0].p)
 		switch fb.state {
 		case .Done:
@@ -623,6 +624,7 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 	case "now":
 		return set(vm, dest, vint(s.clock))
 	case "cancel":
+		if args[0].tag != .Fiber {type_fault(vm); return false} // a forged image (register 149)
 		fb := (^Fiber)(args[0].p)
 		if ended(fb) do return set(vm, dest, UNIT)
 		if fb == s.current {
@@ -636,6 +638,7 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 		cancel_fiber(vm, fb)
 		return set(vm, dest, UNIT)
 	case "status":
+		if args[0].tag != .Fiber {type_fault(vm); return false} // a forged image (register 149)
 		return set(vm, dest, vstr(fiber_status((^Fiber)(args[0].p))))
 	case "channel", "channelBounded":
 		ch := gc_new(Chan_O, .Chan)
@@ -649,6 +652,7 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 		}
 		return set(vm, dest, vptr(.Chan, ch))
 	case "send":
+		if args[0].tag != .Chan {type_fault(vm); return false} // a forged image (register 149)
 		ch := (^Chan_O)(args[0].p)
 		if ch.closed {fail(vm, "Z0925", "send on a closed channel"); return false}
 		for len(ch.waiters) > 0 && ch.waiters[0].state != .Waiting do ordered_remove(&ch.waiters, 0)
@@ -669,6 +673,7 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 		}
 		return set(vm, dest, UNIT)
 	case "receive", "chanNext":
+		if args[0].tag != .Chan {type_fault(vm); return false} // a forged image (register 149)
 		ch := (^Chan_O)(args[0].p)
 		if ch.head < len(ch.items) {
 			v := ch.items[ch.head]
@@ -711,6 +716,7 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 		s.current.wait_next = op == "chanNext"
 		return suspend(vm, .Waiting)
 	case "chanClose":
+		if args[0].tag != .Chan {type_fault(vm); return false} // a forged image (register 149)
 		ch := (^Chan_O)(args[0].p)
 		if !ch.closed {
 			ch.closed = true

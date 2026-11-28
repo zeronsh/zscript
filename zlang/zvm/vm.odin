@@ -701,12 +701,29 @@ instance_eq :: proc(a, b: Val) -> (bool, bool) {
 	return false, false
 }
 
+// A value was used as the wrong kind (register 149): only a forged or corrupted image can do
+// that, since the compiler's code is typed. The program stops with a defect; what ran after
+// the fault used inert stand-ins, so nothing read memory as the wrong kind.
+// A pattern's field or element read past what the value holds (only after a skipped test).
+@(cold)
+bad_index :: proc() -> Val {
+	type_faults += 1
+	return UNIT
+}
+
+@(cold)
+type_fault :: proc(vm: ^VM) {
+	type_faults = 0
+	fail(vm, "Z0951", "the image used a value as the wrong kind of value (a corrupted or forged image): it was stopped before it could read memory as that kind")
+}
+
 run :: proc(vm: ^VM) -> Val {
 	regs := vm.regs
 	saved_vm := cur_vm
 	cur_vm = vm
 	vm.run_depth += 1
 	defer {
+		if type_faults != 0 do type_fault(vm)
 		cur_vm = saved_vm
 		vm.run_depth -= 1
 	}
@@ -715,6 +732,7 @@ run :: proc(vm: ^VM) -> Val {
 			// SIGINT/SIGTERM: cancel with cleanups, exit 128 + the signal (spec §20.1)
 			fail(vm, EXIT, "%d", native.signal_status(sig))
 		}
+		if type_faults != 0 do type_fault(vm)
 		if vm.defect != nil do return UNIT
 		if vm.profiler != nil do profile_tick(vm)
 		gc_safepoint(vm)
@@ -799,7 +817,8 @@ run :: proc(vm: ^VM) -> Val {
 				c^ = Clo_O{kind = .Ctor, ctor = p.ctors[ins.b], arity = p.ctors[ins.b].arity}
 				regs[a] = vptr(.Clo, c)
 			case .LoadSelf:
-				regs[a] = vptr(.Clo, f.clo)
+				// only a local fn's code names itself; elsewhere (a forged image) it faults
+				regs[a] = vptr(.Clo, f.clo != nil ? f.clo : fault_clo())
 			case .LoadCap:
 				regs[a] = f.clo.captures[ins.b]
 			case .LoadCapBox:
@@ -1007,17 +1026,24 @@ run :: proc(vm: ^VM) -> Val {
 				v := regs[a]
 				if v.tag != .Ctor || as_ctor(v).ctor != p.ctors[ins.b] do pc = int(ins.c)
 			case .GetArg:
-				regs[a] = as_ctor(regs[base + int(ins.b)]).args[ins.c]
+				// the compiler tests the constructor first (TestCtor); a forged image that
+				// skips the test faults instead of reading past the fields (register 149)
+				args := as_ctor(regs[base + int(ins.b)]).args
+				if int(ins.c) < len(args) do #no_bounds_check regs[a] = args[ins.c]
+				else do regs[a] = bad_index()
 			case .TestLen:
 				if len(as_list(regs[a]).items) != int(ins.b) do pc = int(ins.c)
 			case .TestLenGe:
 				if len(as_list(regs[a]).items) < int(ins.b) do pc = int(ins.c)
 			case .ListGet:
-				regs[a] = as_list(regs[base + int(ins.b)]).items[ins.c]
+				items := as_list(regs[base + int(ins.b)]).items
+				if int(ins.c) < len(items) do #no_bounds_check regs[a] = items[ins.c]
+				else do regs[a] = bad_index()
 			case .ListRest:
 				src := as_list(regs[base + int(ins.b)])
 				l := gc_new(List_O, .List)
-				l.items = src.items[ins.c:]
+				l.items = src.items[min(int(ins.c), len(src.items)):]
+				if int(ins.c) > len(src.items) do bad_index()
 				l.block = src.block // shares the backing array
 				regs[a] = vptr(.List, l)
 			case .Interp:
@@ -1232,6 +1258,13 @@ call_value :: proc(vm: ^VM, fi: int, b: int, n: int, dest: int, tail: bool) -> (
 		return true, -1
 	case .Builtin, .Ctor:
 		v: Val
+		if n != c.arity {
+			// typed code always passes a builtin or constructor its arity; only a forged image
+			// doesn't, and the builtin would read past its arguments (register 149)
+			type_faults += 1
+			regs[f.base + (tail ? b : dest)] = UNIT
+			return true, tail ? b : -1
+		}
 		if c.kind == .Builtin {
 			r, bok := call_builtin(vm, c.builtin, args)
 			if !bok do return false, -1
@@ -1893,12 +1926,12 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		r.v = args[0]
 		return vptr(.Ref, r), true
 	case "ref_get":
-		return (^Ref_O)(args[0].p).v, true
+		return as_ref(args[0]).v, true
 	case "ref_set":
-		(^Ref_O)(args[0].p).v = args[1]
+		as_ref(args[0]).v = args[1]
 		return UNIT, true
 	case "ref_swap":
-		r := (^Ref_O)(args[0].p)
+		r := as_ref(args[0])
 		old := r.v
 		r.v = args[1]
 		return old, true

@@ -545,6 +545,13 @@ xs.len(), s.split(","), n.toFloat().`},
 	{"Z0606", "match that is unwrapOr", `match o with Some(x) then x None then d end is o.unwrapOr(d).`},
 	{"Z0950", "invalid ZBC image", `The bytecode image is malformed or failed verification (every operand of every
 instruction is range-checked before anything runs). Rebuild it with zl build.`},
+	{"Z0951", "image used a value as the wrong kind", `The image's code used a value as another kind (a number as a record, a list
+as a function), or read a field or element past what a value holds. Code the
+compiler writes never does: the image was corrupted or forged. The runtime
+checks the kind at every access, so nothing was read as the wrong kind, and the
+program stopped. Rebuild the image from source with zl build:
+
+    zl build app.zl -o app.zbc`},
 	{"Z0960", "reload refused: live state", `A reload changed a type in a way that would silently destroy or misread values
 the running program still holds (spec §11.4). Nothing was published; the running
 version continues. Automatic: fields added with a default or an Option type, and new
