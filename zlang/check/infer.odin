@@ -522,12 +522,12 @@ infer_field :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Field_E) -> Type_Id
 	if id, ok := v.object.v.(syntax.Ident_E); ok && is_upper(id.name) && lookup_local(c, id.name) == nil {
 		// `String::length` (Java's method reference, `::` read as `.`): the function
 		// `x => x.len()`, when the type has that method (by Zlang's name)
-		key := fmt.tprintf("%s.%s", id.name, v.name)
+		key := dotkey(id.name, v.name)
 		mname := v.name
 		if !(key in c.globals) {
 			if zl, okf := foreign_method(c, id.name, v.name); okf do mname = zl
 		}
-		mkey := fmt.tprintf("%s.%s", id.name, mname)
+		mkey := dotkey(id.name, mname)
 		if g, isg := c.globals[mkey]; isg && g.kind == .Fn && g.fn_decl != nil && len(g.fn_decl.params) == 1 && !(id.name in c.ctor_names) {
 			repl := fmt.tprintf("x => x.%s()", mname)
 			d := rerr(c, "Z0208", e.span, "a method as a function is a lambda: `%s`", repl)
@@ -541,7 +541,7 @@ infer_field :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Field_E) -> Type_Id
 	}
 	if id, ok := v.object.v.(syntax.Ident_E); ok && is_upper(id.name) {
 		// `Float.pi`: a constant that belongs to a type
-		key := fmt.tprintf("%s.%s", id.name, v.name)
+		key := dotkey(id.name, v.name)
 		if g, isg := c.globals[key]; isg && g.kind == .Val {
 			e.v = syntax.Ident_E{name = strings.clone(key)}
 			return infer_ident(c, e, &e.v.(syntax.Ident_E))
@@ -584,7 +584,7 @@ infer_field :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Field_E) -> Type_Id
 				return infer(c, e)
 			}
 		}
-		key := fmt.tprintf("%s.%s", on.name, v.name)
+		key := dotkey(on.name, v.name)
 		if g, ok := c.globals[key]; ok {
 			d := err(c, "Z0208", v.name_span, "`%s` is a method; call it: `.%s(...)`", v.name, v.name)
 			if g.kind == .Fn && g.fn_decl != nil && len(g.fn_decl.params) == 1 {
@@ -843,11 +843,11 @@ perform_op :: proc(c: ^Checker, effect, op_name: string, args: []^syntax.Expr, s
 		require_fail(c, c.eff, t, args[0].span, raised_ctor(args[0]))
 		return new_var(s, c.level) // never returns: any type
 	}
-	m := make(map[Type_Id]Type_Id, 4, context.temp_allocator)
+	m: Inst_Map
 	eargs := make([]Type_Id, len(ei.param_vars))
 	for p, i in ei.param_vars {
 		eargs[i] = new_var(s, c.level, s.nodes[p].is_row) // a union parameter (`Spawn<E>`) stays a union
-		m[p] = eargs[i]
+		inst_set(&m, p, eargs[i])
 	}
 	params := make([]Type_Id, len(op.params))
 	for p, i in op.params do params[i] = inst_rec(s, p, c.level, &m)
@@ -1245,7 +1245,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 		}
 		// `Time.now()`: `Time` is also its constructor, but a function has no methods, so this
 		// is a static function that doesn't exist
-		if id, ok := cv.object.v.(syntax.Ident_E); ok && is_upper(id.name) && id.name in c.ctor_names && id.name in c.types && !(fmt.tprintf("%s.%s", id.name, cv.name) in c.globals) && lookup_local(c, id.name) == nil {
+		if id, ok := cv.object.v.(syntax.Ident_E); ok && is_upper(id.name) && id.name in c.ctor_names && id.name in c.types && !(dotkey(id.name, cv.name) in c.globals) && lookup_local(c, id.name) == nil {
 			statics := static_names(c, id.name)
 			d := err(c, "Z0203", cv.name_span, "`%s` has no function `%s`", id.name, cv.name)
 			if len(statics) > 0 do diag.with_note(d, "functions of `%s`: %s", id.name, strings.join(statics[:], ", ", context.temp_allocator))
@@ -1263,9 +1263,9 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 		// as in `type Semaphore  Semaphore(...) end` with `fn Semaphore.new`)
 		// (a constructor's name may already be its full key, `Option.None`, when the component
 		// is inferred a second time)
-		if id, ok := cv.object.v.(syntax.Ident_E); ok && is_upper(id.name) && (!(id.name in c.ctor_names || id.name in c.ctors) || fmt.tprintf("%s.%s", id.name, cv.name) in c.globals) {
+		if id, ok := cv.object.v.(syntax.Ident_E); ok && is_upper(id.name) && (!(id.name in c.ctor_names || id.name in c.ctors) || dotkey(id.name, cv.name) in c.globals) {
 			if ei, isfx := c.effects[id.name]; isfx {
-				if _, is_op := ei.ops[cv.name]; is_op || !(fmt.tprintf("%s.%s", id.name, cv.name) in c.globals) {
+				if _, is_op := ei.ops[cv.name]; is_op || !(dotkey(id.name, cv.name) in c.globals) {
 					v.kind = .Op
 					v.effect = id.name
 					v.op = cv.name
@@ -1273,7 +1273,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 				}
 				// otherwise a static library function on the effect, e.g. `Async.scope`
 			}
-			key := fmt.tprintf("%s.%s", id.name, cv.name)
+			key := dotkey(id.name, cv.name)
 			if (key == "Regex.new" || key == "Regex.parse") && len(v.args) == 2 {
 				// `Regex.new(p, "i")` (JavaScript's `RegExp`, Python's `re.compile` flags): a Zlang
 				// regex carries its flags in the pattern, `(?i)`
@@ -1408,14 +1408,14 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 							if ei, isfx := c.effects[owner]; isfx {
 								if _, isop := ei.ops[f]; isop do return true
 							}
-							return fmt.tprintf("%s.%s", owner, f) in c.globals
+							return dotkey(owner, f) in c.globals
 						}
 						if !exists(c, zl, fname) {
 							if syn, oks := foreign_static(fname); oks && exists(c, zl, syn) do fname = syn
 						}
 						whole := Span{cv.object.span.lo, cv.name_span.hi}
 						if exists(c, zl, fname) {
-							diag.with_fix(d, fmt.tprintf("use `%s.%s`", zl, fname), whole, fmt.tprintf("%s.%s", zl, fname), .Machine)
+							diag.with_fix(d, fmt.tprintf("use `%s.%s`", zl, fname), whole, dotkey(zl, fname), .Machine)
 						} else {
 							statics := static_names(c, zl)
 							if len(statics) > 0 do diag.with_note(d, "functions of `%s`: %s", zl, strings.join(statics[:], ", ", context.temp_allocator))
@@ -1550,7 +1550,7 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 		}
 	}
 	if on.kind == .Con {
-		key := fmt.tprintf("%s.%s", on.name, f.name)
+		key := dotkey(on.name, f.name)
 		if g, ok := c.globals[key]; ok && g.kind == .Fn do target = strings.clone(key)
 	} else if on.kind == .Var {
 		if ab, isab := c.ability_methods[f.name]; isab {
@@ -1566,7 +1566,7 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 				// Ambiguous: several types have this method and the receiver's type is not
 				// known yet. (Deferred resolution is planned; until then, ask for a hint.)
 				cands := make([dynamic]string, context.temp_allocator)
-				for o in owners do append(&cands, fmt.tprintf("%s.%s", o, f.name))
+				for o in owners do append(&cands, dotkey(o, f.name))
 				d := err(c, "Z0210", f.name_span, "`.%s` is ambiguous here (%s): the type of the receiver is not known yet", f.name, strings.join(cands[:], ", ", context.temp_allocator))
 				if id, isid := f.object.v.(syntax.Ident_E); isid {
 					opts := make([dynamic]string, context.temp_allocator)
@@ -1650,7 +1650,7 @@ try_method :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^syntax.F
 	if len(v.args) == 0 && (on.kind == .Var || (on.kind == .Con && (on.name == "List" || on.name == "String" || on.name == "Map" || on.name == "Set" || on.name == "Option"))) {
 		identity := false
 		// a method the type really has is never dropped (`Set.toList` makes a list)
-		has_own := on.kind == .Con && fmt.tprintf("%s.%s", on.name, f.name) in c.globals
+		has_own := on.kind == .Con && dotkey(on.name, f.name) in c.globals
 		// a map's `iter()`, `toList()`, `stream()` are its entries (a foreign name, below)
 		if on.kind == .Con && (on.name == "Map" || on.name == "Set") && f.name != "clone" && f.name != "cloned" && f.name != "to_owned" do has_own = true
 		if !has_own do switch f.name {
@@ -2157,8 +2157,8 @@ ann_text :: proc(c: ^Checker, te: ^syntax.Type_Expr) -> string {
 @(private)
 instantiate_record_type :: proc(c: ^Checker, ti: Type_Info) -> Type_Id {
 	if ti.record == 0 do return c.s.t_error
-	m := make(map[Type_Id]Type_Id, 4, context.temp_allocator)
-	for p in ti.params do m[p] = new_var(&c.s, c.level)
+	m: Inst_Map
+	for p in ti.params do inst_set(&m, p, new_var(&c.s, c.level))
 	return inst_rec(&c.s, ti.record, c.level, &m)
 }
 
@@ -2776,9 +2776,9 @@ Instance :: struct {
 op_signature :: proc(c: ^Checker, effect: string, op: ^Op_Info, eargs: Type_Id) -> (params: []Type_Id, ret: Type_Id) {
 	s := &c.s
 	ei := c.effects[effect]
-	m := make(map[Type_Id]Type_Id, 4, context.temp_allocator)
+	m: Inst_Map
 	an := node(s, eargs)
-	for p, i in ei.param_vars do m[p] = an.args[i]
+	for p, i in ei.param_vars do inst_set(&m, p, an.args[i])
 	params = make([]Type_Id, len(op.params))
 	for p, i in op.params do params[i] = inst_rec(s, p, c.level, &m)
 	ret = inst_rec(s, op.ret, c.level, &m)
@@ -2831,7 +2831,7 @@ check_clause :: proc(c: ^Checker, cl: ^syntax.Clause, effect: string, eargs: Typ
 	saved := c.eff
 	c.eff = clause_eff
 	saved_clause := c.plain_clause
-	c.plain_clause = cl.resume == "" && !op.never ? fmt.tprintf("%s.%s", effect, cl.op) : ""
+	c.plain_clause = cl.resume == "" && !op.never ? dotkey(effect, cl.op) : ""
 	bt := infer(c, cl.body, result_ty)
 	c.plain_clause = saved_clause
 	what := cl.resume != "" || op.never ? "this clause (its value becomes the result of `handle`)" : fmt.tprintf("this clause (its value is returned to the caller of `%s.%s`)", effect, cl.op)
@@ -3217,7 +3217,7 @@ infer_handle :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Handle_E) -> Type_
 			continue
 		}
 		check_clause(c, cl, cl.effect, insts[idx].eargs, answer, outer)
-		key := fmt.tprintf("%s.%s", cl.effect, cl.op)
+		key := dotkey(cl.effect, cl.op)
 		list := by_op[key]
 		append(&list, cl)
 		by_op[key] = list
@@ -3372,7 +3372,7 @@ foreign_method :: proc(c: ^Checker, owner, name: string) -> (string, bool) {
 	case "matchAll", "finditer", "findall", "allMatches", "scan", "find_iter":
 		cands = {"findAll"}
 	}
-	for x in cands do if x != name && fmt.tprintf("%s.%s", owner, x) in c.globals do return x, true
+	for x in cands do if x != name && dotkey(owner, x) in c.globals do return x, true
 	return "", false
 }
 
@@ -3765,6 +3765,19 @@ foreign_module_call :: proc(c: ^Checker, callee: ^syntax.Expr) -> (zl: string, p
 // The dotted name of a call through an unknown lowercase module (`strings.Split`), or "".
 @(private)
 foreign_path :: proc(c: ^Checker, callee: ^syntax.Expr) -> string {
+	// most callees are a name or a method of a local value: settled before building anything
+	{
+		if _, isf := callee.v.(syntax.Field_E); !isf do return ""
+		root := callee
+		for {
+			f, isf := root.v.(syntax.Field_E)
+			if !isf do break
+			root = f.object
+		}
+		id, isid := root.v.(syntax.Ident_E)
+		if !isid || len(id.name) == 0 do return ""
+		if id.name[0] >= 'a' && id.name[0] <= 'z' && lookup_local(c, id.name) != nil do return ""
+	}
 	parts := make([dynamic]string, context.temp_allocator)
 	cur := callee
 	for {

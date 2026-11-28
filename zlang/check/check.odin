@@ -499,8 +499,8 @@ type_from_ann :: proc(c: ^Checker, te: ^syntax.Type_Expr, tvars: ^map[string]Typ
 			}
 			if ti.is_record || ti.is_alias {
 				if ti.record == 0 do return s.t_error // alias used before it is resolved
-				m := make(map[Type_Id]Type_Id, 4, context.temp_allocator)
-				for p, i in ti.params do m[p] = args[i]
+				m: Inst_Map
+				for p, i in ti.params do inst_set(&m, p, args[i])
 				return inst_rec(s, ti.record, c.level, &m)
 			}
 			return con_slice(s, t.name, args)
@@ -1155,7 +1155,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 			for item in m.items {
 				fd, isf := item.(^syntax.Fn_Decl)
 				if !isf || fd.lazy == nil do continue
-				key := fd.owner != "" ? fmt.tprintf("%s.%s", fd.owner, fd.name) : fmt.tprintf("%s%s", c.file_prefix[0], fd.name)
+				key := fd.owner != "" ? dotkey(fd.owner, fd.name) : fmt.tprintf("%s%s", c.file_prefix[0], fd.name)
 				if !(key in c.skipped) do syntax.ensure_body(fd)
 			}
 		}
@@ -1486,7 +1486,7 @@ ref_edges :: proc(c: ^Checker, index: map[string]int, file: int, r0: string) -> 
 	if is_method {
 		if owners, ok := c.owned_fns[r]; ok {
 			for o in owners {
-				if j, ok2 := index[fmt.tprintf("%s.%s", o, r)]; ok2 do append(&edges, j)
+				if j, ok2 := index[dotkey(o, r)]; ok2 do append(&edges, j)
 			}
 		}
 	}
@@ -1512,7 +1512,7 @@ ref_edges :: proc(c: ^Checker, index: map[string]int, file: int, r0: string) -> 
 	append(&cands, r, fmt.tprintf("%s%s", c.file_prefix[file], r))
 	if is_method {
 		// `Process.run(…)` is collected as the method `.run`: its owners' options too
-		if owners, ok := c.owned_fns[r]; ok do for o in owners do append(&cands, fmt.tprintf("%s.%s", o, r))
+		if owners, ok := c.owned_fns[r]; ok do for o in owners do append(&cands, dotkey(o, r))
 	}
 	for key in cands {
 		g, isg := c.globals[key]
@@ -2097,8 +2097,8 @@ owner_type :: proc(c: ^Checker, owner: string) -> Type_Id {
 		for i in 0 ..< ti.nparams do args[i] = new_var(&c.s, c.level)
 		if ti.is_record || (ti.is_alias && ti.record != 0) {
 			// a record type, in block form or as `type X = { ... }` (also any other alias)
-			m := make(map[Type_Id]Type_Id, 4, context.temp_allocator)
-			for p, i in ti.params do m[p] = args[i]
+			m: Inst_Map
+			for p, i in ti.params do inst_set(&m, p, args[i])
 			return inst_rec(&c.s, ti.record, c.level, &m)
 		}
 		return con_slice(&c.s, owner, args)
@@ -2135,7 +2135,7 @@ infer_fn :: proc(c: ^Checker, f: ^syntax.Fn_Decl, fty: Type_Id) {
 	saved := c.eff
 	c.eff = fnode.b
 	is_default := strings.has_prefix(f.name, "$") && f.name != "$migrate"
-	if is_default do c.in_default = fmt.tprintf("%s.%s", f.owner, f.name[1:])
+	if is_default do c.in_default = dotkey(f.owner, f.name[1:])
 	bt := infer(c, f.body, f.ret_ann != nil ? fnode.a : 0)
 	what := is_default ? fmt.tprintf("the default of `%s`", c.in_default) : fmt.tprintf("the result of `%s`", f.name)
 	expect_type(c, bt, fnode.a, last_expr_span(f.body), what)
@@ -2282,7 +2282,7 @@ check_instances :: proc(c: ^Checker) {
 	for name, ti in c.types {
 		if ti.decl == nil || ti.is_alias do continue
 		for which in ([]string{"show", "compare", "eq"}) {
-			key := fmt.tprintf("%s.%s", name, which)
+			key := dotkey(name, which)
 			g, ok := c.globals[key]
 			if !ok || g.kind != .Fn || g.fn_decl == nil do continue
 			c.cur_file = g.file
@@ -2721,7 +2721,7 @@ type_mentions :: proc(s: ^Store, t: Type_Id, v: Type_Id) -> bool {
 @(private)
 check_arith :: proc(c: ^Checker, name, method: string, span: Span) {
 	if name == "Int" || name == "Float" do return
-	if g, ok := c.globals[fmt.tprintf("%s.%s", name, method)]; ok && g.kind == .Fn do return
+	if g, ok := c.globals[dotkey(name, method)]; ok && g.kind == .Fn do return
 	sym := "+"
 	switch method {
 	case "sub": sym = "-"

@@ -66,7 +66,7 @@ member_of :: proc(c: ^Checker, t: Type_Id, ctor_ref: string) -> Type_Id {
 raised_type_hint :: proc(c: ^Checker, name: string, members: []Member) -> Type_Id {
 	hit: Type_Id
 	for m in members {
-		if fmt.tprintf("%s.%s", m.head, name) in c.ctors {
+		if dotkey(m.head, name) in c.ctors {
 			if hit != 0 do return 0
 			hit = m.ty
 		}
@@ -393,7 +393,7 @@ check_fail_clauses :: proc(c: ^Checker, clauses: []^syntax.Clause, eargs: Type_I
 			handled := make(map[string]bool)
 			tn := node(s, t).name
 			for name in cs {
-				ci := c.ctors[fmt.tprintf("%s.%s", tn, name)]
+				ci := c.ctors[dotkey(tn, name)]
 				args := make([]^SPat, ci.arity, context.temp_allocator)
 				for j in 0 ..< ci.arity do args[j] = &WILD
 				q := make([]^SPat, 1, context.temp_allocator)

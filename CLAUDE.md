@@ -18,7 +18,7 @@ What this means in practice:
 ## Working in this repo
 
 - Build: `ODIN=<path to odin> ./build.sh` produces `bin/zl` (`OPT=minimal` builds faster). Test: `tests/run.sh`. Every change must keep the suite green. After editing `std/prelude.zl`, run `tools/gen_prelude_graph.sh` to regenerate the prelude's call graph (the suite fails while it is stale). New semantics get a test in `tests/run/` (golden `.out`) or `tests/check/` (`-- expect-codes:`).
-- Performance work: `ZL_TIMINGS=1 zl check f.zl` prints the front end's phases; `ZL_PROF=out.txt zl …` then `tools/selfprof.py out.txt bin/zl --inclusive` gives a sampled profile (`perf` isn't permitted here). In Odin a `context` assignment lasts only until the end of its block (`if … do` is a block): set allocators at procedure scope.
+- Performance work: `ZL_TIMINGS=1 zl check f.zl` prints the front end's phases; `ZL_PROF=out.txt zl …` then `tools/selfprof.py out.txt --exe bin/zl` gives a sampled profile (`perf` isn't permitted here); `ZL_ALLOC_SITES=1` counts a load's allocations by the source line that made them. In Odin a `context` assignment lasts only until the end of its block (`if … do` is a block): set allocators at procedure scope.
 - Layout: `zlang/syntax` (lexer, parser, AST), `zlang/check` (inference), `zlang/t0` (reference evaluator), `zlang/diag` (diagnostics and code catalog), `zlang/cli` (`zl`), `std/prelude.zl`.
 - `docs/status.md` must stay truthful about what is implemented and where the code deviates from the spec.
 - Agents are first-class users (spec §13). Every new diagnostic gets a stable code, an entry in `zlang/diag/codes.odin` with an idiomatic example, and a structured fix wherever one is possible. Codes are never reused.

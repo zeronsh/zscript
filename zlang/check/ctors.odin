@@ -74,7 +74,7 @@ resolve_ctor_name :: proc(c: ^Checker, name: string, span: Span, expected: Type_
 	if len(cands) == 1 do return cands[0], true
 	if expected != 0 {
 		if tn, ok := expected_type_name(c, expected); ok {
-			k := fmt.tprintf("%s.%s", tn, name)
+			k := dotkey(tn, name)
 			if ci, ok2 := c.ctors[k]; ok2 do return ci.key, true
 		}
 	}
@@ -173,7 +173,7 @@ unknown_qualified_ctor :: proc(c: ^Checker, span: Span, name: string) -> Type_Id
 	}
 	d := err(c, "Z0202", span, "`%s` has no constructor `%s`", tn, cn)
 	if sug := diag.suggest(cn, ti.ctors[:]); sug != "" {
-		diag.with_fix(d, fmt.tprintf("did you mean `%s.%s`?", tn, sug), span, fmt.tprintf("%s.%s", tn, sug), .Review)
+		diag.with_fix(d, fmt.tprintf("did you mean `%s.%s`?", tn, sug), span, dotkey(tn, sug), .Review)
 	} else if len(ti.ctors) > 0 {
 		diag.with_help(d, "its constructors are: %s", strings.join(ti.ctors[:], ", ", context.temp_allocator))
 	}
@@ -189,7 +189,7 @@ is_opaque_type :: proc(c: ^Checker, name: string) -> bool {
 		if o != name do continue
 		ti, ok := c.types[name]
 		if !ok || len(ti.ctors) == 0 do return false
-		return c.ctors[fmt.tprintf("%s.%s", name, ti.ctors[0])].file == 0
+		return c.ctors[dotkey(name, ti.ctors[0])].file == 0
 	}
 	return false
 }

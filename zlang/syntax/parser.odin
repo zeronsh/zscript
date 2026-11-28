@@ -5854,6 +5854,7 @@ foreign_enum :: proc(p: ^Parser) -> ^Type_Decl {
 // that, and the first such `return`'s diagnostic gets the whole rewrite as its fix.
 @(private)
 early_returns :: proc(p: ^Parser, f: ^Fn_Decl, from: int) {
+	if from >= len(p.return_sites) do return // no `return` in this function: nothing to rewrite
 	sites := p.return_sites[from:]
 	// a `return` in tail position (the last statement of a branch of the function's last
 	// `if` or `match`, recursively) is exact without the keyword: no `escape` needed for it

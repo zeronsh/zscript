@@ -323,21 +323,48 @@ has_generic :: proc(s: ^Store, t: Type_Id) -> bool {
 	return false
 }
 
+// A scheme's generic variables and their fresh instances: a scheme has a handful, so a small
+// table searched in order (a map per instantiation was most of the checker's memory zeroing).
+Inst_Map :: struct {
+	keys, vals: [16]Type_Id,
+	n:          int,
+	more:       map[Type_Id]Type_Id, // past 16 (temporary memory)
+}
+
+inst_get :: proc(m: ^Inst_Map, k: Type_Id) -> (Type_Id, bool) {
+	for i in 0 ..< m.n do if m.keys[i] == k do return m.vals[i], true
+	if m.more != nil {
+		if v, ok := m.more[k]; ok do return v, true
+	}
+	return 0, false
+}
+
+inst_set :: proc(m: ^Inst_Map, k, v: Type_Id) {
+	for i in 0 ..< m.n do if m.keys[i] == k {m.vals[i] = v; return}
+	if m.n < len(m.keys) {
+		m.keys[m.n], m.vals[m.n] = k, v
+		m.n += 1
+		return
+	}
+	if m.more == nil do m.more = make(map[Type_Id]Type_Id, 16, context.temp_allocator)
+	m.more[k] = v
+}
+
 instantiate :: proc(s: ^Store, t: Type_Id, level: u32) -> Type_Id {
-	m := make(map[Type_Id]Type_Id, 8, context.temp_allocator)
+	m: Inst_Map
 	return inst_rec(s, t, level, &m)
 }
 
 @(private)
-inst_rec :: proc(s: ^Store, t: Type_Id, level: u32, m: ^map[Type_Id]Type_Id) -> Type_Id {
+inst_rec :: proc(s: ^Store, t: Type_Id, level: u32, m: ^Inst_Map) -> Type_Id {
 	t := resolve(s, t)
 	if !has_generic(s, t) do return t
 	n := s.nodes[t]
 	#partial switch n.kind {
 	case .Var:
-		if v, ok := m[t]; ok do return v
+		if v, ok := inst_get(m, t); ok do return v
 		v := new_var(s, level, n.is_row)
-		m[t] = v
+		inst_set(m, t, v)
 		return v
 	case .Con:
 		args := make([]Type_Id, len(n.args))
@@ -378,4 +405,14 @@ compatible :: proc(s: ^Store, a, b: Type_Id, depth := 0) -> bool {
 		return true
 	}
 	return true
+}
+
+// `a.b`, the key of a method, a constructor or an operation, in temporary memory: the checker
+// builds tens of thousands per program, and this skips formatting.
+dotkey :: proc(a, b: string) -> string {
+	buf := make([]u8, len(a) + 1 + len(b), context.temp_allocator)
+	copy(buf, a)
+	buf[len(a)] = '.'
+	copy(buf[len(a) + 1:], b)
+	return string(buf)
 }

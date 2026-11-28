@@ -157,7 +157,7 @@ group_ctors :: proc(c: ^Checker, group: string) -> (names: []string, arities: []
 	names = make([]string, len(ti.ctors), context.temp_allocator)
 	ar := make([]int, len(names), context.temp_allocator)
 	for n, i in ti.ctors {
-		ci := c.ctors[fmt.tprintf("%s.%s", group, n)]
+		ci := c.ctors[dotkey(group, n)]
 		names[i] = ci.key
 		ar[i] = ci.arity
 	}

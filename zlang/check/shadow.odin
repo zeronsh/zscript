@@ -210,7 +210,7 @@ ambiguous_name :: proc(r: ^Renamer, name: string, span: Span, what: string) {
 			if _, has := names[name]; !has do continue
 			append(&cands, fmt.tprintf("`%s`", display_type_name(strings.concatenate({strings.trim_suffix(prefix, "."), "::", name}, context.temp_allocator))))
 			if fa, has := r.c.aliases[r.file]; has {
-				for alias, p in fa do if p == prefix do append(&fixes, fmt.tprintf("%s.%s", alias, name))
+				for alias, p in fa do if p == prefix do append(&fixes, dotkey(alias, name))
 			}
 		}
 		saved := r.c.sink.current

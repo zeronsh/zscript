@@ -87,8 +87,8 @@ infer_ability_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^
 	s := &c.s
 	ai := c.abilities[ability]
 	sig := ai.sigs[f.name]
-	m := make(map[Type_Id]Type_Id, 4, context.temp_allocator)
-	m[ai.selfs[f.name]] = ot
+	m: Inst_Map
+	inst_set(&m, ai.selfs[f.name], ot)
 	t := inst_rec(s, sig, c.level, &m)
 	fn := node(s, t)
 	obj := f.object
@@ -117,10 +117,10 @@ instantiate_global :: proc(c: ^Checker, key: string, ty: Type_Id, span: Span) ->
 	if key in c.skipped do c.lazy_miss = true // not inferred (register 161): check again with everything
 	cs, has := c.fn_constraints[key]
 	if !has do return instantiate(&c.s, ty, c.level)
-	m := make(map[Type_Id]Type_Id, 8, context.temp_allocator)
+	m: Inst_Map
 	t := inst_rec(&c.s, ty, c.level, &m)
 	for fc in cs {
-		if nv, ok := m[fc.var]; ok {
+		if nv, ok := inst_get(&m, fc.var); ok {
 			why := fc.why
 			if fc.ability == UNRESTRICTED {
 				// A chain (`Ref.get` → `ref_get` → …) names the function called and the one
@@ -194,7 +194,7 @@ check_implements :: proc(c: ^Checker, type_name, ability: string, span: Span) {
 	ai := c.abilities[ability]
 	missing := make([dynamic]string, context.temp_allocator)
 	for sig in ai.decl.sigs {
-		key := fmt.tprintf("%s.%s", type_name, sig.name)
+		key := dotkey(type_name, sig.name)
 		g, ok := c.globals[key]
 		if !ok || g.kind != .Fn {
 			append(&missing, sig.name)
@@ -202,8 +202,8 @@ check_implements :: proc(c: ^Checker, type_name, ability: string, span: Span) {
 		}
 		if key in c.skipped do c.lazy_miss = true
 		// the implementation must have the ability's type for this `self`
-		m := make(map[Type_Id]Type_Id, 4, context.temp_allocator)
-		m[ai.selfs[sig.name]] = owner_type(c, type_name)
+		m: Inst_Map
+		inst_set(&m, ai.selfs[sig.name], owner_type(c, type_name))
 		want := inst_rec(s, ai.sigs[sig.name], c.level, &m)
 		got := instantiate(s, g.ty, c.level)
 		if !unify(s, got, want) {

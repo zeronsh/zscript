@@ -147,6 +147,19 @@ load_text_extra :: proc(path, text: string, json: bool, host_effects: []string, 
 	// assigned at this procedure's scope, unconditionally: a `context` change lasts until the
 	// end of the block it is made in, and `if … do` is a block
 	context.allocator = s.owns_arena ? virtual.arena_allocator(&s.arena) : context.allocator
+	// ZL_ALLOC_SITES=1: count this load's allocations by where they come from (diag/allocsites.odin)
+	sites: diag.Alloc_Sites
+	counting := diag.alloc_sites_on()
+	sites.inner = context.allocator
+	context.allocator = counting ? diag.alloc_sites_allocator(&sites) : context.allocator
+	temp_sites: diag.Alloc_Sites
+	temp_sites.inner = context.temp_allocator
+	context.temp_allocator = counting ? diag.alloc_sites_allocator(&temp_sites) : context.temp_allocator
+	defer if counting {
+		diag.alloc_sites_report(&sites)
+		fmt.eprintln("[alloc] the temporary allocator:")
+		diag.alloc_sites_report(&temp_sites)
+	}
 	s.json = json
 	pf := diag.add_source(&s.sink, "<prelude>", PRELUDE)
 	s.sink.current = pf

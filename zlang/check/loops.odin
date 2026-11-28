@@ -112,7 +112,7 @@ check_attributes :: proc(c: ^Checker, modules: []^syntax.Module) {
 		for item in m.items {
 			fd, ok := item.(^syntax.Fn_Decl)
 			if !ok do continue
-			key := fd.owner != "" ? fmt.tprintf("%s.%s", fd.owner, fd.name) : fmt.tprintf("%s%s", c.file_prefix[m.file], fd.name)
+			key := fd.owner != "" ? dotkey(fd.owner, fd.name) : fmt.tprintf("%s%s", c.file_prefix[m.file], fd.name)
 			for a in fd.attrs {
 				switch a {
 				case "tail":

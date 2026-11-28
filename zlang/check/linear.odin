@@ -65,7 +65,7 @@ is_native_resource :: proc(c: ^Checker, name: string) -> bool {
 		if r != name do continue
 		ti, ok := c.types[name]
 		if !ok || len(ti.ctors) == 0 do return false
-		return c.ctors[fmt.tprintf("%s.%s", name, ti.ctors[0])].file == 0 // native: the prelude's
+		return c.ctors[dotkey(name, ti.ctors[0])].file == 0 // native: the prelude's
 	}
 	return false
 }
@@ -93,7 +93,7 @@ type_summary :: proc(c: ^Checker, name: string) -> Kind_Sum {
 		if ti.record != 0 do sum_into(c, ti.record, pidx, &ks, 0)
 	} else {
 		for cn in ti.ctors {
-			ci := c.ctors[fmt.tprintf("%s.%s", name, cn)]
+			ci := c.ctors[dotkey(name, cn)]
 			n := c.s.nodes[resolve(&c.s, ci.scheme)]
 			if n.kind == .Fun do for f in n.args do sum_into(c, f, pidx, &ks, 0)
 		}

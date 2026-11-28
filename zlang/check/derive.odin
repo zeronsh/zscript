@@ -188,15 +188,15 @@ schema_write :: proc(b: ^Schema_Builder, t: Type_Id, depth: int) -> bool {
 		}
 		// the constructor field types at this instantiation
 		inst :: proc(c: ^Checker, ti: Type_Info, args: []Type_Id, key: string) -> []Type_Id {
-			m := make(map[Type_Id]Type_Id, 4, context.temp_allocator)
-			for p, i in ti.params do if i < len(args) do m[resolve(&c.s, p)] = args[i]
+			m: Inst_Map
+			for p, i in ti.params do if i < len(args) do inst_set(&m, resolve(&c.s, p), args[i])
 			sch := node(&c.s, inst_rec(&c.s, c.ctors[key].scheme, c.level, &m))
 			if sch.kind != .Fun do return nil
 			return sch.args
 		}
 		if len(ti.ctors) == 1 && ti.ctors[0] == nd.name && c.ctors[ctor_key(nd.name, nd.name)].arity == 1 {
 			// a distinct type (or a one-field wrapper of the same name): transparent in JSON
-			k := fmt.tprintf("%s.%s", nd.name, nd.name)
+			k := dotkey(nd.name, nd.name)
 			strings.write_byte(out, 'D')
 			key_text(out, k)
 			return schema_write(b, inst(c, ti, nd.args, k)[0], depth + 1)
@@ -218,7 +218,7 @@ schema_write :: proc(b: ^Schema_Builder, t: Type_Id, depth: int) -> bool {
 		key_text(&b.out, id)
 		fmt.sbprintf(&b.out, "%d;", len(ti.ctors))
 		for cn in ti.ctors {
-			k := fmt.tprintf("%s.%s", nd.name, cn)
+			k := dotkey(nd.name, cn)
 			key_text(&b.out, k)
 			fields := inst(c, ti, nd.args, k)
 			fmt.sbprintf(&b.out, "%d;", len(fields))
