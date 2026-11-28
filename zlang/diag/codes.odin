@@ -332,6 +332,13 @@ A variable changes by assignment:
 
     xs = xs.push(4)
     counts[word] = n        -- the same as counts = counts.set(word, n)`},
+	{"Z0242", "row combinator needs a block and known fields", `Row.map and Row.fold run their block at each field's own type, so the block is written at
+the call and the record's fields must be known there:
+
+    sizes = Row.map({ names: names, ages: ages }, xs => xs.len())   -- { ages: Int, names: Int }
+    total = Row.fold(counts, 0, (n, x) => n + x.len())
+
+A function value has a single type, so it can't serve every field.`},
 	{"Z0313", "binding pattern can fail", `A pattern on the left of ` + "`=`" + ` takes a value apart, so it must match every value of
 its type. Tuples and records always do; a constructor of a type with several does not:
 

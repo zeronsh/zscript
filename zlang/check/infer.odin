@@ -1320,6 +1320,9 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 					return infer_call(c, e, v, expected)
 				}
 			}
+			if (key == "Row.map" && len(v.args) == 2) || (key == "Row.fold" && len(v.args) == 3) {
+				return infer_row_combinator(c, e, v, key == "Row.fold", expected)
+			}
 			if key == "Async.all" && len(v.args) == 1 {
 				if rec, isrec := v.args[0].v.(syntax.Record_E); isrec && rec.spread == nil && len(rec.fields) > 0 {
 					return infer_all_record(c, e, rec)
@@ -1446,6 +1449,22 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 		if t, handled := try_method(c, e, v, &cv, unwrap_handler(c, ot)); handled do return t
 	}
 	// call of a function value
+	if lam, is_lam := v.callee.v.(syntax.Lambda_E); is_lam && len(lam.params) == len(v.args) {
+		// a lambda applied where it is written (`(x => body)(a)`, and Row.map's elaboration):
+		// its arguments first, so the body is checked knowing its parameters' types
+		arg_ts := make([]Type_Id, len(v.args), context.temp_allocator)
+		for a, i in v.args do arg_ts[i] = infer(c, a)
+		ret := new_var(s, c.level)
+		ft := infer(c, v.callee, fun(s, arg_ts, ret, new_var(s, c.level, true)))
+		v.kind = .Value
+		fn := node(s, ft)
+		if fn.kind == .Fun && len(fn.args) == len(v.args) {
+			for a, i in v.args do expect_type(c, arg_ts[i], fn.args[i], a.span, fmt.tprintf("argument %d of this function", i + 1))
+			require_row(c, fn.b, e.span, "the latent effects of this function value")
+			return fn.a
+		}
+		return ret
+	}
 	ft := infer(c, v.callee)
 	v.kind = .Value
 	fn := node(s, ft)
@@ -4063,4 +4082,77 @@ jest_matcher :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E) -> bool {
 	v.callee = syntax.new_expr(ec.callee.span, syntax.Ident_E{name = fname})
 	v.args = args
 	return true
+}
+
+// `Row.map(r, x => body)` and `Row.fold(r, init, (acc, x) => body)` (spec §5.6): mapping and
+// folding over a record's row, each field at its own type. They are elaborated, as `Async.all`
+// is: the record's fields are known where the call is, so `Row.map` becomes the record
+// `{ a: f(r.a), b: f(r.b) }` and `Row.fold` the chain `f(f(init, r.a), r.b)` (fields in label
+// order), with the block copied for each field and checked at that field's type. No
+// higher-rank inference is needed, and any block works (Rose's fixed set of type functions is
+// not a limit). The fields must be known at the call (Z0242 otherwise: generic code over an
+// open row can't be elaborated).
+@(private)
+infer_row_combinator :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, fold: bool, expected: Type_Id) -> Type_Id {
+	s := &c.s
+	fn_arg := v.args[fold ? 2 : 1]
+	lam, is_lam := fn_arg.v.(syntax.Lambda_E)
+	want := fold ? 2 : 1
+	if !is_lam || len(lam.params) != want {
+		d := err(c, "Z0242", fn_arg.span, "`%s` takes a block written at the call, with %s, because it runs at each field's own type", fold ? "Row.fold" : "Row.map", fold ? "two parameters (`(acc, x) => …`)" : "one parameter (`x => …`)")
+		diag.with_help(d, "a function value has one type for every field; write the block inline: `Row.map(r, x => f(x))`")
+		for a in v.args do infer(c, a)
+		return s.t_error
+	}
+	// the record's fields, from its type (inferred once here; the elaboration binds it to a name)
+	mark := len(c.sink.diags)
+	errs := c.sink.error_count
+	rt := infer(c, v.args[0])
+	rn := node(s, rt)
+	labels: [dynamic]string
+	closed := false
+	if rn.kind == .Record {
+		labels = row_labels(s, rn.a, context.temp_allocator)
+		r := rn.a
+		for node(s, r).kind == .Row_Ext do r = node(s, r).b
+		closed = node(s, r).kind == .Row_Empty
+	}
+	// the elaboration infers the record again: this pass's diagnostics would repeat
+	resize(&c.sink.diags, mark)
+	c.sink.error_count = errs
+	if rn.kind == .Error do return s.t_error
+	if !closed {
+		d := err(c, "Z0242", v.args[0].span, "`%s` needs a record whose fields are known here; this one has type `%s`", fold ? "Row.fold" : "Row.map", type_string(s, rt))
+		diag.with_help(d, "annotate the record's type, or call `%s` where it is built", fold ? "Row.fold" : "Row.map")
+		return s.t_error
+	}
+	slice.sort(labels[:])
+	sp := e.span
+	tmp := fmt.aprintf("$row%d", sp.lo)
+	blk := syntax.Block_E{}
+	l := new(syntax.Let_S)
+	l^ = syntax.Let_S{name = tmp, name_span = v.args[0].span, value = v.args[0], span = v.args[0].span}
+	append(&blk.stmts, l)
+	field_of :: proc(sp: Span, tmp: string, name: string) -> ^syntax.Expr {
+		return syntax.new_expr(sp, syntax.Field_E{object = syntax.new_expr(sp, syntax.Ident_E{name = tmp}), name = name, name_span = sp})
+	}
+	if !fold {
+		out := syntax.Record_E{}
+		for name in labels {
+			call := syntax.Call_E{callee = syntax.clone_expr(fn_arg)}
+			append(&call.args, field_of(sp, tmp, name))
+			append(&out.fields, syntax.Field_Init{name = name, span = sp, value = syntax.new_expr(sp, call)})
+		}
+		append(&blk.stmts, syntax.new_expr(sp, out))
+	} else {
+		acc := v.args[1]
+		for name in labels {
+			call := syntax.Call_E{callee = syntax.clone_expr(fn_arg)}
+			append(&call.args, acc, field_of(sp, tmp, name))
+			acc = syntax.new_expr(sp, call)
+		}
+		append(&blk.stmts, acc)
+	}
+	e.v = blk
+	return infer(c, e, expected)
 }

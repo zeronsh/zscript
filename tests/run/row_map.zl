@@ -1,0 +1,13 @@
+-- Row.map and Row.fold (spec §5.6): a block over a record's fields, each at its own type: the call is
+-- elaborated per field (the record's fields are known here), so any block works.
+fn main()
+    data = { names: ["ada", "bob"], ages: [36, 41, 29], title: "staff" }
+    sizes = Row.map(data, xs => xs.len())
+    print(sizes)
+    shown = Row.map(data, x => "<{x}>")
+    print(shown)
+    total = Row.fold(data, 0, (n, x) => n + x.len())
+    print(total)
+    opts = Row.map({ a: 1, b: "two" }, x => Some(x))
+    print(opts)
+end

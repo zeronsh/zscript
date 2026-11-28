@@ -1,0 +1,15 @@
+-- expect-codes: Z0242
+-- Row.map runs its block at each field's type: a function value (one type for every field) is
+-- refused, and so is a record whose fields aren't known where Row.map is called.
+fn size(x: List<Int>) -> Int
+    x.len()
+end
+
+fn generic(r) -> Int
+    Row.fold(r, 0, (n, x) => n + 1)
+end
+
+fn main()
+    print(Row.map({ a: [1], b: [2, 3] }, size))
+    print(generic({ a: 1 }))
+end

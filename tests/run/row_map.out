@@ -1,0 +1,4 @@
+{ ages: 3, names: 2, title: 5 }
+{ ages: "<[36, 41, 29]>", names: "<[\"ada\", \"bob\"]>", title: "<staff>" }
+10
+{ a: Some(1), b: Some("two") }
