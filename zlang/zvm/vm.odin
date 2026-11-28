@@ -665,8 +665,9 @@ run :: proc(vm: ^VM) -> Val {
 		base := f.base
 		pc := f.pc
 		// inner loop: runs until the frame changes
+		counting := vm.fuel >= 0 // read once per entry: only the host changes it, between runs
 		inner: for {
-			if vm.fuel >= 0 {
+			if counting {
 				vm.steps += 1
 				if vm.steps > vm.fuel {
 					f.pc = pc + 1
@@ -1031,9 +1032,9 @@ run :: proc(vm: ^VM) -> Val {
 			case .Ret:
 				v := regs[a]
 				if fi > 0 && f.prompt == nil && !f.fiber_root && !f.stop && f.dest >= 0 && f.cleanup == nil {
-					// fast path: an ordinary frame returning to its caller
+					// fast path: an ordinary frame returning to its caller (dropped without copying it out)
 					dest := f.dest
-					pop(&vm.frames)
+					(^runtime.Raw_Dynamic_Array)(&vm.frames).len -= 1
 					fi -= 1
 					f = &vm.frames[fi]
 					base = f.base
