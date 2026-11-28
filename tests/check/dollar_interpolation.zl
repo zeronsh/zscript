@@ -1,0 +1,9 @@
+-- expect-codes: Z0134
+-- `"${n}"` is Kotlin's, Dart's and the shell's interpolation; in Zlang `{n}` interpolates and the
+-- `$` would be printed, so the source must say which it means. `\$` is a dollar sign before a
+-- hole, and a `$` anywhere else is an ordinary character.
+fn main()
+    n = 5
+    print("total: ${n}")
+    print("price: \${n}, cost $5, {n}$")
+end

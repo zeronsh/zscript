@@ -1381,36 +1381,21 @@ cmd_type :: proc(args: []string, json: bool) -> int {
 		return 2
 	}
 	off := src.line_starts[line - 1] + u32(max(col - 1, 0))
-	best: Found
-	for item in s.user_module.items {
-		switch it in item {
-		case ^syntax.Fn_Decl:     find_expr(it.body, off, &best)
-		case ^syntax.Let_S:       find_expr(it.value, off, &best)
-		case ^syntax.Test_Decl:   find_expr(it.body, off, &best)
-		case ^syntax.Handler_Decl: for cl in it.clauses do find_expr(cl.body, off, &best)
-		case ^syntax.Type_Decl, ^syntax.Effect_Decl, ^syntax.Export_Decl:
-		}
-	}
-	if best.e == nil {
-		if json do fmt.println(`{"type":null}`)
+	a, found := type_at(s, off)
+	if !found {
+		if json do fmt.printf(`{"type":null,"errors":%d}`+"\n", s.sink.error_count)
 		else do fmt.eprintln("no expression at that position")
 		return 1
 	}
-	ts := check.type_string(&s.checker.s, best.e.ty)
-	text := src.text[best.e.span.lo:best.e.span.hi]
-	if len(text) > 60 do text = fmt.tprintf("%s…", text[:60])
 	if json {
 		b := strings.builder_make()
-		strings.write_string(&b, `{"type":`)
-		diag.json_string(&b, ts)
-		strings.write_string(&b, `,"expr":`)
-		diag.json_string(&b, text)
-		strings.write_string(&b, `,"span":`)
-		diag.json_span(&b, src, best.e.span)
-		strings.write_string(&b, "}")
+		type_answer_json(&b, src, a, s.sink.error_count)
 		fmt.println(strings.to_string(b))
 	} else {
-		fmt.printf("%s : %s\n", text, ts)
+		fmt.printf("%s : %s\n", a.text, a.type_s)
+		if a.here != "" do fmt.printf("  here: %s\n", a.here)
+		if a.doc != "" do fmt.printf("\n%s\n", a.doc)
+		if s.sink.error_count > 0 do fmt.eprintf("note: the file has %d error(s) (`zl check`); this type is from the part that parsed\n", s.sink.error_count)
 	}
 	return 0
 }

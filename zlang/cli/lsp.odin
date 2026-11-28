@@ -225,36 +225,20 @@ lsp_hover :: proc(ls: ^Lsp, params: json.Object) -> string {
 	src := &s.sink.sources[s.user]
 	off, ok := pos_offset(src, params)
 	if !ok do return "null"
-	// a declaration's name: its signature and doc comment
-	if sig, has := decl_hover(s, off); has do return hover_json(sig)
-	best: Found
-	for item in s.user_module.items {
-		switch it in item {
-		case ^syntax.Fn_Decl:      find_expr(it.body, off, &best)
-		case ^syntax.Let_S:        find_expr(it.value, off, &best)
-		case ^syntax.Test_Decl:    find_expr(it.body, off, &best)
-		case ^syntax.Handler_Decl: for cl in it.clauses do find_expr(cl.body, off, &best)
-		case ^syntax.Type_Decl, ^syntax.Effect_Decl, ^syntax.Export_Decl:
+	a, found := type_at(s, off)
+	if !found do return "null"
+	// a bare block under the cursor is the space between statements, not something to show
+	if a.kind == "expression" {
+		best: Found
+		for item in s.user_module.items do if fd, isf := item.(^syntax.Fn_Decl); isf do find_expr(fd.body, off, &best)
+		if best.e != nil && best.e.span == a.span {
+			if _, isblk := best.e.v.(syntax.Block_E); isblk do return "null"
 		}
 	}
-	// a binding's name (`x = ...`): the type it binds
-	for item in s.user_module.items {
-		#partial switch it in item {
-		case ^syntax.Fn_Decl:
-			if l := find_let(it.body, off); l != nil && l.value != nil && l.value.ty != 0 {
-				return hover_json(fmt.tprintf("```zlang\n%s : %s\n```", l.name, check.type_string(&s.checker.s, l.value.ty)))
-			}
-		}
-	}
-	if best.e == nil do return "null"
-	if _, isblk := best.e.v.(syntax.Block_E); isblk do return "null"
-	text := fmt.tprintf("```zlang\n%s : %s\n```", src.text[best.e.span.lo:best.e.span.hi], check.type_string(&s.checker.s, best.e.ty))
-	// a call of a top-level function: add its doc comment
-	if id, isid := best.e.v.(syntax.Ident_E); isid && id.res == .Global_Fn {
-		if g, okg := s.checker.globals[id.key != "" ? id.key : id.name]; okg && g.fn_decl != nil && g.fn_decl.doc != "" {
-			text = fmt.tprintf("%s\n\n%s", text, g.fn_decl.doc)
-		}
-	}
+	head := a.is_fn ? "fn " : ""
+	text := fmt.tprintf("```zlang\n%s%s : %s\n```", head, a.text, a.type_s)
+	if a.here != "" do text = fmt.tprintf("%s\nhere: `%s`", text, a.here)
+	if a.doc != "" do text = fmt.tprintf("%s\n\n%s", text, a.doc)
 	return hover_json(text)
 }
 
@@ -265,28 +249,6 @@ hover_json :: proc(markdown: string) -> string {
 	diag.json_string(&b, markdown)
 	strings.write_string(&b, "}}")
 	return strings.to_string(b)
-}
-
-// Hovering a declaration's name shows what `zl sig` shows for it.
-@(private)
-decl_hover :: proc(s: ^driver.Session, off: u32) -> (string, bool) {
-	for item in s.user_module.items {
-		#partial switch it in item {
-		case ^syntax.Fn_Decl:
-			if off >= it.name_span.lo && off <= it.name_span.hi {
-				key := it.owner != "" ? fmt.tprintf("%s.%s", it.owner, it.name) : it.name
-				if g, ok := s.checker.globals[key]; ok {
-					n: check.Namer
-					t := check.type_string(&s.checker.s, g.ty, &n)
-					t = fmt.tprintf("%s%s", t, check.constraint_suffix(&s.checker, key, &n))
-					text := fmt.tprintf("```zlang\nfn %s : %s\n```", key, t)
-					if it.doc != "" do text = fmt.tprintf("%s\n\n%s", text, it.doc)
-					return text, true
-				}
-			}
-		}
-	}
-	return "", false
 }
 
 @(private)
@@ -375,37 +337,4 @@ lsp_symbols :: proc(ls: ^Lsp, params: json.Object) -> string {
 	}
 	strings.write_byte(&b, ']')
 	return strings.to_string(b)
-}
-
-// The binding whose name is at `off`, anywhere in `e`.
-@(private)
-find_let :: proc(e: ^syntax.Expr, off: u32) -> ^syntax.Let_S {
-	if e == nil || off < e.span.lo || off > e.span.hi do return nil
-	#partial switch v in e.v {
-	case syntax.Block_E:
-		for st in v.stmts {
-			switch x in st {
-			case ^syntax.Let_S:
-				if off >= x.name_span.lo && off <= x.name_span.hi do return x
-				if l := find_let(x.value, off); l != nil do return l
-			case ^syntax.Expr:
-				if l := find_let(x, off); l != nil do return l
-			case ^syntax.Fn_Decl:
-				if l := find_let(x.body, off); l != nil do return l
-			}
-		}
-	case syntax.If_E:
-		if l := find_let(v.then_b, off); l != nil do return l
-		return find_let(v.else_b, off)
-	case syntax.Match_E:
-		for a in v.arms do if l := find_let(a.body, off); l != nil do return l
-	case syntax.Lambda_E:
-		return find_let(v.body, off)
-	case syntax.Call_E:
-		for a in v.args do if l := find_let(a, off); l != nil do return l
-	case syntax.Handle_E:
-		if l := find_let(v.body, off); l != nil do return l
-		for item in v.items do if cl, isc := item.(^syntax.Clause); isc do if l := find_let(cl.body, off); l != nil do return l
-	}
-	return nil
 }

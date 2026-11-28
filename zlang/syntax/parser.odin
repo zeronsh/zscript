@@ -4000,7 +4000,7 @@ decode_plain_string :: proc(p: ^Parser, t: Token) -> string {
 }
 
 // Decodes the escape starting at raw[i] (a backslash) into b and returns its length
-// (spec §2.1): \n \t \r \0 \\ \" \{ \} and \u{hex}. Anything else is Z0126, with a
+// (spec §2.1): \n \t \r \0 \\ \" \{ \} \$ and \u{hex}. Anything else is Z0126, with a
 // fix when the intent is clear.
 @(private)
 decode_escape :: proc(p: ^Parser, raw: string, i: int, b: ^strings.Builder, base: u32) -> int {
@@ -4015,7 +4015,7 @@ decode_escape :: proc(p: ^Parser, raw: string, i: int, b: ^strings.Builder, base
 	case 't': strings.write_byte(b, '\t')
 	case 'r': strings.write_byte(b, '\r')
 	case '0': strings.write_byte(b, 0)
-	case '\\', '"', '{', '}': strings.write_byte(b, c)
+	case '\\', '"', '{', '}', '$': strings.write_byte(b, c)
 	case 'u':
 		if i + 2 < len(raw) && raw[i + 2] == '{' {
 			j := i + 3
@@ -4073,6 +4073,7 @@ parse_string_lit :: proc(p: ^Parser, t: Token) -> ^Expr {
 	parts: [dynamic]^Expr
 	b := strings.builder_make()
 	has_interp := false
+	dollar := -1 // where the last plain `$` was written
 	i := 0
 	for i < len(raw) {
 		c := raw[i]
@@ -4111,6 +4112,16 @@ parse_string_lit :: proc(p: ^Parser, t: Token) -> ^Expr {
 			continue
 		}
 		if c == '{' {
+			if !template && i > 0 && dollar == i - 1 {
+				// `"${x}"`: Kotlin's, Dart's, Groovy's and the shell's interpolation (and
+				// JavaScript's in a template literal). Here `{x}` alone interpolates and the `$`
+				// would be printed, so the source must say which it means.
+				ds := Span{inner_off + u32(i - 1), inner_off + u32(i)}
+				d := diag.error(p.sink, "Z0134", ds, "`${…}` is not Zlang's interpolation: `{…}` interpolates, and this `$` would be printed")
+				diag.with_help(d, "remove the `$` to interpolate; for a dollar sign before the value (a price), write `\\$`")
+				diag.with_fix(d, "remove `$` (interpolate)", ds, "", .Review)
+				diag.with_fix(d, "write `\\$` (print a dollar sign)", ds, "\\$", .Review)
+			}
 			// find the matching close brace, skipping nested strings
 			j := i + 1
 			depth := 1
@@ -4157,6 +4168,7 @@ parse_string_lit :: proc(p: ^Parser, t: Token) -> ^Expr {
 			i = j + 1
 			continue
 		}
+		if c == '$' do dollar = i
 		strings.write_byte(&b, c)
 		i += 1
 	}

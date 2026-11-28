@@ -325,6 +325,17 @@ if $ZL internal prelude-graph-current >/dev/null 2>&1; then pass=$((pass+1)); ec
 # `zl diff` (spec §13.7): interface and authority changes between versions, with the users of
 # each changed declaration to review
 if [[ "$($ZL diff tests/diff/pricing_v1.zl tests/diff/pricing_v2.zl)" == "$(cat tests/diff/pricing.expected)" ]] && $ZL diff tests/diff/pricing_v1.zl tests/diff/pricing_v2.zl --json | grep -q '"dependents":\["total"\]'; then pass=$((pass+1)); echo "PASS zl diff"; else fail=$((fail+1)); echo "FAIL zl diff"; diff <($ZL diff tests/diff/pricing_v1.zl tests/diff/pricing_v2.zl) tests/diff/pricing.expected | head; fi
+# `zl type` (and the MCP tool and LSP hover, which share it) at the positions each file lists
+for f in tests/query/*.zl; do
+  got=$(for q in $(grep -oP '^-- queries: \K.*' "$f"); do echo "[$q]"; $ZL type "$f:$q" 2>&1; done)
+  if [[ "$got" == "$(cat "${f%.zl}.expected")" ]]; then pass=$((pass+1)); echo "PASS $f (type)"; else fail=$((fail+1)); echo "FAIL $f (type)"; diff <(echo "$got") "${f%.zl}.expected" | head; fi
+done
+# `zl explain` answers for every code `zl codes` lists, and refuses an unknown one
+bad=$(for c in $($ZL codes | cut -d' ' -f1); do $ZL explain "$c" >/dev/null 2>&1 || echo "$c"; done)
+if [[ -z "$bad" ]] && ! $ZL explain Z9999 >/dev/null 2>&1 && $ZL explain z0134 | grep -q 'price: \\\${cents}'; then pass=$((pass+1)); echo "PASS zl explain"; else fail=$((fail+1)); echo "FAIL zl explain: $bad"; fi
+# `zl dis` names every instruction's operands (no raw a= b= c=) across the run tests
+raw=$(for t in tests/run/*.zl; do $ZL dis "$t" 2>/dev/null | grep -l ' a=[0-9]* b=' >/dev/null && echo "$t"; done)
+if [[ -z "$raw" ]]; then pass=$((pass+1)); echo "PASS zl dis"; else fail=$((fail+1)); echo "FAIL zl dis: raw operands in $raw"; fi
 # signatures (spec §13): `zl sig` against golden files, what agents read to learn a program
 for f in tests/sig/*.zl; do
   if [[ "$($ZL sig "$f")" == "$(cat "${f%.zl}.sig")" ]]; then pass=$((pass+1)); echo "PASS $f (sig)"; else fail=$((fail+1)); echo "FAIL $f (sig)"; diff <($ZL sig "$f") "${f%.zl}.sig" | head; fi

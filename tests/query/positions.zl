@@ -1,0 +1,17 @@
+-- queries: 7:4 14:9 15:9 14:5 11:1 16:22 16:5 15:24 17:1
+-- `zl type` at each position: a declaration's name gives its signature, a binding's name the
+-- type it binds, a reference its declaration's signature (not the caller's effects) and, when
+-- generic, the instance at that use; any other position the innermost expression.
+
+--- Applies `f` twice.
+fn twice(x, f)
+    f(f(x))
+end
+
+limit = 10
+
+fn main()
+    n = twice(3, v => v + 1)
+    s = twice("a", v => "{v}!")
+    print("{n} {s} {limit}")
+end

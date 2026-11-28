@@ -10,6 +10,9 @@ Namer :: struct {
 	names:    map[Type_Id]string,
 	next_ty:  int,
 	next_row: int,
+	// leave out effect rows: a use site's instance of a generic declaration, whose rows were
+	// unified with the caller's and say nothing about the declaration's own authority
+	no_effects: bool,
 }
 
 @(private)
@@ -237,7 +240,7 @@ write_type :: proc(b: ^strings.Builder, s: ^Store, t: Type_Id, n: ^Namer) {
 		} else {
 			write_type(b, s, nd.a, n)
 		}
-		if !row_is_empty(s, nd.b) {
+		if !n.no_effects && !row_is_empty(s, nd.b) {
 			strings.write_string(b, " ! ")
 			write_row(b, s, nd.b, n, true, false)
 		}

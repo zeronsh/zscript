@@ -1,0 +1,7 @@
+-- `\$` writes a dollar sign before a hole (Z0134 rejects a bare `${`); elsewhere `$` needs no escape.
+fn main()
+    cents = 250
+    print("price: \${cents}")
+    print("cost $5, {cents}$, $")
+    print("\$")
+end

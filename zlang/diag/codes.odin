@@ -182,8 +182,9 @@ lose track of what to close. Use a new name:
 	{"Z0452", "forged resource", `Resource values (File) wrap handles that only the runtime creates. Their
 constructors can't be used or matched in user code. Use the API instead:
     f = File.open(path)`},
-	{"Z0126", "invalid escape", `String escapes: \n \t \r \0 \\ \" \{ \} and \u{1F600} (one to six hex
-digits). \{ writes a literal brace, since { starts an interpolation. Raw strings
+	{"Z0126", "invalid escape", `String escapes: \n \t \r \0 \\ \" \{ \} \$ and \u{1F600} (one to six hex
+digits). \{ writes a literal brace, since { starts an interpolation; \$ a dollar
+sign before one ("\${price}"). Raw strings
 '''...''' take no escapes at all.
     "path: C:\\temp"     "set: \{1, 2\}"     "smile: \u{1F600}"`},
 	{"Z0127", "invalid format specification", `A hole may end with :spec, as in Python and Rust (spec §2.8):
@@ -227,6 +228,12 @@ the new value instead, and the caller keeps it.
     end
     acct = acct.deposit(50)
 Shared, mutable state that many parts of a program change lives in a Ref.`},
+	{"Z0134", "`${...}` interpolation", `Zlang interpolates with braces alone: "total: {n}". A $ before the brace is
+Kotlin's, Dart's or the shell's spelling (and JavaScript's, in a template
+literal); in Zlang it is an ordinary character and would be printed, so the
+source must say which is meant:
+    "total: {n}"        -- interpolate n
+    "price: \${cents}"  -- a dollar sign, then cents: "price: $5"`},
 	{"Z0454", "resource across a multi-shot operation", `A handler clause that resumes its continuation twice runs the rest of the code twice, so a
 resource open across the operation would be used, and closed, twice. An owned resource may
 not be in scope across an operation (or a call that performs one) of an effect that some

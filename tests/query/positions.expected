@@ -1,0 +1,29 @@
+[7:4]
+twice : (a, (a) -> a) -> a
+
+Applies `f` twice.
+[14:9]
+twice : (a, (a) -> a) -> a
+  here: (Int, (Int) -> Int) -> Int
+
+Applies `f` twice.
+[15:9]
+twice : (a, (a) -> a) -> a
+  here: (String, (String) -> String) -> String
+
+Applies `f` twice.
+[14:5]
+n : Int
+[11:1]
+limit : Int
+[16:22]
+limit : Int
+[16:5]
+print : (a) -> Unit ! {Console}
+  here: (String) -> Unit
+
+Prints any value on its own line (strings print without quotes).
+[15:24]
+v => "{v}!" : (String) -> String
+[17:1]
+n = twice(3, v => v + 1) s = twice("a", v => "{v}!") print("… : Unit

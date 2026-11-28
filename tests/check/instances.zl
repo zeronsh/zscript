@@ -15,7 +15,7 @@ fn Coin.show(c)
 end
 
 fn Money.show(m: Money)
-    "${m.cents}"
+    "\${m.cents}"
 end
 
 fn main()
