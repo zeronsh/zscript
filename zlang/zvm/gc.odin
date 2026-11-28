@@ -499,6 +499,12 @@ reclaim_generations :: proc(vm: ^VM) {
 	}
 }
 
+// Releases a program no VM ever ran (one detached through an image, register 165): its
+// constants go back to the collector and its code is freed.
+discard_program :: proc(prog: ^Program) {
+	reclaim_program(prog)
+}
+
 @(private)
 reclaim_program :: proc(prog: ^Program) {
 	prog.reclaimed = true

@@ -21,6 +21,8 @@ Host :: struct {
 // Compiling source is a hook (register 150): libzl installs it, libzlrt has none. It returns
 // the program, the diagnostics as JSON, the error count, and the sources defects point into.
 Compiler :: struct {
+	// the program and sources returned keep nothing of `source` or of the compiler's own state
+	// (embed.compile detaches them, register 165), so a host can reload many times
 	compile:      proc(name, source: string, hosts: []string, prev: ^zvm.Program) -> (p: ^zvm.Program, diags: cstring, errors: int, sources: ^[dynamic]diag.Source),
 	install_eval: proc(), // `Eval.compile` inside programs needs the compiler too
 }
@@ -186,7 +188,9 @@ zl_load :: proc "c" (z: ^ZL, name: cstring, source: cstring) -> i32 {
 	vm.own_heap = zvm.isolate_new()
 	saved, swapped := zvm.isolate_enter(vm)
 	defer zvm.isolate_leave(vm, saved, swapped)
-	p, diags, errors, sources := compiler.compile(z.name, strings.clone_from_cstring(source), host_names(z), nil)
+	text := strings.clone_from_cstring(source)
+	defer delete(text) // the compiler's output keeps none of it (embed.compile)
+	p, diags, errors, sources := compiler.compile(z.name, text, host_names(z), nil)
 	z.diags = diags
 	if errors > 0 do return i32(errors)
 	z.sources = sources
@@ -303,7 +307,9 @@ zl_reload :: proc "c" (z: ^ZL, source: cstring) -> i32 {
 		return 1
 	}
 	iso(z)
-	np, diags, errors, sources := compiler.compile(z.name, strings.clone_from_cstring(source), host_names(z), z.vm.p)
+	text := strings.clone_from_cstring(source)
+	defer delete(text) // the compiler's output keeps none of it (embed.compile)
+	np, diags, errors, sources := compiler.compile(z.name, text, host_names(z), z.vm.p)
 	z.diags = diags
 	if errors > 0 do return i32(errors)
 	r := zvm.reload(z.vm, np)

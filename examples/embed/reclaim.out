@@ -1,4 +1,5 @@
 the closure from v0 still runs its own code: kept from v0 1
 200 reloads held at most 2 generations (the current one, v0 for its closure)
 live memory after 20 and after 200 reloads within 10%: yes
+resident memory grew under 256 KB a reload: yes
 released: 1 generation left

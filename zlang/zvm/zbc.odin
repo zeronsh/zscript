@@ -22,7 +22,7 @@ import "core:strings"
 // in range; code cannot run off its end). The typed-register verification of §8.7, which
 // would make untrusted ZBC memory-safe, is not implemented yet: load only ZBC you built.
 
-ZBC_MAGIC :: "ZBCB" // (A = 10, B = 11) 2: hand-written instances; 3: ability method table; 4: constructors keyed `Type.Ctor`; 5: `main`'s effects; 6: build grants; 7: the host boundary; 8: lambda sites; 9: constructor field types and type metadata (reloading an image migrates state like source); 10: top-level values computed at build time; 11: functions left out by tree shaking are a name and an arity
+ZBC_MAGIC :: "ZBCC" // (A = 10, B = 11, C = 12) 2: hand-written instances; 3: ability method table; 4: constructors keyed `Type.Ctor`; 5: `main`'s effects; 6: build grants; 7: the host boundary; 8: lambda sites; 9: constructor field types and type metadata (reloading an image migrates state like source); 10: top-level values computed at build time; 11: functions left out by tree shaking are a name and an arity; 12: call sites (where a suspended frame can be: the Upgrade reload policy works from images)
 
 Source_File :: struct {
 	path, text: string,
@@ -154,6 +154,24 @@ w_proto :: proc(w: ^Writer, p: ^Program, pr: ^Proto) {
 	}
 	w_u32(w, u32(len(pr.latent)))
 	for l in pr.latent do w_str(w, l)
+	// where a suspended frame of this code can be, for the Upgrade reload policy (register 151)
+	w_u32(w, u32(len(pr.call_sites)))
+	for cs in pr.call_sites {
+		w_u32(w, u32(cs.pc))
+		w_str(w, cs.key)
+		w_u32(w, u32(cs.ordinal))
+		append(&w.buf, u8(cs.op))
+		w_u32(w, u32(cs.dest))
+		w_u32(w, u32(cs.window))
+		w_bool(w, cs.clean)
+		w_u32(w, u32(len(cs.locals)))
+		for l in cs.locals {
+			w_str(w, l.name)
+			w_u32(w, u32(l.reg))
+			w_bool(w, l.boxed)
+			w_str(w, l.ty)
+		}
+	}
 }
 
 serialize :: proc(p: ^Program, sources: []Source_File) -> []u8 {
@@ -622,6 +640,22 @@ r_proto :: proc(r: ^Reader, p: ^Program) -> ^Proto {
 	n9 := r_count(r)
 	for _ in 0 ..< n9 do append(&latent, r_str(r))
 	pr.latent = latent[:]
+	n10 := r_count(r)
+	pr.call_sites = make([dynamic]Call_Site, 0, n10)
+	for _ in 0 ..< n10 {
+		cs := Call_Site{pc = int(r_u32(r)), key = r_str(r), ordinal = int(r_u32(r))}
+		op := r_u8(r)
+		if op > u8(max(Op)) do r.bad = true
+		cs.op = Op(op)
+		cs.dest = int(r_u32(r))
+		cs.window = int(r_u32(r))
+		cs.clean = r_bool(r)
+		nl := r_count(r)
+		locals := make([]Site_Local, nl)
+		for &l in locals do l = Site_Local{name = r_str(r), reg = int(r_u32(r)), boxed = r_bool(r), ty = r_str(r)}
+		cs.locals = locals
+		append(&pr.call_sites, cs)
+	}
 	return pr
 }
 
@@ -898,6 +932,12 @@ verify_proto :: proc(p: ^Program, pr: ^Proto, is_block: bool) -> string {
 	for c in pr.caps {
 		if c.from_reg && c.idx < 0 do return "bad capture index"
 		if !c.from_reg && c.idx < -1 do return "bad capture index"
+	}
+	// an upgrade (register 151) writes the registers a call site names into a new frame
+	for cs in pr.call_sites {
+		if cs.pc <= 0 || cs.pc >= n do return "call site outside the code"
+		if cs.dest < 0 || cs.dest >= pr.nregs || cs.window < 0 || cs.window > pr.nregs do return "call site registers out of range"
+		for l in cs.locals do if l.reg < 0 || l.reg >= pr.nregs do return "call site local out of range"
 	}
 	switch pr.code[n - 1].op {
 	case .Ret, .Jmp, .TailCall, .Hole, .MatchFail:
