@@ -1464,7 +1464,7 @@ Holes are how an agent asks the compiler "what goes here?". Generated stubs are 
 
 - **Edits stay local.** Incremental checking works per declaration (§7.2). An agent edit that keeps a declaration's interface hash re-checks only that declaration (target: < 1 ms), and its diagnostics can't spread to other declarations. **(Planned)** `zl check` will also say when an interface *did* change and list the dependents that need attention.
 - **The syntax is economical.** It has little punctuation, no ceremony and no imports needed for the prelude. The idiom guide, the diagnostic catalog and the doc comments all ship in the binary.
-- **Protocol.** `zl mcp` and `zl lsp` **(bootstrap)** expose check, sig, type, holes, explain, run and test as tools over the same incremental compiler session (§7.1). Agents talk to the compiler directly instead of shelling out and parsing text.
+- **Protocol.** `zl mcp` and `zl lsp` **(bootstrap)** expose check, sig, type, holes, explain, run, test, fmt and fix (`zl_fix`: every machine fix of a draft, then the canonical layout, returning the source and what remains) as tools over the same incremental compiler session (§7.1). Agents talk to the compiler directly instead of shelling out and parsing text.
 
 ---
 

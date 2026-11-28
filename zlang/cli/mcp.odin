@@ -25,6 +25,7 @@ TOOLS := []Tool {
 	{"zl_test", "Run test(\"…\") do … end blocks; per-test pass/fail, output and defect.", `{"type":"object","properties":{"path":{"type":"string"},"source":{"type":"string"}}}`},
 	{"zl_type", "Type of the innermost expression at line:col (1-based).", `{"type":"object","properties":{"path":{"type":"string"},"source":{"type":"string"},"line":{"type":"integer"},"col":{"type":"integer"}},"required":["line","col"]}`},
 	{"zl_fmt", "Canonical layout of the code (the one accepted form).", `{"type":"object","properties":{"path":{"type":"string"},"source":{"type":"string"}}}`},
+	{"zl_fix", "Apply every machine-safe fix and format: a draft in another language's style (Python, TypeScript, JavaScript, Go, Rust) becomes idiomatic Zlang. Returns the fixed source, how many fixes applied, and the diagnostics that remain (review fixes and real errors). With `path`, the file is rewritten.", `{"type":"object","properties":{"path":{"type":"string"},"source":{"type":"string"}}}`},
 	{"zl_diff", "Signature and authority (effects gained/lost) changes between two versions.", `{"type":"object","properties":{"old_source":{"type":"string"},"new_source":{"type":"string"},"old_path":{"type":"string"},"new_path":{"type":"string"}}}`},
 	{"zl_explain", "Explanation and idiomatic fix for a diagnostic code such as Z0307.", `{"type":"object","properties":{"code":{"type":"string"}},"required":["code"]}`},
 	{"zl_idioms", "The canonical Zlang style guide: the one idiomatic way to write each construct. Read this before writing Zlang.", `{"type":"object","properties":{}}`},
@@ -110,7 +111,7 @@ handle_message :: proc(line: string) {
 	if p, hp := msg["params"]; hp do params, _ = p.(json.Object)
 	switch method {
 	case "initialize":
-		reply(id, fmt.tprintf(`{{"protocolVersion":%q,"capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"zl","version":%q}},"instructions":"Zlang toolchain. Call zl_idioms first, then write code, then zl_check; apply 'machine' fixes; use ? holes to ask what fits."}}`, MCP_PROTOCOL, VERSION))
+		reply(id, fmt.tprintf(`{{"protocolVersion":%q,"capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"zl","version":%q}},"instructions":"Zlang toolchain. Call zl_idioms first, then write code, then zl_check; apply 'machine' fixes (zl_fix applies them all at once, also to a draft in another language's style); use ? holes to ask what fits."}}`, MCP_PROTOCOL, VERSION))
 	case "notifications/initialized", "notifications/cancelled":
 		// notifications: no reply
 	case "ping":
@@ -192,6 +193,18 @@ call_tool :: proc(name: string, args: json.Object) -> (string, bool) {
 		}
 		out, code := run_self({sub, path, "--json"})
 		return out, code == 2
+	case "zl_fix":
+		path, ok := source_path(args)
+		if !ok do return "provide `path` or `source`", true
+		summary, _ := run_self({"fix", path, "--json"})
+		fixed, err := os.read_entire_file(path, context.temp_allocator)
+		if err != nil do return fmt.tprintf("cannot read `%s` after fixing", path), true
+		remaining, code := run_self({"check", path, "--json"})
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, `{"source":`)
+		diag.json_string(&b, string(fixed))
+		fmt.sbprintf(&b, `,"summary":%s,"check":%s}`, strings.trim_space(summary), strings.trim_space(remaining))
+		return strings.to_string(b), code == 2
 	case "zl_run":
 		path, ok := source_path(args)
 		if !ok do return "provide `path` or `source`", true

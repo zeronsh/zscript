@@ -276,6 +276,9 @@ if python3 tests/zbc_fuzz.py 40 >/dev/null; then pass=$((pass+1)); echo "PASS zb
 # MCP server: a scripted JSON-RPC session must list the tools and run code
 mcp_out=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"zl_run","arguments":{"source":"fn main()\n    print(6 * 7)\nend\n"}}}' | $ZL mcp)
 if grep -q '"zl_check"' <<<"$mcp_out" && grep -q '42' <<<"$mcp_out"; then pass=$((pass+1)); echo "PASS zl mcp session"; else fail=$((fail+1)); echo "FAIL zl mcp session"; echo "$mcp_out" | head -5; fi
+# zl_fix over MCP: a Python draft comes back as Zlang, with no errors left
+fix_out=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"zl_fix","arguments":{"source":"def main():\n    xs = [3, 1, 2]\n    print(len(xs))\n"}}}' | $ZL mcp)
+if grep -q 'xs.len()' <<<"$fix_out" && grep -q '\\"errors\\":0' <<<"$fix_out"; then pass=$((pass+1)); echo "PASS zl mcp zl_fix"; else fail=$((fail+1)); echo "FAIL zl mcp zl_fix"; echo "$fix_out" | head -5; fi
 
 # the repo's own Zlang is canonical, and formatting is idempotent
 for f in std/prelude.zl examples/*.zl tests/run/*.zl tests/run/*/*.zl; do
