@@ -1,0 +1,9 @@
+effect Log
+    info(msg: String) -> Unit
+end
+
+handler Collect(lines: Ref<List<String>>): Log
+    fn Log.info(m) lines.set(lines.get().push(m))
+end
+
+type Meters = distinct Float

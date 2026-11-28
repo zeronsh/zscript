@@ -165,7 +165,9 @@ format_source :: proc(src: string) -> (string, bool) {
 			}
 			if t.kind == .Then do seen_then = true
 			// a keyword used as a field name (`{ type: 1 }`, `x.end`) is a name, not structure
-			if prev == .Dot || (ti + 1 < len(toks) && toks[ti + 1].kind == .Colon && t.kind != .Ident && t.kind != .Upper) {
+			// (only a word: `)` before `:` in `handler H(x: Int): Log` is punctuation)
+			is_word := t.span.hi > t.span.lo && ((src[t.span.lo] >= 'a' && src[t.span.lo] <= 'z') || (src[t.span.lo] >= 'A' && src[t.span.lo] <= 'Z'))
+			if prev == .Dot || (ti + 1 < len(toks) && toks[ti + 1].kind == .Colon && t.kind != .Ident && t.kind != .Upper && is_word) {
 				prev = t.kind
 				ti += 1
 				continue
