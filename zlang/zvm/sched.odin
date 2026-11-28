@@ -4,6 +4,7 @@ import "../diag"
 import "../native"
 import "base:runtime"
 import "core:fmt"
+import "core:sync"
 import "core:time"
 
 // Fibers and structured concurrency (spec §6) as the native handler of the root `Async`
@@ -48,6 +49,11 @@ Fiber :: struct {
 	parent:     ^Fiber,    // the fiber that spawned this one (stack traces cross fibers)
 	spawn_span: diag.Span,
 	spawn_file: int,
+	// a regular-file operation handed to the helper pool (spec §20.2): the fiber was requeued as
+	// if it had yielded, and takes the result when it next runs (fs_offload)
+	file_op:    string,
+	file_args:  []Val,
+	file_job:   ^native.File_Job, // nil under replay: the recording has the result
 }
 
 // A supervision scope (spec §6.2), opened by `Async.scope` in its owner fiber. `guard_caps`
@@ -87,6 +93,7 @@ Sched :: struct {
 	clock:       i64,
 	real_time:   bool,
 	io_waits:    [dynamic]Io_Wait, // fibers waiting on descriptors (child pipes, exits)
+	file_group:  sync.Wait_Group,  // file operations on the helper pool not finished yet
 	poll_round:  int,              // completions of one poll resume together (record/replay)
 	poller:      ^native.Poller,   // epoll on Linux (native/poller_linux.odin), made on first wait
 	host_driven: bool, // embedding: never sleep; report idle and let the host call back
@@ -306,6 +313,12 @@ start_fiber :: proc(vm: ^VM, fb: ^Fiber) {
 	k := fb.cont
 	fb.cont = nil
 	fb.state = .Running
+	if fb.file_op != "" {
+		// its file operation: the helper's result (waiting if it isn't done), or the recording's
+		v, ok := fs_finish(vm, fb)
+		if !ok do return
+		fb.resume_val = v
+	}
 	resume(vm, k, fb.resume_val, -1)
 	if sc := fb.interrupt; sc != nil {
 		// a supervised child failed: unwind this owner to its scope by raising the failure
@@ -372,6 +385,7 @@ remove_fiber :: proc(list: ^[dynamic]^Fiber, fb: ^Fiber) {
 cancel_fiber :: proc(vm: ^VM, fb: ^Fiber, state: Fiber_State = .Cancelled) {
 	if ended(fb) do return
 	unhook(vm, fb)
+	fs_drop(fb) // a file operation under way finishes on its helper, unobserved
 	fb.state = state
 	fb.interrupt = nil
 	why := state == .Failed ? "failed (its scope re-raised the failure)" : "was cancelled"
@@ -569,6 +583,7 @@ native_async :: proc(vm: ^VM, op: string, args: []Val, dest: int, caps: ^Caps) -
 		}
 		return set(vm, dest, ctor_val(vm, "Result.Err", ctor_val(vm, "EvalError.EvalFailed", vstr(msg))))
 	case "fileRead", "fileReadLine", "fileWrite", "stdinRead", "stdinReadLine":
+		if op != "stdinRead" && op != "stdinReadLine" do fs_barrier(vm)
 		// using a held handle (spec §20.2): authority comes from the handle, but the I/O is
 		// recorded and replayed like the effect that opened it
 		eff := "Fs"
@@ -1150,4 +1165,85 @@ host_wait_handle :: proc(vm: ^VM) -> int {
 	}
 	native.poller_wait(s.poller, fds[:], writing[:], 0) // level-triggered: looking consumes nothing
 	return native.poller_fd(s.poller)
+}
+
+// ---------------------------------------------------------------- regular files on the helper pool
+
+// The file operations that move data, which can take long on a slow or remote disk.
+fs_offloadable :: proc(op: string) -> bool {
+	switch op {
+	case "tryRead", "tryReadBytes", "tryWrite", "tryWriteBytes", "tryAppend", "tryCopy": return true
+	}
+	return false
+}
+
+// Whether a file operation goes to the helper pool: only when another fiber is ready to use the
+// time, from a fiber's own code (not a nested run such as a cleanup). The decision depends on
+// the schedule alone, so a replay makes the same one.
+fs_should_offload :: proc(vm: ^VM) -> bool {
+	s := &vm.sched
+	return s.current != nil && vm.run_depth <= 1 && len(s.queue) > 0 && root_index(vm) >= 0
+}
+
+// Starts `Fs.op(args)` on a helper thread and requeues the fiber as if it had yielded: the
+// fibers ready now run, and this one continues on its next turn with the result (fs_finish).
+fs_offload :: proc(vm: ^VM, op: string, args: []Val) -> bool {
+	fb := vm.sched.current
+	fb.file_op = op
+	fb.file_args = make([]Val, len(args), runtime.heap_allocator())
+	copy(fb.file_args, args)
+	if !vm.replaying {
+		path := as_str(args[0])
+		switch op {
+		case "tryRead":       fb.file_job = native.file_job_start(.Read, path, group = &vm.sched.file_group)
+		case "tryReadBytes":  fb.file_job = native.file_job_start(.Read_Bytes, path, group = &vm.sched.file_group)
+		case "tryWrite":      fb.file_job = native.file_job_start(.Write, path, data = as_str(args[1]), group = &vm.sched.file_group)
+		case "tryWriteBytes": fb.file_job = native.file_job_start(.Write_Bytes, path, data = as_str(as_ctor(args[1]).args[0]), group = &vm.sched.file_group)
+		case "tryAppend":     fb.file_job = native.file_job_start(.Append, path, data = as_str(args[1]), group = &vm.sched.file_group)
+		case "tryCopy":       fb.file_job = native.file_job_start(.Copy, path, as_str(args[1]), group = &vm.sched.file_group)
+		}
+	}
+	return suspend_then(vm, fb)
+}
+
+// The result of a fiber's file operation, recorded like the synchronous operation's.
+fs_finish :: proc(vm: ^VM, fb: ^Fiber) -> (v: Val, ok: bool) {
+	op, args := fb.file_op, fb.file_args
+	defer {
+		delete(fb.file_args, runtime.heap_allocator())
+		fb.file_op, fb.file_args, fb.file_job = "", nil, nil
+	}
+	if vm.replaying do return replay_next(vm, "Fs", op, args)
+	job := fb.file_job
+	native.file_job_wait(job)
+	defer native.file_job_free(job)
+	path := as_str(args[0])
+	switch job.op {
+	case .Read:
+		v = job.err != nil ? ctor_val(vm, "Result.Err", io_error(vm, job.err, path)) : ctor_val(vm, "Result.Ok", vstr(job.data))
+	case .Read_Bytes:
+		v = job.err != nil ? ctor_val(vm, "Result.Err", io_error(vm, job.err, path)) : ctor_val(vm, "Result.Ok", ctor_val(vm, "Bytes.BytesData", vstr(job.data)))
+	case .Write, .Write_Bytes:
+		v = job.err != nil ? ctor_val(vm, "Result.Err", io_error(vm, job.err, path)) : ctor_val(vm, "Result.Ok", UNIT)
+	case .Append, .Copy:
+		v = unit_result(vm, job.fs_err, job.fs_msg, path)
+	}
+	trace_effect(vm, "Fs", op, args, &v)
+	return v, true
+}
+
+// A cancelled fiber's file operation: its helper finishes it and frees it.
+fs_drop :: proc(fb: ^Fiber) {
+	if fb.file_op == "" do return
+	if fb.file_job != nil do native.file_job_abandon(fb.file_job)
+	delete(fb.file_args, runtime.heap_allocator())
+	fb.file_op, fb.file_args, fb.file_job = "", nil, nil
+}
+
+// File operations happen in program order: before the filesystem is touched again (by any `Fs`
+// or `Process` operation, or a file handle), the jobs in flight finish. A helper only overlaps
+// a file operation with other fibers' computation and network I/O, never with other file
+// operations, so what a read sees doesn't depend on the disk's speed.
+fs_barrier :: proc(vm: ^VM) {
+	sync.wait_group_wait(&vm.sched.file_group)
 }

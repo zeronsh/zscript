@@ -49,9 +49,9 @@ native_io :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 		switch op {
 		case "tryRead":
 			path := as_str(args[0])
-			data, err := os.read_entire_file(path, context.temp_allocator)
+			v, err := read_file_val(path)
 			if err != nil do return ctor_val(vm, "Result.Err", io_error(vm, err, path)), true
-			return ctor_val(vm, "Result.Ok", vstr(string(data))), true
+			return ctor_val(vm, "Result.Ok", v), true
 		case "tryWrite":
 			path := as_str(args[0])
 			err := os.write_entire_file(path, transmute([]u8)as_str(args[1]))
@@ -61,9 +61,9 @@ native_io :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 			return vbool(os.exists(as_str(args[0]))), true
 		case "tryReadBytes":
 			path := as_str(args[0])
-			data, err := os.read_entire_file(path, context.temp_allocator)
+			v, err := read_file_val(path)
 			if err != nil do return ctor_val(vm, "Result.Err", io_error(vm, err, path)), true
-			return ctor_val(vm, "Result.Ok", ctor_val(vm, "Bytes.BytesData", vstr(string(data)))), true
+			return ctor_val(vm, "Result.Ok", ctor_val(vm, "Bytes.BytesData", v)), true
 		case "tryWriteBytes":
 			path := as_str(args[0])
 			err := os.write_entire_file(path, transmute([]u8)as_str(as_ctor(args[1]).args[0]))
@@ -352,4 +352,33 @@ net_error_val :: proc(vm: ^VM, err: native.Net_Err, msg: string) -> Val {
 	case .Tls:     name = "NetError.TlsFailed"
 	}
 	return ctor_val(vm, name, vstr(msg))
+}
+
+// A file's contents as a string value, read straight into its heap block: no intermediate
+// buffer, so reading a file costs its size once. Files whose size `stat` doesn't know (`/proc`)
+// are read the general way.
+read_file_val :: proc(path: string) -> (Val, os.Error) {
+	f, err := os.open(path)
+	if err != nil do return UNIT, err
+	defer os.close(f)
+	size, serr := os.file_size(f)
+	if serr != nil || size <= 0 || size > i64(max(u32)) {
+		data, rerr := os.read_entire_file(f, context.temp_allocator)
+		if rerr != nil do return UNIT, rerr
+		return vstr(string(data)), nil
+	}
+	n := int(size)
+	p := gc_block(.Raw, n, n)
+	buf := ([^]u8)(p)[:n]
+	got := 0
+	for got < n {
+		k, e := os.read(f, buf[got:])
+		if e != nil && e != .EOF do return UNIT, e
+		if k <= 0 do break
+		got += k
+	}
+	header_of(p).used = u32(got)
+	o := gc_new(Str_O, .Str)
+	o.s = got == 0 ? "" : string(buf[:got])
+	return vptr(.Str, o), nil
 }

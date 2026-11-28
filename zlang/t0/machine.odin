@@ -1214,10 +1214,16 @@ perform_caps :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, effect, op: strin
 	}
 	if inst.native {
 		v, ok := native_op(m, effect, op, args, e.span)
-		if ok {
-			st.k = k
-			ret(st, v)
+		if !ok do return
+		if effect == "Fs" && fs_yields(m, op, k) {
+			// the VM hands this to a helper thread and requeues the fiber as if it had yielded
+			// (zvm/sched.odin, fs_offload): the same scheduling point here, done synchronously
+			m.sched.current.resume_val = v
+			suspend(m, st, k, .Ready, e.span)
+			return
 		}
+		st.k = k
+		ret(st, v)
 		return
 	}
 	cl: ^syntax.Clause

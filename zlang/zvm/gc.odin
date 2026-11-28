@@ -239,6 +239,7 @@ trace :: proc(h: ^Header) {
 		for sc in fb.scopes do mark_ptr(sc)
 		mark_ptr(fb.scope)
 		mark_vals(fb.args)
+		mark_vals(fb.file_args)
 		mark_ptr(fb.interrupt)
 		mark_ptr(fb.wait_chan)
 		mark_val(fb.send_val)

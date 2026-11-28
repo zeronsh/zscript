@@ -1344,6 +1344,8 @@ perform :: proc(vm: ^VM, caps: ^Caps, effect, op: string, args: []Val, dest: int
 		return true
 	}
 	if inst.native {
+		if effect == "Fs" || effect == "Process" do fs_barrier(vm)
+		if effect == "Fs" && fs_offloadable(op) && fs_should_offload(vm) do return fs_offload(vm, op, args)
 		v, ok := native_op(vm, effect, op, args)
 		if !ok do return false
 		f := &vm.frames[len(vm.frames) - 1]

@@ -1,0 +1,26 @@
+-- File operations from several fibers (spec §20.2): a read or write that goes to a helper thread
+-- is a scheduling point exactly like `yield`, and file operations stay in program order, so
+-- the interleaving and what each read sees are the same on every run and on both engines.
+fn main()
+    Fs.write("fs_fibers.tmp", "alpha")
+    Async.scope do
+        Async.spawn do
+            print("A reads {Fs.read("fs_fibers.tmp")}")
+            Fs.write("fs_fibers.tmp", "beta")
+            print("A wrote")
+        end
+        Async.spawn do
+            print("B starts")
+            Fs.append("fs_fibers.tmp", "+gamma")
+            print("B reads {Fs.read("fs_fibers.tmp")}")
+        end
+        Async.spawn do
+            for(0..3) do |i|
+                print("C works {i}")
+                Async.yield()
+            end
+        end
+    end
+    print(Fs.read("fs_fibers.tmp"))
+    Fs.remove("fs_fibers.tmp")
+end

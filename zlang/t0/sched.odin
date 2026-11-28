@@ -882,3 +882,16 @@ waits_writable :: proc(op: string, args: []Value) -> bool {
 	if op[0] == 'n' || op[0] == 's' do return op != "signalNext" && native.sock_waits_writable(int(args[0].(i64)))
 	return op == "childWrite"
 }
+
+// Whether a file operation is a scheduling point: as in the VM (fs_should_offload), the
+// operations that move data, from a fiber's own code, when another fiber is ready.
+fs_yields :: proc(m: ^Machine, op: string, k: ^Frame) -> bool {
+	switch op {
+	case "tryRead", "tryReadBytes", "tryWrite", "tryWriteBytes", "tryAppend", "tryCopy":
+	case: return false
+	}
+	s := &m.sched
+	if s.current == nil || m.run_depth > 1 || len(s.queue) == 0 do return false
+	for f := k; f != nil; f = f.next do if f.kind == .Fiber_Root do return true
+	return false
+}

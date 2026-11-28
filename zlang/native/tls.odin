@@ -1,5 +1,6 @@
 package native
 
+import "base:runtime"
 import "core:c"
 import "core:dynlib"
 import "core:fmt"
@@ -50,6 +51,20 @@ Ssl_Api :: struct {
 	PEM_read_bio_PrivateKey:        proc "c" (bio: rawptr, x: rawptr, cb: rawptr, u: rawptr) -> rawptr,
 	X509_free:                      proc "c" (x: rawptr),
 	EVP_PKEY_free:                  proc "c" (k: rawptr),
+	// ALPN, private roots, client certificates, the peer's certificate
+	SSL_set_alpn_protos:            proc "c" (ssl: rawptr, protos: [^]u8, n: c.uint) -> c.int,
+	SSL_CTX_set_alpn_select_cb:     proc "c" (ctx: rawptr, cb: rawptr, arg: rawptr),
+	SSL_get0_alpn_selected:         proc "c" (ssl: rawptr, data: ^[^]u8, n: ^c.uint),
+	SSL_CTX_get_cert_store:         proc "c" (ctx: rawptr) -> rawptr,
+	X509_STORE_add_cert:            proc "c" (store: rawptr, x: rawptr) -> c.int,
+	SSL_get_peer_certificate:       proc "c" (ssl: rawptr) -> rawptr, // SSL_get1_peer_certificate in OpenSSL 3
+	X509_get_subject_name:          proc "c" (x: rawptr) -> rawptr,
+	X509_get_issuer_name:           proc "c" (x: rawptr) -> rawptr,
+	X509_NAME_print_ex:             proc "c" (bio: rawptr, name: rawptr, indent: c.int, flags: c.ulong) -> c.int,
+	BIO_new:                        proc "c" (method: rawptr) -> rawptr,
+	BIO_s_mem:                      proc "c" () -> rawptr,
+	BIO_read:                       proc "c" (bio: rawptr, buf: rawptr, n: c.int) -> c.int,
+	PEM_write_bio_X509:             proc "c" (bio: rawptr, x: rawptr) -> c.int,
 }
 
 @(private = "file")
@@ -73,6 +88,8 @@ SSL_ERROR_WANT_WRITE :: 3
 SSL_ERROR_ZERO_RETURN :: 6
 @(private = "file")
 SSL_VERIFY_PEER :: 1
+@(private = "file")
+SSL_VERIFY_FAIL_IF_NO_PEER_CERT :: 2
 @(private = "file")
 SSL_CTRL_MODE :: 33
 @(private = "file")
@@ -152,6 +169,24 @@ tls_load :: proc() -> bool {
 	api.PEM_read_bio_PrivateKey = auto_cast sym(libs, "PEM_read_bio_PrivateKey", &missing)
 	api.X509_free = auto_cast sym(libs, "X509_free", &missing)
 	api.EVP_PKEY_free = auto_cast sym(libs, "EVP_PKEY_free", &missing)
+	api.SSL_set_alpn_protos = auto_cast sym(libs, "SSL_set_alpn_protos", &missing)
+	api.SSL_CTX_set_alpn_select_cb = auto_cast sym(libs, "SSL_CTX_set_alpn_select_cb", &missing)
+	api.SSL_get0_alpn_selected = auto_cast sym(libs, "SSL_get0_alpn_selected", &missing)
+	api.SSL_CTX_get_cert_store = auto_cast sym(libs, "SSL_CTX_get_cert_store", &missing)
+	api.X509_STORE_add_cert = auto_cast sym(libs, "X509_STORE_add_cert", &missing)
+	api.X509_get_subject_name = auto_cast sym(libs, "X509_get_subject_name", &missing)
+	api.X509_get_issuer_name = auto_cast sym(libs, "X509_get_issuer_name", &missing)
+	api.X509_NAME_print_ex = auto_cast sym(libs, "X509_NAME_print_ex", &missing)
+	api.BIO_new = auto_cast sym(libs, "BIO_new", &missing)
+	api.BIO_s_mem = auto_cast sym(libs, "BIO_s_mem", &missing)
+	api.BIO_read = auto_cast sym(libs, "BIO_read", &missing)
+	api.PEM_write_bio_X509 = auto_cast sym(libs, "PEM_write_bio_X509", &missing)
+	{
+		// renamed in OpenSSL 3 (the old name is a macro there)
+		none := ""
+		api.SSL_get_peer_certificate = auto_cast sym(libs, "SSL_get1_peer_certificate", &none)
+		if api.SSL_get_peer_certificate == nil do api.SSL_get_peer_certificate = auto_cast sym(libs, "SSL_get_peer_certificate", &missing)
+	}
 	if missing != "" {
 		api_error = fmt.aprintf("the system's TLS library is too old (no `%s`)", missing)
 		return false
@@ -185,10 +220,44 @@ tls_error_text :: proc(ssl: rawptr) -> string {
 
 // A client session over a connected socket, verifying `host`'s certificate. Nil with a reason
 // when there is no TLS library.
-tls_client_new :: proc(fd: int, host: string) -> (ssl: rawptr, msg: string) {
+tls_client_new :: proc(fd: int, host: string, cfg: Tls_Config = {}) -> (ssl: rawptr, msg: string) {
 	if !tls_load() do return nil, api_error
-	ssl = api.SSL_new(client_ctx)
+	ctx := client_ctx
+	own := false
+	if cfg.cert != "" || cfg.key != "" || cfg.roots != "" {
+		// a client certificate or private roots: a context of its own, which the session keeps
+		// alive (SSL_new takes a reference), so it is released right after
+		api.ERR_clear_error()
+		ctx = api.SSL_CTX_new(api.TLS_client_method())
+		if ctx == nil do return nil, "the TLS library could not make a context"
+		own = true
+		api.SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nil)
+		api.SSL_CTX_ctrl(ctx, SSL_CTRL_MODE, SSL_MODE_PARTIAL_AND_MOVING, nil)
+		if cfg.roots != "" {
+			if m := ctx_add_roots(ctx, cfg.roots); m != "" {
+				api.SSL_CTX_free(ctx)
+				return nil, m
+			}
+		} else {
+			api.SSL_CTX_set_default_verify_paths(ctx)
+		}
+		if cfg.cert != "" || cfg.key != "" {
+			if m := ctx_use_pem(ctx, cfg.cert, cfg.key, "client "); m != "" {
+				api.SSL_CTX_free(ctx)
+				return nil, m
+			}
+		}
+	}
+	ssl = api.SSL_new(ctx)
+	if own do api.SSL_CTX_free(ctx)
 	if ssl == nil do return nil, "the TLS library could not make a session"
+	if len(cfg.alpn) > 0 {
+		wire := alpn_wire(cfg.alpn, context.temp_allocator)
+		if api.SSL_set_alpn_protos(ssl, raw_data(wire), c.uint(len(wire))) != 0 {
+			api.SSL_free(ssl)
+			return nil, "the TLS library refused the ALPN protocol list"
+		}
+	}
 	api.SSL_set_fd(ssl, c.int(fd))
 	api.SSL_set_connect_state(ssl)
 	h := strings.clone_to_cstring(host, context.temp_allocator)
@@ -202,46 +271,75 @@ tls_client_new :: proc(fd: int, host: string) -> (ssl: rawptr, msg: string) {
 // A server context from PEM text: `cert` holds the certificate and then any intermediates
 // (the chain sent to clients), `key` its private key. Nil with a reason when the library is
 // missing or the PEM doesn't hold a matching pair.
-tls_server_ctx :: proc(cert: string, key: string) -> (ctx: rawptr, msg: string) {
+tls_server_ctx :: proc(cert: string, key: string, cfg: Tls_Config = {}) -> (ctx: rawptr, msg: string) {
 	if !tls_load() do return nil, api_error
-	for text, what in ([2]string{cert, key}) {
-		if !strings.contains(text, "-----BEGIN ") {
-			name := what == 0 ? "certificate" : "key"
-			if len(text) < 256 && !strings.contains_rune(text, '\n') {
-				return nil, fmt.aprintf("the %s is PEM text, not a file name: read it first (Fs.read(%q))", name, text)
-			}
-			return nil, fmt.aprintf("the %s is not PEM text (no -----BEGIN line)", name)
-		}
-	}
 	api.ERR_clear_error()
 	ctx = api.SSL_CTX_new(api.TLS_server_method())
 	if ctx == nil do return nil, "the TLS library could not make a context"
 	api.SSL_CTX_ctrl(ctx, SSL_CTRL_MODE, SSL_MODE_PARTIAL_AND_MOVING, nil)
-	fail :: proc(ctx: rawptr, what: string) -> (rawptr, string) {
-		reason := tls_error_text(nil)
+	if m := ctx_use_pem(ctx, cert, key, ""); m != "" {
 		api.SSL_CTX_free(ctx)
-		return nil, fmt.aprintf("%s: %s", what, reason)
+		return nil, m
 	}
+	if cfg.roots != "" || cfg.require_client_cert {
+		// ask for a client certificate, verified against `roots` (or the system's)
+		if cfg.roots != "" {
+			if m := ctx_add_roots(ctx, cfg.roots); m != "" {
+				api.SSL_CTX_free(ctx)
+				return nil, m
+			}
+		} else {
+			api.SSL_CTX_set_default_verify_paths(ctx)
+		}
+		mode: c.int = SSL_VERIFY_PEER
+		if cfg.require_client_cert do mode |= SSL_VERIFY_FAIL_IF_NO_PEER_CERT
+		api.SSL_CTX_set_verify(ctx, mode, nil)
+	}
+	if len(cfg.alpn) > 0 {
+		// the server's preference order, kept with the context (alpn_by_ctx) for the callback
+		prefs := new(Alpn_Prefs, runtime.heap_allocator())
+		prefs.wire = alpn_wire(cfg.alpn, runtime.heap_allocator())
+		sync.mutex_lock(&tls_lock)
+		alpn_by_ctx[ctx] = prefs
+		sync.mutex_unlock(&tls_lock)
+		api.SSL_CTX_set_alpn_select_cb(ctx, rawptr(alpn_select), prefs)
+	}
+	return ctx, ""
+}
+
+// Loads a certificate (then its chain) and its key from PEM text into a context. "" or why not.
+@(private = "file")
+ctx_use_pem :: proc(ctx: rawptr, cert: string, key: string, who: string) -> string {
+	for text, what in ([2]string{cert, key}) {
+		if !strings.contains(text, "-----BEGIN ") {
+			name := what == 0 ? "certificate" : "key"
+			if len(text) < 256 && !strings.contains_rune(text, '\n') {
+				return fmt.aprintf("the %s%s is PEM text, not a file name: read it first (Fs.read(%q))", who, name, text)
+			}
+			return fmt.aprintf("the %s%s is not PEM text (no -----BEGIN line)", who, name)
+		}
+	}
+	api.ERR_clear_error()
 	bio := api.BIO_new_mem_buf(raw_data(cert), c.int(len(cert)))
 	leaf := api.PEM_read_bio_X509(bio, nil, nil, nil)
 	if leaf == nil {
 		api.BIO_free(bio)
-		return fail(ctx, "the certificate")
+		return fmt.aprintf("the %scertificate: %s", who, tls_error_text(nil))
 	}
 	ok := api.SSL_CTX_use_certificate(ctx, leaf) == 1
 	api.X509_free(leaf) // the context holds its own reference
 	if !ok {
 		api.BIO_free(bio)
-		return fail(ctx, "the certificate")
+		return fmt.aprintf("the %scertificate: %s", who, tls_error_text(nil))
 	}
-	// the rest of the file is the chain; the context owns each certificate it is given
+	// the rest of the text is the chain; the context owns each certificate it is given
 	for {
 		extra := api.PEM_read_bio_X509(bio, nil, nil, nil)
 		if extra == nil do break
 		if api.SSL_CTX_ctrl(ctx, SSL_CTRL_EXTRA_CHAIN_CERT, 0, extra) != 1 {
 			api.X509_free(extra)
 			api.BIO_free(bio)
-			return fail(ctx, "the certificate chain")
+			return fmt.aprintf("the %scertificate chain: %s", who, tls_error_text(nil))
 		}
 	}
 	api.BIO_free(bio)
@@ -249,12 +347,143 @@ tls_server_ctx :: proc(cert: string, key: string) -> (ctx: rawptr, msg: string) 
 	bio = api.BIO_new_mem_buf(raw_data(key), c.int(len(key)))
 	pkey := api.PEM_read_bio_PrivateKey(bio, nil, nil, nil)
 	api.BIO_free(bio)
-	if pkey == nil do return fail(ctx, "the key (an encrypted key needs decrypting first)")
+	if pkey == nil do return fmt.aprintf("the %skey (an encrypted key needs decrypting first): %s", who, tls_error_text(nil))
 	ok = api.SSL_CTX_use_PrivateKey(ctx, pkey) == 1
 	api.EVP_PKEY_free(pkey)
-	if !ok do return fail(ctx, "the key")
-	if api.SSL_CTX_check_private_key(ctx) != 1 do return fail(ctx, "the key does not match the certificate")
-	return ctx, ""
+	if !ok do return fmt.aprintf("the %skey: %s", who, tls_error_text(nil))
+	if api.SSL_CTX_check_private_key(ctx) != 1 do return fmt.aprintf("the %skey does not match the certificate", who)
+	return ""
+}
+
+// Trusts the certificates of PEM text in a context (instead of the system's).
+@(private = "file")
+ctx_add_roots :: proc(ctx: rawptr, pem: string) -> string {
+	if !strings.contains(pem, "-----BEGIN ") {
+		if len(pem) < 256 && !strings.contains_rune(pem, '\n') do return fmt.aprintf("the roots are PEM text, not a file name: read it first (Fs.read(%q))", pem)
+		return "the roots are not PEM text (no -----BEGIN line)"
+	}
+	store := api.SSL_CTX_get_cert_store(ctx)
+	bio := api.BIO_new_mem_buf(raw_data(pem), c.int(len(pem)))
+	defer api.BIO_free(bio)
+	n := 0
+	for {
+		x := api.PEM_read_bio_X509(bio, nil, nil, nil)
+		if x == nil do break
+		api.X509_STORE_add_cert(store, x) // the store takes its own reference
+		api.X509_free(x)
+		n += 1
+	}
+	api.ERR_clear_error()
+	if n == 0 do return "the roots hold no certificate"
+	return ""
+}
+
+// ---------------------------------------------------------------- ALPN (RFC 7301)
+
+// TLS settings beyond the defaults (`TlsOptions` in the prelude).
+Tls_Config :: struct {
+	alpn:                []string, // offered (a client) or accepted in preference order (a server)
+	cert, key:           string,   // a client's certificate and key
+	roots:               string,   // trusted certificates instead of the system's
+	require_client_cert: bool,     // a server: refuse clients without a trusted certificate
+}
+
+@(private = "file")
+Alpn_Prefs :: struct {
+	wire: []u8,
+}
+
+@(private = "file")
+alpn_by_ctx: map[rawptr]^Alpn_Prefs
+
+// Protocol names in ALPN's wire form: each prefixed by its length.
+@(private = "file")
+alpn_wire :: proc(names: []string, allocator: runtime.Allocator) -> []u8 {
+	out := make([dynamic]u8, allocator)
+	for n in names {
+		if len(n) == 0 || len(n) > 255 do continue
+		append(&out, u8(len(n)))
+		append(&out, ..transmute([]u8)n)
+	}
+	return out[:]
+}
+
+@(private = "file")
+SSL_TLSEXT_ERR_OK :: 0
+@(private = "file")
+SSL_TLSEXT_ERR_ALERT_FATAL :: 2
+
+// The server's choice: its first preference the client offered. No common protocol fails the
+// handshake with `no_application_protocol`, as RFC 7301 §3.2 says (and Go's server does).
+@(private = "file")
+alpn_select :: proc "c" (ssl: rawptr, out: ^[^]u8, outlen: ^u8, input: [^]u8, inlen: c.uint, arg: rawptr) -> c.int {
+	prefs := (^Alpn_Prefs)(arg)
+	w := prefs.wire
+	i := 0
+	for i < len(w) {
+		n := int(w[i])
+		want := w[i + 1:i + 1 + n]
+		j := 0
+		for j < int(inlen) {
+			m := int(input[j])
+			if j + 1 + m > int(inlen) do break
+			if m == n {
+				same := true
+				for k in 0 ..< n do if input[j + 1 + k] != want[k] {same = false; break}
+				if same {
+					out^ = &input[j + 1]
+					outlen^ = u8(n)
+					return SSL_TLSEXT_ERR_OK
+				}
+			}
+			j += 1 + m
+		}
+		i += 1 + n
+	}
+	return SSL_TLSEXT_ERR_ALERT_FATAL
+}
+
+// The protocol the handshake agreed on, or "".
+tls_alpn :: proc(ssl: rawptr) -> string {
+	if ssl == nil || api_state != 1 do return ""
+	data: [^]u8
+	n: c.uint
+	api.SSL_get0_alpn_selected(ssl, &data, &n)
+	if data == nil || n == 0 do return ""
+	return string(data[:n])
+}
+
+// The peer's certificate: its subject and issuer (RFC 2253 text) and PEM. False when the peer
+// sent none.
+tls_peer_certificate :: proc(ssl: rawptr, allocator := context.allocator) -> (subject, issuer, pem: string, ok: bool) {
+	if ssl == nil || api_state != 1 do return
+	x := api.SSL_get_peer_certificate(ssl)
+	if x == nil do return
+	defer api.X509_free(x)
+	read_all :: proc(bio: rawptr, allocator: runtime.Allocator) -> string {
+		b := strings.builder_make(allocator)
+		buf: [512]u8
+		for {
+			k := api.BIO_read(bio, raw_data(buf[:]), c.int(len(buf)))
+			if k <= 0 do break
+			strings.write_bytes(&b, buf[:k])
+		}
+		return strings.to_string(b)
+	}
+	XN_FLAG_RFC2253 :: 0x1110317
+	name_text :: proc(name: rawptr, allocator: runtime.Allocator, read_all: proc(rawptr, runtime.Allocator) -> string) -> string {
+		bio := api.BIO_new(api.BIO_s_mem())
+		defer api.BIO_free(bio)
+		api.X509_NAME_print_ex(bio, name, 0, XN_FLAG_RFC2253)
+		return read_all(bio, allocator)
+	}
+	subject = name_text(api.X509_get_subject_name(x), allocator, read_all)
+	issuer = name_text(api.X509_get_issuer_name(x), allocator, read_all)
+	bio := api.BIO_new(api.BIO_s_mem())
+	api.PEM_write_bio_X509(bio, x)
+	pem = read_all(bio, allocator)
+	api.BIO_free(bio)
+	return subject, issuer, pem, true
 }
 
 // A server session over an accepted socket; its handshake runs with tls_handshake.
@@ -267,7 +496,15 @@ tls_server_new :: proc(ctx: rawptr, fd: int) -> rawptr {
 }
 
 tls_ctx_free :: proc(ctx: rawptr) {
-	if ctx != nil && api_state == 1 do api.SSL_CTX_free(ctx)
+	if ctx == nil || api_state != 1 do return
+	sync.mutex_lock(&tls_lock)
+	if prefs, ok := alpn_by_ctx[ctx]; ok {
+		delete_key(&alpn_by_ctx, ctx)
+		delete(prefs.wire, runtime.heap_allocator())
+		free(prefs, runtime.heap_allocator())
+	}
+	sync.mutex_unlock(&tls_lock)
+	api.SSL_CTX_free(ctx)
 }
 
 // Advances the handshake: .Got when done, .Would_Block (wait for the socket readable, or

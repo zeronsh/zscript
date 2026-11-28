@@ -1,0 +1,8 @@
+B starts
+C works 0
+A reads alpha
+C works 1
+A wrote
+B reads beta
+C works 2
+beta
