@@ -513,8 +513,10 @@ reclaim_program :: proc(prog: ^Program) {
 	}
 	prog.perm_objects = nil
 	free_proto :: proc(pr: ^Proto) {
-		delete(pr.code)
-		delete(pr.spans)
+		if !is_shared_stub(pr) {
+			delete(pr.code)
+			delete(pr.spans)
+		}
 		delete(pr.consts)
 		delete(pr.caps)
 		pr.code, pr.spans, pr.consts, pr.caps = {}, {}, {}, {}

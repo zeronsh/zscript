@@ -1,5 +1,7 @@
 package zvm
 
+import "base:runtime"
+
 import "../diag"
 import "../syntax"
 import "core:fmt"
@@ -580,8 +582,10 @@ r_proto :: proc(r: ^Reader, p: ^Program) -> ^Proto {
 		pr.nparams = int(r_u32(r))
 		if pr.nparams > 255 do r.bad = true
 		pr.nregs = pr.nparams + 1
-		append(&pr.code, Instr{op = .Hole}, Instr{op = .Ret})
-		append(&pr.spans, diag.Span{}, diag.Span{})
+		// most of an image's functions are stubs (unreached prelude code): they share one
+		// code and span array, which nothing appends to or frees (is_shared_stub)
+		pr.code = shared_dynamic(STUB_CODE[:])
+		pr.spans = shared_dynamic(STUB_SPANS[:])
 		return pr
 	}
 	pr.name = r_str(r)
@@ -594,6 +598,9 @@ r_proto :: proc(r: ^Reader, p: ^Program) -> ^Proto {
 	pr.site = r_str(r)
 	pr.layout = transmute(u64)r_i64(r)
 	n := r_count(r)
+	// a count is bounded by the bytes left (r_count), so sizing up front is safe
+	pr.code = make([dynamic]Instr, 0, n)
+	pr.spans = make([dynamic]diag.Span, 0, n)
 	for _ in 0 ..< n {
 		op := r_u8(r)
 		if op > u8(max(Op)) do r.bad = true
@@ -602,8 +609,10 @@ r_proto :: proc(r: ^Reader, p: ^Program) -> ^Proto {
 		append(&pr.spans, diag.Span{r_u32(r), r_u32(r)})
 	}
 	n7 := r_count(r)
+	pr.consts = make([dynamic]Val, 0, n7)
 	for _ in 0 ..< n7 do append(&pr.consts, r_val(r))
 	n8 := r_count(r)
+	pr.caps = make([dynamic]Cap_Src, 0, n8)
 	for _ in 0 ..< n8 {
 		from_reg := r_bool(r)
 		idx := int(r_i64(r))
@@ -636,12 +645,14 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 		if p != nil do p.perm_objects = heap.perms
 		heap.perms = saved_perms
 	}
+	diag.phase("image: start")
 	srcs := make([dynamic]Source_File)
 	n10 := r_count(&r)
 	for _ in 0 ..< n10 {
 		path := r_str(&r)
 		append(&srcs, Source_File{path = path, text = r_str(&r)})
 	}
+	diag.phase("image: sources")
 	n11 := r_count(&r)
 	for _ in 0 ..< n11 {
 		info := new(Ctor_Info)
@@ -686,24 +697,28 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 		d.names = nm[:]
 		append(&p.recs, d)
 	}
+	diag.phase("image: tables")
 	n18 := r_count(&r)
 	for _ in 0 ..< n18 {
 		pr := r_proto(&r, p)
 		append(&p.protos, pr)
 		if pr.site != "" do p.lambda_sites[pr.site] = pr
 	}
+	diag.phase("image: lambdas")
 	n19 := r_count(&r)
 	for _ in 0 ..< n19 {
 		pr := r_proto(&r, p)
 		p.fn_ids[pr.name] = len(p.fns)
 		append(&p.fns, pr)
 	}
+	diag.phase("image: functions")
 	n20 := r_count(&r)
 	for _ in 0 ..< n20 {
 		pr := r_proto(&r, p)
 		p.val_ids[pr.name] = len(p.vals)
 		append(&p.vals, pr)
 	}
+	diag.phase("image: values")
 	n21 := r_count(&r)
 	for _ in 0 ..< n21 {
 		nh := new(Named_Handler)
@@ -818,6 +833,7 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 		if id >= len(p.vals) do r.bad = true
 		append(&presets, Preset{id, v})
 	}
+	diag.phase("image: handlers, metadata")
 	if r.bad do return nil, nil, fmt.aprintf("malformed ZBC (truncated or corrupt at byte %d)", r.pos)
 	if r.pos != len(data) do return nil, nil, "malformed ZBC (trailing bytes)"
 	p.val_cache = make([]Val, len(p.vals))
@@ -827,7 +843,9 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 		p.val_state[pre.id] = 2
 	}
 	scramble_for_tests(p)
+	diag.phase("image: presets")
 	if err := verify(p); err != "" do return nil, nil, err
+	diag.phase("image: verify")
 	return p, srcs[:], ""
 }
 
@@ -1018,6 +1036,7 @@ scramble_for_tests :: proc(p: ^Program) {
 		{.CallV, .TailCallV},
 	}
 	for pr in all {
+		if is_shared_stub(pr) do continue // one array for every stub: never rewritten
 		if pr.file == 0 do continue // the program's own code: the prelude stays as built
 		for &ins in pr.code {
 			if next(&state) % 12 != 0 do continue
@@ -1039,4 +1058,21 @@ scramble_for_tests :: proc(p: ^Program) {
 @(private)
 is_stub :: proc(pr: ^Proto) -> bool {
 	return len(pr.code) == 2 && pr.code[0].op == .Hole && len(pr.consts) == 0 && len(pr.caps) == 0
+}
+
+@(private)
+STUB_CODE := [2]Instr{{op = .Hole}, {op = .Ret}}
+@(private)
+STUB_SPANS: [2]diag.Span
+
+// A dynamic array over static storage, with no allocator: an append or a delete is refused
+// (and reclaim_program skips it).
+@(private)
+shared_dynamic :: proc(items: []$T) -> [dynamic]T {
+	raw := runtime.Raw_Dynamic_Array{data = raw_data(items), len = len(items), cap = len(items), allocator = runtime.nil_allocator()}
+	return transmute([dynamic]T)raw
+}
+
+is_shared_stub :: proc(pr: ^Proto) -> bool {
+	return raw_data(pr.code) == raw_data(STUB_CODE[:])
 }

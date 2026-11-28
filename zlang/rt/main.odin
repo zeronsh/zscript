@@ -84,6 +84,7 @@ run :: proc(image: []u8) -> int {
 	for sf in srcs do diag.add_source(&sink, sf.path, sf.text)
 	vm := new(zvm.VM)
 	zvm.vm_init(vm, p)
+	diag.phase("vm init")
 	vm.stream_out = true
 	vm.sched.real_time = true
 	v, ok := zvm.run_fn(vm, "main")
