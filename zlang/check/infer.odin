@@ -51,7 +51,7 @@ infer_inner :: proc(c: ^Checker, e: ^syntax.Expr, expected: Type_Id) -> Type_Id 
 		return s.t_string
 	case syntax.Hole_E:
 		t := expected != 0 ? expected : new_var(s, c.level)
-		h := Hole_Info{span = e.span, name = v.name, ty = t, eff = c.eff, file = c.cur_file, clause = c.plain_clause}
+		h := Hole_Info{span = e.span, name = v.name, ty = t, eff = c.eff, file = c.cur_file, clause = c.plain_clause, decl = c.cur_decl}
 		for l in c.locals do append(&h.in_scope, l)
 		append(&c.holes, h)
 		return t

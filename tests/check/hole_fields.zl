@@ -1,0 +1,15 @@
+-- expect-codes: Z0501
+-- A hole's candidates include fields of the values in scope whose type fits (`u.name` for a
+-- `String`), each a fix; the function the hole is in is not offered for itself.
+type User
+    name: String
+    age: Int
+end
+
+fn describe(u: User) -> String
+    ?summary
+end
+
+fn main()
+    print(describe(User({ name: "ann", age: 3 })))
+end

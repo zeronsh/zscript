@@ -172,6 +172,7 @@ Hole_Info :: struct {
 	in_scope:   [dynamic]Local,
 	file:       int,
 	clause:     string, // inside a plain operation clause: `Effect.op` (its value returns there)
+	decl:       string, // the declaration it is in (not offered as a candidate for itself)
 }
 
 Checker :: struct {
@@ -2029,7 +2030,7 @@ report_holes :: proc(c: ^Checker) {
 		calls: [dynamic]string
 		keys := make([dynamic]string, context.temp_allocator)
 		for k, g in c.globals {
-			if g.kind == .Fn && g.done && g.file == c.user_file && k != "main" do append(&keys, k)
+			if g.kind == .Fn && g.done && g.file == c.user_file && k != "main" && k != h.decl do append(&keys, k)
 		}
 		slice.sort(keys[:])
 		for k in keys {
@@ -2071,6 +2072,30 @@ report_holes :: proc(c: ^Checker) {
 			if len(shown) > 0 do diag.with_note(d, "field accessors that fit: %s", strings.join(shown[:], ", ", context.temp_allocator))
 		}
 		if len(fits) > 0 do diag.with_note(d, "values in scope that fit: %s", strings.join(fits[:], ", ", context.temp_allocator))
+		// fields of values in scope that fit (`u.name` for a `String`), each a fix
+		if hn := node(&c.s, h.ty); hn.kind != .Var {
+			paths := make([dynamic]string, context.temp_allocator)
+			for l in h.in_scope {
+				if l.name[0] == '$' || l.is_scheme do continue
+				ln := node(&c.s, l.ty)
+				row: Type_Id
+				if ln.kind == .Record {
+					row = ln.a
+				} else if ln.kind == .Con {
+					if ti, ok := c.types[ln.name]; ok && ti.is_record && ti.record != 0 do row = node(&c.s, ti.record).a
+				}
+				if row == 0 do continue
+				for f in row_labels(&c.s, row) {
+					if is_tuple_field(f) do continue
+					ft, _ := row_find(&c.s, row, f)
+					if node(&c.s, ft).kind == .Var || !compatible(&c.s, ft, h.ty) do continue
+					p := fmt.aprintf("%s.%s", l.name, f)
+					append(&paths, fmt.tprintf("%s: %s", p, type_string(&c.s, ft, &n)))
+					if len(paths) <= 3 do diag.with_fix(d, fmt.tprintf("use `%s`", p), h.span, p, .Review)
+				}
+			}
+			if len(paths) > 0 do diag.with_note(d, "fields in scope that fit: %s", strings.join(paths[:], ", ", context.temp_allocator))
+		}
 		if len(calls) > 0 do diag.with_note(d, "functions returning a fitting type: %s", strings.join(calls[:], "; ", context.temp_allocator))
 		if len(others) > 0 do diag.with_note(d, "other values in scope: %s", strings.join(others[:], ", ", context.temp_allocator))
 	}

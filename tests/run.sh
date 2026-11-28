@@ -316,6 +316,9 @@ if [[ -n "${ODIN:-}" ]] || command -v odin >/dev/null 2>&1; then
   oc="${ODIN:-odin}"
   if "$oc" check zlang/cli -target:darwin_arm64 >/dev/null 2>&1 && "$oc" check zlang/cli -target:freebsd_amd64 >/dev/null 2>&1; then pass=$((pass+1)); echo "PASS macOS and FreeBSD type-check"; else fail=$((fail+1)); echo "FAIL macOS/FreeBSD type-check (odin check zlang/cli -target:darwin_arm64)"; fi
 fi
+# a hole offers the fields in scope that fit, as fixes, and not its own function
+hf=$($ZL check --json tests/check/hole_fields.zl 2>/dev/null)
+if grep -q '"replace":"u.name"' <<<"$hf" && ! grep -q 'describe :' <<<"$hf"; then pass=$((pass+1)); echo "PASS hole candidates"; else fail=$((fail+1)); echo "FAIL hole candidates"; fi
 # signatures (spec §13): `zl sig` against golden files, what agents read to learn a program
 for f in tests/sig/*.zl; do
   if [[ "$($ZL sig "$f")" == "$(cat "${f%.zl}.sig")" ]]; then pass=$((pass+1)); echo "PASS $f (sig)"; else fail=$((fail+1)); echo "FAIL $f (sig)"; diff <($ZL sig "$f") "${f%.zl}.sig" | head; fi
