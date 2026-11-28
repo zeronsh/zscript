@@ -1,1 +1,6 @@
 bin/
+
+# personal Claude Code settings and the stop guard
+.claude/settings.local.json
+.claude/stop-guard.sh
+.claude/allow-stop
