@@ -513,13 +513,27 @@ lex_punct :: proc(l: ^Lexer) {
 // (after spaces) by `\`, `}` or the end of the line is a literal brace: no expression starts
 // that way, and it is how JSON is written in a string, where its quotes are escaped:
 // `"{\"id\": 1}"` needs no brace escapes (spec §2.8). A bare `"` does start a hole, a string
-// literal inside it (`{"abc".len()}`, `{"x":>5}`).
+// literal inside it (`{"abc".len()}`, `{"x":>5}`). A counted repetition, `{3}`, `{2,}` or
+// `{2,5}`, is literal too: interpolating a bare number literal says nothing, and this is how
+// regular expressions are written (`"\\d{3}-\\d{4}"`).
 brace_opens_hole :: proc(s: string, i: int) -> bool {
 	j := i + 1
 	for j < len(s) && (s[j] == ' ' || s[j] == '\t') do j += 1
 	if j >= len(s) do return false
 	switch s[j] {
 	case '\\', '}', '\n', '\r': return false
+	}
+	// `{digits}`, `{digits,}`, `{digits,digits}`
+	k := i + 1
+	d0 := k
+	for k < len(s) && s[k] >= '0' && s[k] <= '9' do k += 1
+	if k > d0 && k < len(s) {
+		if s[k] == '}' do return false
+		if s[k] == ',' {
+			k += 1
+			for k < len(s) && s[k] >= '0' && s[k] <= '9' do k += 1
+			if k < len(s) && s[k] == '}' do return false
+		}
 	}
 	return true
 }

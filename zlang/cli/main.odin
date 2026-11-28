@@ -139,9 +139,15 @@ Run_Result :: struct {
 // Runs `main` (or, when `body` is set, a test body) on the selected engine.
 execute :: proc(s: ^Session, body: ^syntax.Expr, fuel: i64) -> Run_Result {
 	if engine == "t0" {
-		if profile_path != "" do fmt.eprintln("note: `--profile` samples the VM; the reference evaluator (`--engine t0`) writes no profile")
 		m := make_machine(s)
 		m.fuel = fuel
+		if profile_path != "" do m.profiler = t0.profiler_new(time.Millisecond, profile_alloc)
+		// (a context assignment lasts for its block, so not inside an `if`)
+		counting := m.profiler != nil && profile_alloc > 0
+		context.allocator = counting ? t0.profiler_allocator(m.profiler, context.allocator) : context.allocator
+		defer if m.profiler != nil && body == nil {
+			if !t0.profile_write(m.profiler, profile_path) do fmt.eprintf("error: cannot write the profile to `%s`\n", profile_path)
+		}
 		m.sched.real_time = uses_real_time(body)
 		ok: bool
 		v: t0.Value

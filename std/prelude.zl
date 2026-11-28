@@ -743,7 +743,7 @@ end
 
 --- Whether the regex matches anywhere in `s` (anchor it with `^…$` for the whole string).
 fn Regex.matches(re, s: String) -> Bool
-    not regex_find_all(_pattern(re), s, 1).isEmpty()
+    regex_matches(_pattern(re), s)
 end
 
 --- The leftmost match, or `None`.
@@ -3387,6 +3387,101 @@ end
 
 fn rangeFrom(i, hi, acc)
     if i < hi then rangeFrom(i + 1, hi, list_push(acc, i)) else acc end
+end
+
+--- Calls `body` on each integer of the range; supports `break()` and `continue()`.
+fn Range.each(r, body: (Int) -> b ! {Break, Continue})
+    for(r, body)
+end
+
+--- The number of integers in the range.
+fn Range.len(r)
+    match r with
+        Range(lo, hi) then if hi > lo then hi - lo else 0 end
+    end
+end
+
+--- True if the range holds no integer.
+fn Range.isEmpty(r)
+    r.len() == 0
+end
+
+--- True if `i` is in the range.
+fn Range.contains(r, i: Int)
+    match r with
+        Range(lo, hi) then i >= lo and i < hi
+    end
+end
+
+--- A list of `f` applied to each integer: `(0..n).map(i => i * i)`.
+fn Range.map(r, f)
+    match r with
+        Range(lo, hi) then rangeMap(lo, hi, f, [])
+    end
+end
+
+fn rangeMap(i, hi, f, acc)
+    if i < hi then rangeMap(i + 1, hi, f, list_push(acc, f(i))) else acc end
+end
+
+--- The integers for which `keep` returns true.
+fn Range.filter(r, keep)
+    match r with
+        Range(lo, hi) then rangeFilter(lo, hi, keep, [])
+    end
+end
+
+fn rangeFilter(i, hi, keep, acc)
+    if i < hi then rangeFilter(i + 1, hi, keep, if keep(i) then list_push(acc, i) else acc end) else acc end
+end
+
+--- Combines the integers left to right, without building a list.
+fn Range.fold(r, init, step)
+    match r with
+        Range(lo, hi) then rangeFold(lo, hi, step, init)
+    end
+end
+
+fn rangeFold(i, hi, step, acc)
+    if i < hi then rangeFold(i + 1, hi, step, step(acc, i)) else acc end
+end
+
+--- The sum of the integers.
+fn Range.sum(r)
+    r.fold(0, (total, i) => total + i)
+end
+
+--- True if any integer satisfies `pred`.
+fn Range.any(r, pred)
+    match r with
+        Range(lo, hi) then rangeAny(lo, hi, pred)
+    end
+end
+
+fn rangeAny(i, hi, pred)
+    if i >= hi then false else if pred(i) then true else rangeAny(i + 1, hi, pred) end
+end
+
+--- True if every integer satisfies `pred`.
+fn Range.all(r, pred)
+    not r.any(i => not pred(i))
+end
+
+--- The integers from the last to the first.
+fn Range.reverse(r)
+    r.toList().reverse()
+end
+
+--- Every `n`th integer from the start: `(0..10).step(3)` is `[0, 3, 6, 9]`.
+fn Range.step(r, n: Int)
+    if n <= 0 then panic("Range.step needs a positive step") end
+    match r with
+        Range(lo, hi) then rangeStep(lo, hi, n, [])
+    end
+end
+
+fn rangeStep(i, hi, n, acc)
+    if i < hi then rangeStep(i + n, hi, n, list_push(acc, i)) else acc end
 end
 
 -- ------------------------------------------------------------------ String

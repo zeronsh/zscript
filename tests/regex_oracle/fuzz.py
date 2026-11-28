@@ -7,6 +7,12 @@ random.seed(seed)
 atoms = ['a', 'b', 'c', '.', '[ab]', '[^a]', '\\d', '\\w', '\\s', '\\b', '\\B', '^', '$', '(a|b)', '(?:ab|a)', '(a*)', 'x?', '(?i)A', '(?m)^', '(?s).']
 # Unicode general categories (\p{…}), alone, negated and inside classes
 atoms += ['\\pL', '\\p{Lu}', '\\p{Ll}', '\\PN', '\\p{Nd}', '[\\p{Lu}1]', '[^\\p{L}]', '\\p{P}']
+# every category, scripts, `^` negation, `Any`, case folding (orbits such as k/K/U+212A) and POSIX
+atoms += ['\\p{Lo}', '\\p{Lt}', '\\p{Sm}', '\\p{Zs}', '\\p{Mn}', '\\p{Cf}', '\\pM', '\\pZ', '\\pC', '\\pS',
+          '\\p{Greek}', '\\p{Latin}', '\\p{Han}', '\\p{Cyrillic}', '\\p{Common}', '\\p{^Greek}', '\\P{Latin}',
+          '[\\p{Greek}a]', '[^\\p{Cyrillic}\\d]', '\\p{Any}', '(?i)\\p{Lu}', '(?i)\\p{Greek}', '(?i)\\P{Ll}',
+          '(?i)k', '(?i)s', '(?i)[a-z]', '(?i)\\w', '(?i)[^k]', '(?i)ω', '(?i)ж', '[[:alpha:]]', '[[:^digit:]x]',
+          '(?i)[[:upper:]]', '[[:punct:][:space:]]']
 quants = ['', '', '', '*', '+', '?', '*?', '+?', '??', '{2}', '{1,2}', '{0,}', '{2,3}?']
 def pat(d=0):
     out = ''
@@ -17,7 +23,7 @@ def pat(d=0):
         q = random.choice(quants) if a not in ('\\b', '\\B', '^', '$', '(?m)^') and not a.startswith('(?i)') else ''
         out += a + q
     return out
-cases = [(pat(), ''.join(random.choice('abcAé 1x\nÉß٣Ω!') for _ in range(random.randint(0, 12)))) for _ in range(400)]
+cases = [(pat(), ''.join(random.choice('abcAé 1x\nÉß٣Ω!kKKsſωΩЖж中ǅ∑\u00a0\u0301\u200b') for _ in range(random.randint(0, 12)))) for _ in range(400)]
 def goq(s):
     return '"' + ''.join('\\\\' if ch == '\\' else '\\"' if ch == '"' else '\\n' if ch == '\n' else ch for ch in s) + '"'
 inp = ''.join(goq(p) + '\n' + goq(t) + '\n' for p, t in cases)
@@ -30,7 +36,7 @@ keep = []
 for (p, t), e in zip(cases, exp):
     if e == 'ERR': continue
     keep.append((p, t, e))
-    lines.append(f'    print(Regex.parse({zs(p)}).findAll({zs(t)}).map(m => m.groups))' if os.environ.get('CAPS') else f'    print(Regex.parse({zs(p)}).findAll({zs(t)}).map(m => (m.start, m.end)))')
+    lines.append(f'    print(Regex.parse({zs(p)}).findAll({zs(t)}).map(m => m.groups.map(g => g.map(s => s.codes()))))' if os.environ.get('CAPS') else f'    print(Regex.parse({zs(p)}).findAll({zs(t)}).map(m => (m.start, m.end)))')
 lines.append('end')
 open(zl_path, 'w').write('\n'.join(lines) + '\n')
 got = subprocess.run(['bin/zl', 'run', zl_path], capture_output=True).stdout.decode().split('\n')

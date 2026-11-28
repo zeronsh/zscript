@@ -89,6 +89,7 @@ Machine :: struct {
 	cur_file:   int,
 	cur_env:    ^Env, // the environment of the code running now
 	spawn_span: diag.Span, // the expression performing the current operation (a spawn site)
+	profiler:   ^Profiler, // `--profile` (profile.odin), or nil
 }
 
 // The machine running now (hand-written instances run from inside printing and comparison).
@@ -350,6 +351,7 @@ run :: proc(m: ^Machine, e: ^syntax.Expr, env: ^Env, k: ^Frame) -> (Value, bool)
 			return nil, false
 		}
 		m.steps += 1
+		if m.profiler != nil do profile_tick(m, st.eval ? st.env : m.cur_env, st.k)
 		if sig := native.take_signal(); sig != 0 {
 			// SIGINT/SIGTERM: cancel with cleanups, exit 128 + the signal (spec §20.1)
 			fail(m, "exit", st.eval ? st.expr.span : {}, "%d", native.signal_status(sig))

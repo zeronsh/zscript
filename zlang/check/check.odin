@@ -204,6 +204,11 @@ Checker :: struct {
 	prelude_types:     map[string]string, // prelude types a program shadows → their renamed keys (shadow.odin)
 	embedded:          map[^syntax.Expr]bool, // `embed(...)` arguments already replaced by the file's bytes
 	linear_rewrote:    bool,
+	// a `$cast` (`n as f64`) whose operand's type waits on an ambiguous method call: the pass
+	// types it as the target and leaves it, and a further pass rewrites it (cast_final: even if
+	// the operand is still unknown)
+	cast_waiting: bool,
+	cast_final:   bool,
 	format_checks:     [dynamic]Format_Check,
 	derive_requests:   [dynamic]Derive_Request,
 	prelude_shadowed:  map[string]string,
@@ -893,6 +898,7 @@ register_builtins :: proc(c: ^Checker) {
 	// regular expressions (spec §20.3): the pattern string identifies the compiled program
 	builtin(c, "regex_validate", {S}, con(s, "Result", s.t_unit, con(s, "RegexError")))
 	builtin(c, "regex_find_all", {S, S, I}, list_of(s, con(s, "MatchData")))
+	builtin(c, "regex_matches", {S, S}, s.t_bool)
 	builtin(c, "regex_replace", {S, S, S, B}, S)
 	builtin(c, "regex_split", {S, S}, list_of(s, S))
 	// `x.pretty()` (spec §20.5)
@@ -1502,6 +1508,7 @@ collect_expr :: proc(e: ^syntax.Expr, refs: ^map[string]bool, bound: ^map[string
 // a hint (spec §2.7: method constraints are solved once more is known, never by search).
 infer_scc :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int, refining := false) {
 	if !refining do clear(&c.method_hints)
+	c.cast_final = false
 	cmark := len(c.constraints)
 	scc_diag_mark := len(c.sink.diags)
 	scc_err_mark := c.sink.error_count
@@ -1513,6 +1520,7 @@ infer_scc :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int, refining := false)
 		err_mark := c.sink.error_count
 		hole_mark := len(c.holes)
 		clear(&c.ambiguous)
+		c.cast_waiting = false
 		infer_scc_pass(c, nodes, scc)
 		learned := false
 		for a in c.ambiguous {
@@ -1551,6 +1559,10 @@ infer_scc :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int, refining := false)
 		}
 		rewrote := c.linear_rewrote
 		c.linear_rewrote = false
+		if !learned && !rewrote && c.cast_waiting && !c.cast_final {
+			c.cast_final = true // nothing more will be learned: rewrite the casts as they stand
+			rewrote = true
+		}
 		if !learned && !rewrote do break
 		// discard the pass: its diagnostics and holes are recomputed (after a hint, or after
 		// closes of resources were inserted into the code), except those about code it rewrote

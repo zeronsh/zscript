@@ -2,6 +2,7 @@ package native
 
 import "base:runtime"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:strings"
 import "core:sync"
 import "core:unicode"
@@ -47,86 +48,70 @@ Assertion :: enum u8 {
 Inst :: struct {
 	op:     Op,
 	r:      rune,
-	fold:   bool,    // Char/Class: case-insensitive
 	x, y:   int,
 	n:      int,     // Save slot; Class index; Assertion
 }
 
+// A set of runes: sorted, merged ranges once built (class_node), so matching is a binary search
+// and case folding and negation are already applied (as RE2 compiles classes).
 @(private)
 Class :: struct {
-	ranges:   [dynamic][2]rune,
-	cats:     [dynamic]Unicode_Cat, // `\p{L}` inside the class
-	neg_cats: [dynamic]Unicode_Cat, // `\P{L}` inside the class: everything not in L
-	negated:  bool,
+	ranges: [dynamic]Rune_Range,
 }
 
-// The Unicode general categories RE2 accepts as `\p{…}` (major classes and the letter and
-// number subclasses that matter most), tested with Odin's Unicode tables.
-Unicode_Cat :: enum u8 {
-	L, Lu, Ll, Lt, M, N, Nd, P, S, Z, C,
-}
-
+// Appends `src`, with every rune it folds to when `fold` (Go's appendFoldedClass), and
+// complemented when `negate`, to `dst`.
 @(private)
-unicode_cat :: proc(name: string) -> (Unicode_Cat, bool) {
-	switch name {
-	case "L":  return .L, true
-	case "Lu": return .Lu, true
-	case "Ll": return .Ll, true
-	case "Lt": return .Lt, true
-	case "M", "Mn": return .M, true
-	case "N":  return .N, true
-	case "Nd": return .Nd, true
-	case "P":  return .P, true
-	case "S":  return .S, true
-	case "Z", "Zs": return .Z, true
-	case "C", "Cc": return .C, true
+add_set :: proc(dst: ^[dynamic]Rune_Range, src: []Rune_Range, fold, negate: bool) {
+	tmp := make([dynamic]Rune_Range, context.temp_allocator)
+	for r in src {
+		if fold do append_folded_range(&tmp, r[0], r[1])
+		else do append(&tmp, r)
 	}
-	return .L, false
-}
-
-@(private)
-in_cat :: proc(cat: Unicode_Cat, r: rune, fold: bool) -> bool {
-	switch cat {
-	case .L:  return unicode.is_letter(r)
-	case .Lu: return unicode.is_upper(r) || (fold && (unicode.is_lower(r) || unicode.is_title(r)))
-	case .Ll: return unicode.is_lower(r) || (fold && (unicode.is_upper(r) || unicode.is_title(r)))
-	case .Lt: return unicode.is_title(r) || (fold && (unicode.is_upper(r) || unicode.is_lower(r)))
-	case .M:  return unicode.is_combining(r)
-	case .N:  return unicode.is_number(r)
-	case .Nd: return unicode.is_digit(r)
-	case .P:  return unicode.is_punct(r)
-	case .S:  return unicode.is_symbol(r)
-	case .Z:  return unicode.is_space(r) && !(r >= 0x09 && r <= 0x0d) && r != 0x85 // separators, not controls
-	case .C:  return unicode.is_control(r)
+	normalize_ranges(&tmp)
+	if negate {
+		comp := complement_ranges(tmp[:], context.temp_allocator)
+		for r in comp do append(dst, r)
+	} else {
+		for r in tmp do append(dst, r)
 	}
-	return false
 }
 
-// `\pL` or `\p{Lu}` after the `p` or `P`: the category.
+// `\pL`, `\p{Greek}` or `\p{^Greek}` after the `p` or `P`: appends the class (with the runes
+// that fold into it under `(?i)`, from RE2's fold tables), complemented for `\P` or `^`.
 @(private)
-parse_unicode_cat :: proc(p: ^RP) -> (Unicode_Cat, bool) {
+parse_unicode_class :: proc(p: ^RP, negate: bool, dst: ^[dynamic]Rune_Range) -> bool {
 	name := ""
+	negate := negate
 	if p.pos < len(p.src) && p.src[p.pos] == '{' {
 		p.pos += 1
 		start := p.pos
 		for p.pos < len(p.src) && p.src[p.pos] != '}' do p.pos += 1
 		if p.pos >= len(p.src) {
 			p.err = "missing `}` in a Unicode class"
-			return .L, false
+			return false
 		}
 		b := strings.builder_make(context.temp_allocator)
 		for r in p.src[start:p.pos] do strings.write_rune(&b, r)
 		name = strings.to_string(b)
 		p.pos += 1
+		if strings.has_prefix(name, "^") {
+			negate = !negate
+			name = name[1:]
+		}
 	} else if p.pos < len(p.src) {
 		b := strings.builder_make(context.temp_allocator)
 		strings.write_rune(&b, p.src[p.pos])
 		name = strings.to_string(b)
 		p.pos += 1
 	}
-	cat, ok := unicode_cat(name)
-	if !ok do p.err = fmt.aprintf("unknown Unicode class `%s` (general categories L Lu Ll Lt M N Nd P S Z C are supported; scripts such as Greek are not)", name)
-	return cat, ok
+	tab := make([dynamic]Rune_Range, context.temp_allocator)
+	if !unicode_class(&tab, name, p.flags.i) {
+		p.err = fmt.aprintf("unknown Unicode class `%s` (a general category such as `L` or `Lu`, a script such as `Greek`, or `Any`)", name)
+		return false
+	}
+	add_set(dst, tab[:], false, negate) // the fold table is already in
+	return true
 }
 
 Regex_Prog :: struct {
@@ -135,6 +120,13 @@ Regex_Prog :: struct {
 	ngroups: int,            // capture groups, including group 0 (the whole match)
 	names:   [dynamic]string, // names[i]: group i's name, or ""
 	prefix:  []rune,          // a literal every match starts with (case-sensitive), or empty
+	// the lazy DFA (regex_dfa.odin): the reversed program, and the caches of both directions,
+	// shared by every thread that uses the pattern (hence the lock)
+	reversed: bool,
+	rev:      ^Regex_Prog,
+	fwd_dfa:  ^Dfa,
+	rev_dfa:  ^Dfa,
+	dfa_lock: sync.Mutex,
 }
 
 // ---------------------------------------------------------------- parsing
@@ -159,7 +151,6 @@ Node_Kind :: enum u8 {
 Node :: struct {
 	kind:     Node_Kind,
 	r:        rune,
-	fold:     bool,
 	dotall:   bool,
 	class:    int,
 	n:        int,
@@ -202,15 +193,23 @@ regex_compile :: proc(pattern: string, allocator := context.allocator) -> (prog:
 	emit(prog, Inst{op = .Match})
 	if len(prog.insts) > 100_000 do return nil, "the pattern is too large once repetitions are expanded", 0
 	// the literal every match begins with: the `Char`s straight after the opening `Save`
-	// (a split, a class, an assertion or a case-folded letter ends it)
+	// (a split, a class or an assertion ends it; a case-folded letter is a class)
 	pre := make([dynamic]rune)
 	for pc := 1; pc < len(prog.insts); pc += 1 {
 		inst := prog.insts[pc]
 		if inst.op == .Save do continue
-		if inst.op != .Char || inst.fold do break
+		if inst.op != .Char do break
 		append(&pre, inst.r)
 	}
 	prog.prefix = pre[:]
+	// the same pattern backwards, for the DFA that finds where a match starts
+	rev := new(Regex_Prog)
+	rev.reversed = true
+	rev.classes = prog.classes
+	rev.ngroups = prog.ngroups
+	compile_node(rev, root)
+	emit(rev, Inst{op = .Match})
+	if len(rev.insts) <= 100_000 do prog.rev = rev
 	return prog, "", 0
 }
 
@@ -360,10 +359,7 @@ parse_atom :: proc(p: ^RP) -> ^Node {
 		p.err = "nothing to repeat"
 		return nil
 	}
-	n := mk(.Lit)
-	n.r = r
-	n.fold = p.flags.i
-	return n
+	return lit_node(p, r)
 }
 
 @(private)
@@ -457,30 +453,50 @@ capture :: proc(p: ^RP, name: string) -> ^Node {
 	return g
 }
 
+// Normalizes the class (complemented for `[^…]`) and makes its node.
 @(private)
-class_node :: proc(p: ^RP, c: Class) -> ^Node {
+class_node :: proc(p: ^RP, c: Class, negated := false) -> ^Node {
+	c := c
+	normalize_ranges(&c.ranges)
+	if negated {
+		comp := complement_ranges(c.ranges[:])
+		delete(c.ranges)
+		c.ranges = comp
+	}
 	append(&p.prog.classes, c)
 	n := mk(.Class)
 	n.class = len(p.prog.classes) - 1
-	n.fold = p.flags.i
 	return n
 }
 
+// A literal; under `(?i)` a letter is the class of its case-folding orbit (`k`, `K` and U+212A
+// KELVIN SIGN), as in RE2.
 @(private)
-perl_class :: proc(r: rune) -> (Class, bool) {
-	c: Class
-	switch r {
-	case 'd', 'D':
-		append(&c.ranges, [2]rune{'0', '9'})
-	case 'w', 'W':
-		append(&c.ranges, [2]rune{'0', '9'}, [2]rune{'A', 'Z'}, [2]rune{'_', '_'}, [2]rune{'a', 'z'})
-	case 's', 'S':
-		append(&c.ranges, [2]rune{'\t', '\n'}, [2]rune{'\f', '\r'}, [2]rune{' ', ' '})
-	case:
-		return c, false
+lit_node :: proc(p: ^RP, r: rune) -> ^Node {
+	if p.flags.i && simple_fold(r) != r {
+		c: Class
+		append(&c.ranges, Rune_Range{r, r})
+		for f := simple_fold(r); f != r; f = simple_fold(f) do append(&c.ranges, Rune_Range{f, f})
+		return class_node(p, c)
 	}
-	c.negated = r == 'D' || r == 'W' || r == 'S'
-	return c, true
+	n := mk(.Lit)
+	n.r = r
+	return n
+}
+
+// `\d`, `\w`, `\s` (ASCII, as in RE2) and their negations.
+@(private)
+perl_class :: proc(r: rune) -> (rs: []Rune_Range, negated: bool, ok: bool) {
+	@(static, rodata) digit := [?]Rune_Range{{'0', '9'}}
+	@(static, rodata) word := [?]Rune_Range{{'0', '9'}, {'A', 'Z'}, {'_', '_'}, {'a', 'z'}}
+	@(static, rodata) space := [?]Rune_Range{{'\t', '\n'}, {'\f', '\r'}, {' ', ' '}}
+	switch r {
+	case 'd', 'D': rs = digit[:]
+	case 'w', 'W': rs = word[:]
+	case 's', 'S': rs = space[:]
+	case: return nil, false, false
+	}
+	return rs, r == 'D' || r == 'W' || r == 'S', true
 }
 
 @(private)
@@ -505,13 +521,14 @@ parse_escape :: proc(p: ^RP, in_class: bool) -> ^Node {
 	}
 	r := p.src[p.pos]
 	p.pos += 1
-	if c, ok := perl_class(r); ok do return class_node(p, c)
-	if r == 'p' || r == 'P' {
-		cat, ok := parse_unicode_cat(p)
-		if !ok do return nil
+	if rs, neg, ok := perl_class(r); ok {
 		c: Class
-		append(&c.cats, cat)
-		c.negated = r == 'P'
+		add_set(&c.ranges, rs, p.flags.i, neg)
+		return class_node(p, c)
+	}
+	if r == 'p' || r == 'P' {
+		c: Class
+		if !parse_unicode_class(p, r == 'P', &c.ranges) do return nil
 		return class_node(p, c)
 	}
 	if !in_class {
@@ -550,9 +567,9 @@ parse_escape :: proc(p: ^RP, in_class: bool) -> ^Node {
 				p.pos += 1
 			}
 		}
+		if !in_class do return lit_node(p, v)
 		n := mk(.Lit)
 		n.r = v
-		n.fold = p.flags.i
 		return n
 	}
 	lit, ok := escape_rune(r)
@@ -561,9 +578,9 @@ parse_escape :: proc(p: ^RP, in_class: bool) -> ^Node {
 		else do p.err = "unknown escape"
 		return nil
 	}
+	if !in_class do return lit_node(p, lit)
 	n := mk(.Lit)
 	n.r = lit
-	n.fold = p.flags.i
 	return n
 }
 
@@ -577,13 +594,51 @@ hexval :: proc(r: rune) -> (rune, bool) {
 	return 0, false
 }
 
+// `[:alpha:]` and the other POSIX classes RE2 accepts inside brackets (ASCII).
+@(private)
+posix_class :: proc(name: string) -> ([]Rune_Range, bool) {
+	@(static, rodata) alnum := [?]Rune_Range{{'0', '9'}, {'A', 'Z'}, {'a', 'z'}}
+	@(static, rodata) alpha := [?]Rune_Range{{'A', 'Z'}, {'a', 'z'}}
+	@(static, rodata) ascii := [?]Rune_Range{{0, 0x7f}}
+	@(static, rodata) blank := [?]Rune_Range{{'\t', '\t'}, {' ', ' '}}
+	@(static, rodata) cntrl := [?]Rune_Range{{0, 0x1f}, {0x7f, 0x7f}}
+	@(static, rodata) digit := [?]Rune_Range{{'0', '9'}}
+	@(static, rodata) graph := [?]Rune_Range{{'!', '~'}}
+	@(static, rodata) lower := [?]Rune_Range{{'a', 'z'}}
+	@(static, rodata) print_ := [?]Rune_Range{{' ', '~'}}
+	@(static, rodata) punct := [?]Rune_Range{{'!', '/'}, {':', '@'}, {'[', '`'}, {'{', '~'}}
+	@(static, rodata) space := [?]Rune_Range{{'\t', '\r'}, {' ', ' '}}
+	@(static, rodata) upper := [?]Rune_Range{{'A', 'Z'}}
+	@(static, rodata) word := [?]Rune_Range{{'0', '9'}, {'A', 'Z'}, {'_', '_'}, {'a', 'z'}}
+	@(static, rodata) xdigit := [?]Rune_Range{{'0', '9'}, {'A', 'F'}, {'a', 'f'}}
+	switch name {
+	case "alnum": return alnum[:], true
+	case "alpha": return alpha[:], true
+	case "ascii": return ascii[:], true
+	case "blank": return blank[:], true
+	case "cntrl": return cntrl[:], true
+	case "digit": return digit[:], true
+	case "graph": return graph[:], true
+	case "lower": return lower[:], true
+	case "print": return print_[:], true
+	case "punct": return punct[:], true
+	case "space": return space[:], true
+	case "upper": return upper[:], true
+	case "word": return word[:], true
+	case "xdigit": return xdigit[:], true
+	}
+	return nil, false
+}
+
 @(private)
 parse_class :: proc(p: ^RP) -> ^Node {
 	c: Class
+	negated := false
 	if r, ok := peekr(p); ok && r == '^' {
-		c.negated = true
+		negated = true
 		p.pos += 1
 	}
+	fold := p.flags.i
 	first := true
 	for {
 		if p.pos >= len(p.src) {
@@ -596,6 +651,26 @@ parse_class :: proc(p: ^RP) -> ^Node {
 			break
 		}
 		first = false
+		// `[:alpha:]` or `[:^alpha:]`
+		if r == '[' && p.pos + 1 < len(p.src) && p.src[p.pos + 1] == ':' {
+			end := p.pos + 2
+			for end + 1 < len(p.src) && !(p.src[end] == ':' && p.src[end + 1] == ']') do end += 1
+			if end + 1 < len(p.src) {
+				b := strings.builder_make(context.temp_allocator)
+				for x in p.src[p.pos + 2:end] do strings.write_rune(&b, x)
+				name := strings.to_string(b)
+				neg := strings.has_prefix(name, "^")
+				if neg do name = name[1:]
+				rs, ok := posix_class(name)
+				if !ok {
+					p.err = fmt.aprintf("unknown POSIX class `[:%s:]`", name)
+					return nil
+				}
+				add_set(&c.ranges, rs, fold, neg)
+				p.pos = end + 2
+				continue
+			}
+		}
 		lo: rune
 		p.pos += 1
 		if r == '\\' {
@@ -603,25 +678,12 @@ parse_class :: proc(p: ^RP) -> ^Node {
 			e := p.src[p.pos]
 			if e == 'p' || e == 'P' {
 				p.pos += 1
-				cat, ok := parse_unicode_cat(p)
-				if !ok do return nil
-				if e == 'p' do append(&c.cats, cat)
-				else do append(&c.neg_cats, cat)
+				if !parse_unicode_class(p, e == 'P', &c.ranges) do return nil
 				continue
 			}
-			if pc, ok := perl_class(e); ok {
+			if rs, neg, ok := perl_class(e); ok {
 				p.pos += 1
-				if pc.negated {
-					// \D \W \S inside a class: add the complement's ranges
-					prev: rune = 0
-					for rg in pc.ranges {
-						if rg[0] > prev do append(&c.ranges, [2]rune{prev, rg[0] - 1})
-						prev = rg[1] + 1
-					}
-					append(&c.ranges, [2]rune{prev, utf8.MAX_RUNE})
-				} else {
-					for rg in pc.ranges do append(&c.ranges, rg)
-				}
+				add_set(&c.ranges, rs, fold, neg)
 				continue
 			}
 			p.pos -= 1
@@ -648,9 +710,10 @@ parse_class :: proc(p: ^RP) -> ^Node {
 				return nil
 			}
 		}
-		append(&c.ranges, [2]rune{lo, hi})
+		if fold do append_folded_range(&c.ranges, lo, hi)
+		else do append(&c.ranges, Rune_Range{lo, hi})
 	}
-	return class_node(p, c)
+	return class_node(p, c, negated)
 }
 
 // ---------------------------------------------------------------- compiling
@@ -667,15 +730,29 @@ compile_node :: proc(prog: ^Regex_Prog, n: ^Node) {
 	switch n.kind {
 	case .Empty:
 	case .Lit:
-		emit(prog, Inst{op = .Char, r = n.r, fold = n.fold})
+		emit(prog, Inst{op = .Char, r = n.r})
 	case .Any:
 		emit(prog, Inst{op = n.dotall ? .Any_NL : .Any})
 	case .Class:
-		emit(prog, Inst{op = .Class, n = n.class, fold = n.fold})
+		emit(prog, Inst{op = .Class, n = n.class})
 	case .Assert:
-		emit(prog, Inst{op = .Assert, n = n.n})
+		a := Assertion(n.n)
+		if prog.reversed {
+			// read backwards, the start of a line or of the text is its end
+			#partial switch a {
+			case .Line_Start: a = .Line_End
+			case .Line_End:   a = .Line_Start
+			case .Text_Start: a = .Text_End
+			case .Text_End:   a = .Text_Start
+			}
+		}
+		emit(prog, Inst{op = .Assert, n = int(a)})
 	case .Cat:
-		for s in n.subs do compile_node(prog, s)
+		if prog.reversed {
+			#reverse for s in n.subs do compile_node(prog, s)
+		} else {
+			for s in n.subs do compile_node(prog, s)
+		}
 	case .Alt:
 		// split L1, next; L1: a; jmp end; next: split L2, … ; last branch plain
 		jumps := make([dynamic]int, context.temp_allocator)
@@ -780,20 +857,8 @@ Thread :: struct {
 }
 
 @(private)
-in_class :: proc(c: ^Class, r: rune, fold: bool) -> bool {
-	test :: proc(c: ^Class, r: rune) -> bool {
-		for rg in c.ranges do if r >= rg[0] && r <= rg[1] do return true
-		return false
-	}
-	hit := test(c, r)
-	if !hit && fold {
-		lr := unicode.to_lower(r)
-		ur := unicode.to_upper(r)
-		hit = test(c, lr) || test(c, ur)
-	}
-	if !hit do for cat in c.cats do if in_cat(cat, r, fold) {hit = true; break}
-	if !hit do for cat in c.neg_cats do if !in_cat(cat, r, fold) {hit = true; break}
-	return hit != c.negated
+in_class :: #force_inline proc(c: ^Class, r: rune) -> bool {
+	return in_ranges(c.ranges[:], r)
 }
 
 @(private)
@@ -804,6 +869,22 @@ is_word :: proc(r: rune) -> bool {
 // Finds the leftmost-first match at or after scalar `start` in `text` (as scalars). Returns
 // the capture slots (pairs of scalar offsets, -1 for groups that didn't take part).
 regex_exec :: proc(prog: ^Regex_Prog, text: []rune, start: int, allocator := context.allocator) -> (caps: []int, found: bool) {
+	// the lazy DFA says whether there is a match and where it starts; the Pike VM then runs
+	// anchored there, only for the capture groups
+	if ms, _, mfound, ran := dfa_search(prog, text, start); ran {
+		if !mfound do return nil, false
+		return pike_exec(prog, text, ms, ms, allocator)
+	}
+	return pike_exec(prog, text, start, -1, allocator)
+}
+
+// The Pike VM. With `anchored` ≥ 0 a match must start there.
+@(private)
+pike_exec :: proc(prog: ^Regex_Prog, text: []rune, start: int, anchored: int, allocator := context.allocator) -> (caps: []int, found: bool) {
+	// the threads' bookkeeping lives in this thread's scratch arena, emptied by every search, so
+	// `findAll` over a long text does not keep every search's garbage
+	free_all(scratch_allocator())
+	context.temp_allocator = scratch_allocator()
 	n := len(prog.insts)
 	nslots := 2 * prog.ngroups
 	clist := make([dynamic]Thread, 0, 16, context.temp_allocator)
@@ -849,7 +930,8 @@ regex_exec :: proc(prog: ^Regex_Prog, text: []rune, start: int, allocator := con
 	for &x in init do x = -1
 	gen = 1 // the generation `clist` was built in (marks start at 0)
 	for i := start; i <= len(text); i += 1 {
-		if best == nil && len(clist) == 0 && len(prog.prefix) > 0 {
+		if anchored >= 0 && i > anchored && best == nil && len(clist) == 0 do break
+		if anchored < 0 && best == nil && len(clist) == 0 && len(prog.prefix) > 0 {
 			// nothing under way: every match starts with the prefix, so skip to where it does
 			k := i
 			found_at := -1
@@ -864,7 +946,7 @@ regex_exec :: proc(prog: ^Regex_Prog, text: []rune, start: int, allocator := con
 			if found_at < 0 do break
 			i = found_at
 		}
-		if best == nil {
+		if best == nil && (anchored < 0 || i == anchored) {
 			// no match yet: start a new attempt here (lower priority than running threads)
 			add(prog, &clist, on, gen, 0, init, text, i, nslots)
 		}
@@ -883,7 +965,7 @@ regex_exec :: proc(prog: ^Regex_Prog, text: []rune, start: int, allocator := con
 				best = t.caps
 				break loop // lower-priority threads can't win (leftmost-first)
 			case .Char:
-				if r >= 0 && (r == inst.r || (inst.fold && unicode.to_lower(r) == unicode.to_lower(inst.r))) {
+				if r == inst.r {
 					add(prog, &nlist, on, gen, t.pc + 1, t.caps, text, i + 1, nslots)
 				}
 			case .Any:
@@ -891,7 +973,7 @@ regex_exec :: proc(prog: ^Regex_Prog, text: []rune, start: int, allocator := con
 			case .Any_NL:
 				if r >= 0 do add(prog, &nlist, on, gen, t.pc + 1, t.caps, text, i + 1, nslots)
 			case .Class:
-				if r >= 0 && in_class(&prog.classes[inst.n], r, inst.fold) do add(prog, &nlist, on, gen, t.pc + 1, t.caps, text, i + 1, nslots)
+				if r >= 0 && in_class(&prog.classes[inst.n], r) do add(prog, &nlist, on, gen, t.pc + 1, t.caps, text, i + 1, nslots)
 			}
 		}
 		clist, nlist = nlist, clist
@@ -901,6 +983,20 @@ regex_exec :: proc(prog: ^Regex_Prog, text: []rune, start: int, allocator := con
 	out := make([]int, nslots, allocator)
 	copy(out, best)
 	return out, true
+}
+
+@(private, thread_local)
+scratch_arena: virtual.Arena
+@(private, thread_local)
+scratch_ready: bool
+
+@(private)
+scratch_allocator :: proc() -> runtime.Allocator {
+	if !scratch_ready {
+		_ = virtual.arena_init_growing(&scratch_arena)
+		scratch_ready = true
+	}
+	return virtual.arena_allocator(&scratch_arena)
 }
 
 // ---------------------------------------------------------------- a cache of compiled patterns

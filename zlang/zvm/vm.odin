@@ -431,7 +431,7 @@ vm_trace :: proc(vm: ^VM) -> [dynamic]Trace_Frame {
 		pc := max(f.pc - 1, 0)
 		span: diag.Span
 		if pc < len(f.proto.spans) do span = f.proto.spans[pc]
-		if f.proto.name == "<lambda>" {
+		if strings.has_suffix(f.proto.name, "<lambda>") {
 			// lambdas are not shown, but where one stands is where its function stands (a
 			// `handle` body or a block runs inside the function that wrote it)
 			if f.proto.file != 0 do lambda_at, lambda_file = span, f.proto.file
@@ -1496,7 +1496,7 @@ builtin_arity :: proc(name: string) -> int {
 		return 3
 	case "json_parse", "json_encode", "json_quote", "json_num", "pretty_value", "regex_validate":
 		return 1
-	case "regex_split", "json_decode_as":
+	case "regex_split", "json_decode_as", "regex_matches":
 		return 2
 	case "args_parse":
 		return 4
@@ -1898,21 +1898,27 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		_, msg, at := native.regex_get(as_str(args[0]))
 		if msg != "" do return ctor_val(vm, "Result.Err", ctor_val(vm, "RegexError.InvalidPattern", vstr(msg), vint(i64(at)))), true
 		return ctor_val(vm, "Result.Ok", UNIT), true
+	case "regex_matches":
+		prog, msg, _ := native.regex_get(as_str(args[0]))
+		if msg != "" {fail(vm, "Z0928", "invalid regular expression: %s", msg); return UNIT, false}
+		return vbool(native.regex_matches(prog, as_str(args[1]))), true
 	case "regex_find_all":
 		prog, msg, _ := native.regex_get(as_str(args[0]))
 		if msg != "" {fail(vm, "Z0928", "invalid regular expression: %s", msg); return UNIT, false}
 		text := utf8.string_to_runes(as_str(args[1]), context.temp_allocator)
 		ms := native.regex_all(prog, text, int(args[2].i), context.temp_allocator)
 		out := gc_vals(len(ms))
+		// the group names are the same for every match: one list
+		names := gc_vals(prog.ngroups)
+		for g in 0 ..< prog.ngroups do names[g] = vstr(prog.names[g])
+		names_list := new_list(names)
 		for caps, i in ms {
 			groups := gc_vals(prog.ngroups)
-			names := gc_vals(prog.ngroups)
 			for g in 0 ..< prog.ngroups {
-				names[g] = vstr(prog.names[g])
 				if caps[2 * g] < 0 do groups[g] = ctor_val(vm, "Option.None")
 				else do groups[g] = ctor_val(vm, "Option.Some", vstr(native.runes_text(text, caps[2 * g], caps[2 * g + 1], context.temp_allocator)))
 			}
-			out[i] = ctor_val(vm, "MatchData.MatchData", vstr(native.runes_text(text, caps[0], caps[1], context.temp_allocator)), vint(i64(caps[0])), vint(i64(caps[1])), new_list(groups), new_list(names))
+			out[i] = ctor_val(vm, "MatchData.MatchData", vstr(native.runes_text(text, caps[0], caps[1], context.temp_allocator)), vint(i64(caps[0])), vint(i64(caps[1])), new_list(groups), names_list)
 		}
 		return new_list(out), true
 	case "regex_replace":

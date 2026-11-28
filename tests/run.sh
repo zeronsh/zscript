@@ -72,6 +72,9 @@ fi
 if [[ -x bin/embed_migrate ]]; then
   if [[ "$(bin/embed_migrate)" == "$(cat examples/embed/migrate.out)" ]]; then pass=$((pass+1)); echo "PASS embed state migration"; else fail=$((fail+1)); echo "FAIL embed state migration"; diff <(bin/embed_migrate) examples/embed/migrate.out | head; fi
 fi
+if [[ -x bin/embed_sampler ]]; then
+  if [[ "$(bin/embed_sampler)" == "$(cat examples/embed/sampler.out)" ]]; then pass=$((pass+1)); echo "PASS embed sampler (per-VM profiling)"; else fail=$((fail+1)); echo "FAIL embed sampler"; diff <(bin/embed_sampler) examples/embed/sampler.out | head; fi
+fi
 if [[ -x bin/embed_loop ]]; then
   if [[ "$(bin/embed_loop)" == "$(cat examples/embed/loop.out)" ]]; then pass=$((pass+1)); echo "PASS embed host-driven loop"; else fail=$((fail+1)); echo "FAIL embed host-driven loop"; fi
 fi
@@ -148,6 +151,8 @@ fi
 # profiling (spec §20.5): collapsed stacks with time samples and `[alloc]` samples
 prof=$(mktemp --suffix=.folded)
 if $ZL run tests/io/profile.zl --profile "$prof" --profile-alloc 64K >/dev/null 2>&1 && grep -q '^main' "$prof" && grep -q '^\[alloc\];main' "$prof" && awk '{ if ($NF !~ /^[0-9]+$/) exit 1 }' "$prof"; then pass=$((pass+1)); echo "PASS profile"; else fail=$((fail+1)); echo "FAIL profile"; head -3 "$prof"; fi
+# the same on the reference evaluator, whose stacks come from its continuation
+if $ZL run --engine t0 tests/io/profile.zl --profile "$prof" --profile-alloc 64K >/dev/null 2>&1 && grep -q '^main;fib;fib' "$prof" && grep -q '^\[alloc\];main' "$prof" && awk '{ if ($NF !~ /^[0-9]+$/) exit 1 }' "$prof"; then pass=$((pass+1)); echo "PASS profile (t0)"; else fail=$((fail+1)); echo "FAIL profile (t0)"; head -3 "$prof"; fi
 rm -f "$prof"
 # zl repl (spec §20.4): a session that grows one input at a time, published through reload
 if [[ "$($ZL repl < tests/io/repl.in 2>&1)" == "$(cat tests/io/repl.out)" ]]; then pass=$((pass+1)); echo "PASS zl repl"; else fail=$((fail+1)); echo "FAIL zl repl"; diff <($ZL repl < tests/io/repl.in 2>&1) tests/io/repl.out | head; fi
@@ -216,6 +221,8 @@ if command -v go >/dev/null 2>&1; then
       python3 tests/regex_oracle/fuzz.py $seed "$oracle_dir/f.zl" "$oracle_dir/oracle" | grep -q " 0 mismatches" || ok=0
       CAPS=1 python3 tests/regex_oracle/fuzz.py $seed "$oracle_dir/f.zl" "$oracle_dir/oracle" | grep -q " 0 mismatches" || ok=0
     done
+    # the Pike VM alone, without the lazy DFA in front of it, must agree too
+    ZL_REGEX_PIKE=1 CAPS=1 python3 tests/regex_oracle/fuzz.py 3 "$oracle_dir/f.zl" "$oracle_dir/oracle" | grep -q " 0 mismatches" || ok=0
     if [[ $ok == 1 ]]; then pass=$((pass+1)); echo "PASS regex vs Go regexp"; else fail=$((fail+1)); echo "FAIL regex vs Go regexp"; fi
   fi
   rm -rf "$oracle_dir"

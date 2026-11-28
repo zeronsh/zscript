@@ -23,7 +23,7 @@ builtin_arity :: proc(name: string) -> int {
 		return 3
 	case "json_parse", "json_encode", "json_quote", "json_num", "pretty_value", "regex_validate":
 		return 1
-	case "regex_split", "json_decode_as":
+	case "regex_split", "json_decode_as", "regex_matches":
 		return 2
 	case "args_parse":
 		return 4
@@ -202,6 +202,10 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 		_, msg, at := native.regex_get(args[0].(string))
 		if msg != "" do return ctor("Result.Err", ctor("RegexError.InvalidPattern", msg, i64(at))), true
 		return ctor("Result.Ok", Unit_V{}), true
+	case "regex_matches":
+		prog, msg, _ := native.regex_get(args[0].(string))
+		if msg != "" {fail(m, "Z0928", span, "invalid regular expression: %s", msg); return nil, false}
+		return native.regex_matches(prog, args[1].(string)), true
 	case "regex_find_all":
 		prog, msg, _ := native.regex_get(args[0].(string))
 		if msg != "" {fail(m, "Z0928", span, "invalid regular expression: %s", msg); return nil, false}

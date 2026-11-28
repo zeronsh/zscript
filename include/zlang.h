@@ -60,6 +60,18 @@ int64_t     zl_next_deadline(zl_vm *vm);
    can go on: wait on it next to the host's own, with zl_next_deadline as the timeout, then
    call zl_step. -1 where the platform has none (Linux has one: an epoll instance). */
 int32_t     zl_wait_handle(zl_vm *vm);
+/* Sampling profiler (spec §20.5). Every `period_ns` of run time (1 ms if 0) the VM calls
+   `fn` at a safepoint with the running fiber's stack, innermost frame first; kind 0 is a time
+   sample, kind 1 an allocation sample (zl_set_alloc_sampling: one every `bytes` allocated,
+   0 = off). Strings in frames stay valid while the VM lives. NULL removes the sampler. */
+typedef struct {
+    const char *function;
+    const char *file;
+    int32_t     line, col;
+} zl_frame;
+typedef void (*zl_sampler_fn)(void *ctx, int32_t kind, const zl_frame *frames, int32_t n);
+void        zl_set_sampler(zl_vm *vm, int64_t period_ns, zl_sampler_fn fn, void *ctx);
+void        zl_set_alloc_sampling(zl_vm *vm, int64_t bytes);
 /* Hot reload: compiles and publishes new source; running state is kept. 0 = published. */
 int32_t     zl_reload(zl_vm *vm, const char *source);
 

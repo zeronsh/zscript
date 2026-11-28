@@ -11,6 +11,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
+import "core:time"
 
 Host :: struct {
 	name: string,
@@ -30,6 +31,49 @@ ZL :: struct {
 	name:     string,
 	fuel:       i64, // -1: unlimited
 	max_memory: int,
+	sampler:     zvm.Sampler_Fn, // zl_set_sampler (spec §20.5)
+	sampler_ctx: rawptr,
+	sample_ns:   i64,
+	sample_alloc: int,
+}
+
+// Installs (or, with no sampler, removes) the VM's profiler for the host's sampler.
+@(private)
+apply_sampler :: proc(z: ^ZL) {
+	if z.vm == nil do return
+	if z.sampler == nil {
+		z.vm.profiler = nil
+		return
+	}
+	p := z.vm.profiler
+	if p == nil {
+		p = zvm.profiler_new(0, 0)
+		z.vm.profiler = p
+	}
+	p.period = z.sample_ns > 0 ? time.Duration(z.sample_ns) : time.Millisecond
+	p.alloc_every = z.sample_alloc
+	p.alloc_left = z.sample_alloc
+	p.host, p.host_ctx = z.sampler, z.sampler_ctx
+	if z.session != nil do p.sources = &z.session.sink.sources
+}
+
+// Sampling profiler for hosts (spec §20.5): every `period_ns` of run time (1 ms if 0) the
+// VM calls `fn` at a safepoint with the running fiber's stack, innermost frame first.
+// Passing NULL removes it. Code costs nothing between samples.
+@(export, link_name = "zl_set_sampler")
+zl_set_sampler :: proc "c" (z: ^ZL, period_ns: i64, fn: zvm.Sampler_Fn, ctx: rawptr) {
+	context = runtime.default_context()
+	z.sampler, z.sampler_ctx, z.sample_ns = fn, ctx, period_ns
+	apply_sampler(z)
+}
+
+// Allocation samples through the same sampler (kind 1): a stack every `bytes` allocated,
+// 0 = off.
+@(export, link_name = "zl_set_alloc_sampling")
+zl_set_alloc_sampling :: proc "c" (z: ^ZL, bytes: i64) {
+	context = runtime.default_context()
+	z.sample_alloc = int(max(bytes, 0))
+	apply_sampler(z)
 }
 
 @(export, link_name = "zl_create")
@@ -94,6 +138,7 @@ zl_load :: proc "c" (z: ^ZL, name: cstring, source: cstring) -> i32 {
 	z.vm.fuel = z.fuel
 	z.vm.max_memory = z.max_memory
 	for h in z.hosts do zvm.register_host_effect(z.vm, h.name, h.fn, h.ctx)
+	apply_sampler(z)
 	return 0
 }
 
@@ -135,6 +180,7 @@ zl_reload :: proc "c" (z: ^ZL, source: cstring) -> i32 {
 		return i32(len(r.blockers))
 	}
 	z.session = s
+	apply_sampler(z) // the new session's sources
 	return 0
 }
 

@@ -1,0 +1,10 @@
+-- A counted repetition in a string is literal text (`{3}`, `{2,}`, `{2,5}`), so regular
+-- expressions need no brace escapes; any other `{` still opens an interpolation hole.
+fn main()
+    n = 3
+    print("\\d{3}-\\d{4} {n} {2,} {2,5} {n + 1}")
+    phone = Regex.new("^\\d{3}-\\d{4}$")
+    print(phone.matches("555-1234"))
+    print(phone.matches("555-12345"))
+    print(Regex.new("[a-z]{2,}").findAll("a bb ccc").map(m => m.text))
+end

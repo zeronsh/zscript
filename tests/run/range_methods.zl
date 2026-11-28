@@ -1,0 +1,29 @@
+-- Ranges are iterable without building a list first (`(0..n).fold`, `map`, `each`, …).
+fn hot(n: Int) -> Int
+    (0..n).fold(0) do |acc, i| (acc * 31 + i) % 1000003 end
+end
+
+fn main_loop(rounds: Int) -> Int
+    (0..rounds).fold(0) do |acc, _| acc + hot(20000) end
+end
+
+fn build(n: Int) -> Int
+    (0..n).map(i => "item {i}").len()
+end
+
+fn main()
+    print(main_loop(3))
+    print(build(10))
+    extra()
+end
+
+fn extra()
+    r = 2..8
+    print("{r.len()} {r.contains(5)} {r.sum()} {r.filter(i => i % 2 == 0)} {(0..10).step(3)} {r.reverse()} {(5..2).isEmpty()}")
+    r.each do |i|
+        if i == 4 then continue() end
+        if i == 6 then break() end
+        print(i)
+    end
+    print("{r.any(i => i > 7)} {r.all(i => i > 1)}")
+end

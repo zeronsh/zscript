@@ -944,6 +944,11 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 			x := v.args[0]
 			want := v.args[1].v.(syntax.Str_E).value
 			xn := node(s, infer(c, x))
+			if ((xn.kind == .Var && !xn.lit) || xn.kind == .Error) && len(c.ambiguous) > 0 && !c.cast_final {
+				// the operand's type may come from a method call resolved on the next pass
+				c.cast_waiting = true
+				return want == "Float" ? s.t_float : want == "Int" ? s.t_int : new_var(s, c.level)
+			}
 			method := ""
 			if xn.kind == .Con || xn.lit {
 				have := xn.lit ? "Int" : xn.name

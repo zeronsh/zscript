@@ -36,7 +36,15 @@ func main() {
 					if m[2*g] < 0 {
 						out += "None"
 					} else {
-						out += "Some(" + strconv.Quote(t[m[2*g]:m[2*g+1]]) + ")"
+						// the group's text as code points, so display escaping can't differ
+						out += "Some(["
+						for k, r := range []rune(t[m[2*g]:m[2*g+1]]) {
+							if k > 0 {
+								out += ", "
+							}
+							out += strconv.Itoa(int(r))
+						}
+						out += "])"
 					}
 				}
 				out += "]"

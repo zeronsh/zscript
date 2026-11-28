@@ -1,0 +1,3 @@
+cpu plugin: time samples yes, most in `hot` yes, at line 2, called from main_loop yes
+mem plugin: allocation samples yes, none attributed to `hot` yes
+removing the sampler stops sampling: yes
