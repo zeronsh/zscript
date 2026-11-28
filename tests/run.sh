@@ -322,6 +322,8 @@ fi
 if [[ -n "${ODIN:-}" ]] || command -v odin >/dev/null 2>&1; then
   oc="${ODIN:-odin}"
   if "$oc" check zlang/cli -target:darwin_arm64 >/dev/null 2>&1 && "$oc" check zlang/cli -target:freebsd_amd64 >/dev/null 2>&1; then pass=$((pass+1)); echo "PASS macOS and FreeBSD type-check"; else fail=$((fail+1)); echo "FAIL macOS/FreeBSD type-check (odin check zlang/cli -target:darwin_arm64)"; fi
+  # Windows (register 167): the toolchain, the runtime and both libraries type-check
+  if "$oc" check zlang/cli -target:windows_amd64 >/dev/null 2>&1 && "$oc" check zlang/rt -target:windows_amd64 >/dev/null 2>&1 && "$oc" check zlang/embed -target:windows_amd64 -no-entry-point >/dev/null 2>&1 && "$oc" check zlang/embedrt -target:windows_amd64 -no-entry-point >/dev/null 2>&1; then pass=$((pass+1)); echo "PASS Windows type-check"; else fail=$((fail+1)); echo "FAIL Windows type-check (odin check zlang/cli -target:windows_amd64)"; fi
 fi
 # a hole offers the fields in scope that fit, as fixes, and not its own function
 hf=$($ZL check --json tests/check/hole_fields.zl 2>/dev/null)
