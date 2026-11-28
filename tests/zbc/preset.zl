@@ -1,0 +1,11 @@
+-- A top-level value computed at build time (spec §12.1, register 152): run from source with
+-- little fuel, computing `answer` exhausts it (Z0908); the image carries the result.
+fn fib(n: Int) -> Int
+    if n < 2 then n else fib(n - 1) + fib(n - 2) end
+end
+
+answer = fib(22)
+
+fn main()
+    print(answer)
+end

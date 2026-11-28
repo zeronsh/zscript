@@ -20,7 +20,7 @@ import "core:strings"
 // in range; code cannot run off its end). The typed-register verification of §8.7, which
 // would make untrusted ZBC memory-safe, is not implemented yet: load only ZBC you built.
 
-ZBC_MAGIC :: "ZBC9" // 2: hand-written instances; 3: ability method table; 4: constructors keyed `Type.Ctor`; 5: `main`'s effects; 6: build grants; 7: the host boundary; 8: lambda sites; 9: constructor field types and type metadata (reloading an image migrates state like source)
+ZBC_MAGIC :: "ZBCA" // (A = 10) 2: hand-written instances; 3: ability method table; 4: constructors keyed `Type.Ctor`; 5: `main`'s effects; 6: build grants; 7: the host boundary; 8: lambda sites; 9: constructor field types and type metadata (reloading an image migrates state like source); 10: top-level values computed at build time
 
 Source_File :: struct {
 	path, text: string,
@@ -292,7 +292,110 @@ serialize :: proc(p: ^Program, sources: []Source_File) -> []u8 {
 			w_strs(&w, m.params)
 		}
 	}
+	// top-level values computed by `zl build` (register 152): a value graph, shared parts once
+	ids := make([dynamic]int, context.temp_allocator)
+	if p.val_state != nil do for st, id in p.val_state do if st == 2 && is_plain_data(p.val_cache[id]) do append(&ids, id)
+	w_u32(&w, u32(len(ids)))
+	seen := make(map[rawptr]int, 64, context.temp_allocator)
+	for id in ids {
+		w_u32(&w, u32(id))
+		w_data(&w, p.val_cache[id], &seen)
+	}
 	return w.buf[:]
+}
+
+// A plain-data value: its tag, then its parts; an object already written is a back reference
+// (`DATA_REF` and its index in writing order), so a shared list is stored once.
+@(private)
+DATA_REF :: 255
+
+@(private)
+w_data :: proc(w: ^Writer, v: Val, seen: ^map[rawptr]int) {
+	#partial switch v.tag {
+	case .List, .Rec, .Ctor:
+		if i, ok := seen[v.p]; ok {
+			append(&w.buf, DATA_REF)
+			w_u32(w, u32(i))
+			return
+		}
+		seen[v.p] = len(seen)
+	}
+	append(&w.buf, u8(v.tag))
+	#partial switch v.tag {
+	case .Int:   w_i64(w, v.i)
+	case .Float: w_i64(w, transmute(i64)v.f)
+	case .Bool:  w_bool(w, v.b)
+	case .Str:   w_str(w, as_str(v))
+	case .List:
+		items := as_list(v).items
+		w_u32(w, u32(len(items)))
+		for x in items do w_data(w, x, seen)
+	case .Rec:
+		r := as_rec(v)
+		w_strs(w, r.shape.names)
+		for x in r.vals do w_data(w, x, seen)
+	case .Ctor:
+		c := as_ctor(v)
+		w_str(w, c.ctor.name)
+		w_u32(w, u32(len(c.args)))
+		for x in c.args do w_data(w, x, seen)
+	}
+}
+
+@(private)
+r_data :: proc(r: ^Reader, p: ^Program, objs: ^[dynamic]Val, depth := 0) -> Val {
+	if r.bad || depth > 10_000 {
+		r.bad = true
+		return UNIT
+	}
+	t := r_u8(r)
+	if t == DATA_REF {
+		i := int(r_u32(r))
+		if i >= len(objs) {r.bad = true; return UNIT}
+		return objs[i]
+	}
+	if t > u8(max(Tag)) {r.bad = true; return UNIT}
+	#partial switch Tag(t) {
+	case .Unit:  return UNIT
+	case .Int:   return vint(r_i64(r))
+	case .Float: return vfloat(transmute(f64)r_i64(r))
+	case .Bool:  return vbool(r_bool(r))
+	case .Str:   return vstr(r_str(r))
+	case .List:
+		n := r_count(r)
+		l := gc_new(List_O, .List)
+		slot := len(objs)
+		append(objs, vptr(.List, l))
+		items := gc_vals(n)
+		for i in 0 ..< n do items[i] = r_data(r, p, objs, depth + 1)
+		l.items = items
+		l.block = raw_data(items)
+		return objs[slot]
+	case .Rec:
+		names := r_strs(r)
+		for i in 1 ..< len(names) do if names[i - 1] >= names[i] do r.bad = true // shapes are sorted
+		rec := gc_new(Rec_O, .Rec)
+		slot := len(objs)
+		append(objs, vptr(.Rec, rec))
+		rec.shape = intern_shape(&p.shapes, names)
+		rec.vals = gc_vals(len(names))
+		for i in 0 ..< len(names) do rec.vals[i] = r_data(r, p, objs, depth + 1)
+		return objs[slot]
+	case .Ctor:
+		name := r_str(r)
+		n := r_count(r)
+		id, ok := p.ctor_ids[name]
+		if !ok || p.ctors[id].arity != n {r.bad = true; return UNIT}
+		c := gc_new(Ctor_O, .Ctor)
+		slot := len(objs)
+		append(objs, vptr(.Ctor, c))
+		c.ctor = p.ctors[id]
+		if n > 0 do c.args = gc_vals(n)
+		for i in 0 ..< n do c.args[i] = r_data(r, p, objs, depth + 1)
+		return objs[slot]
+	}
+	r.bad = true
+	return UNIT
 }
 
 @(private)
@@ -681,10 +784,28 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 		tm.ctor_migs = migs
 		p.types[tm.name] = tm
 	}
+	Preset :: struct {
+		id: int,
+		v:  Val,
+	}
+	presets := make([dynamic]Preset, context.temp_allocator)
+	n_pre := r_count(&r)
+	objs := make([dynamic]Val, context.temp_allocator)
+	for _ in 0 ..< n_pre {
+		if r.bad do break
+		id := int(r_u32(&r))
+		v := r_data(&r, p, &objs)
+		if id >= len(p.vals) do r.bad = true
+		append(&presets, Preset{id, v})
+	}
 	if r.bad do return nil, nil, fmt.aprintf("malformed ZBC (truncated or corrupt at byte %d)", r.pos)
 	if r.pos != len(data) do return nil, nil, "malformed ZBC (trailing bytes)"
 	p.val_cache = make([]Val, len(p.vals))
 	p.val_state = make([]u8, len(p.vals))
+	for pre in presets {
+		p.val_cache[pre.id] = pre.v
+		p.val_state[pre.id] = 2
+	}
 	scramble_for_tests(p)
 	if err := verify(p); err != "" do return nil, nil, err
 	return p, srcs[:], ""

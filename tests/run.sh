@@ -353,6 +353,11 @@ for f in tests/run/*.zl; do
   if [[ $zcode == "$want_exit" && "$zout" == "$(cat "${f%.zl}.out")" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $f (zbc)"; fi
 done
 rm -rf "$zbcdir"
+# build-time values (register 152): the image carries `answer`, so it runs within a fuel bound
+# that computing it from source exceeds
+pdir=$(mktemp -d)
+if $ZL build tests/zbc/preset.zl -o "$pdir/p.zbc" >/dev/null && [[ "$($ZL run "$pdir/p.zbc" --fuel 50000)" == "17711" ]] && ! $ZL run tests/zbc/preset.zl --fuel 50000 >/dev/null 2>&1; then pass=$((pass+1)); echo "PASS build-time top-level values"; else fail=$((fail+1)); echo "FAIL build-time top-level values"; fi
+rm -rf "$pdir"
 if python3 tests/zbc_fuzz.py 40 >/dev/null; then pass=$((pass+1)); echo "PASS zbc corruption fuzz"; else fail=$((fail+1)); echo "FAIL zbc corruption fuzz"; fi
 
 # MCP server: a scripted JSON-RPC session must list the tools and run code

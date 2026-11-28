@@ -972,6 +972,7 @@ cmd_build :: proc(args: []string, out: string) -> int {
 	// source text (traces leave the prelude out; a defect in it is reported at the program's call)
 	zvm.shake_program(p)
 	if len(srcs) > 0 do srcs[0].text = ""
+	zvm.preevaluate(p) // pure top-level values, computed now (register 152)
 	data := zvm.serialize(p, srcs[:])
 	if build_exe {
 		path := out != "" ? out : strings.trim_suffix(args[0], ".zl")
