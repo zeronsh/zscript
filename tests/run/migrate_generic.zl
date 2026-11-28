@@ -1,0 +1,22 @@
+-- run-args: --reload-with tests/run/reload/migrate_generic_v2.zl --reload-at 35
+-- engines: vm
+-- A generic record type migrates like any other (spec §11.4): v2 adds `hits` with a default to
+-- `Slot<T>`, and the live `Slot<Int>` gets it. `describe`'s signature changed with the type, so
+-- the running v1 loop keeps calling its own version (old callers never see a new signature).
+type Slot<T>
+    value: T
+    label: String = "none"
+end
+
+fn describe(s: Slot<Int>) -> String
+    "{s.label}: {s.value}"
+end
+
+fn main()
+    st = Ref.new(Slot(value: 1))
+    for(0..6) do |i|
+        Async.sleep(10.ms())
+        st.set({ ...st.get(), value: i })
+        print(describe(st.get()))
+    end
+end

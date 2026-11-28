@@ -1,0 +1,19 @@
+-- v2 of migrate_generic.zl: `Slot<T>` gains `hits`.
+type Slot<T>
+    value: T
+    label: String = "none"
+    hits: Int = 7
+end
+
+fn describe(s: Slot<Int>) -> String
+    "{s.label}: {s.value} hits {s.hits}"
+end
+
+fn main()
+    st = Ref.new(Slot(value: 1))
+    for(0..6) do |i|
+        Async.sleep(10.ms())
+        st.set({ ...st.get(), value: i })
+        print(describe(st.get()))
+    end
+end

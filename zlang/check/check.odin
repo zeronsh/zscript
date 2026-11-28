@@ -647,7 +647,17 @@ register_decls :: proc(c: ^Checker, m: ^syntax.Module) {
 		_, e := c.handlers[name]
 		_, f := c.abilities[name]
 		if a || b || d || e || f {
-			err(c, "Z0206", span, "`%s` is already declared", name)
+			if g := c.globals[name]; a && g.kind == .Builtin {
+				d := err(c, "Z0206", span, "`%s` is built into the language and can't be redefined", name)
+				switch name {
+				case "show": diag.with_help(d, "pick another name; to change how a type prints, write `fn T.show(self) -> String` for it")
+				case "compare": diag.with_help(d, "pick another name; to order a type your way, write `fn T.compare(a, b) -> Int` for it")
+				case: diag.with_help(d, "pick another name")
+				}
+				return true
+			}
+			d := err(c, "Z0206", span, "`%s` is already declared", name)
+			if g, isg := c.globals[name]; isg && g.fn_decl != nil && g.file == c.cur_file do diag.with_label(d, g.fn_decl.name_span, "first declared here")
 			return true
 		}
 		return false
