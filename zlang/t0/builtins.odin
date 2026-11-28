@@ -47,6 +47,10 @@ builtin_arity :: proc(name: string) -> int {
 		return 3
 	case "bytes_read_int":
 		return 5
+	case "map_get":
+		return 2
+	case "map_set":
+		return 3
 	case "list_set", "list_slice", "str_slice", "str_replace", "list_sort_by_keys":
 		return 3
 	case "list_sort", "str_words":
@@ -88,6 +92,17 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 	case "ref_set":
 		args[0].(^Ref_V).value = args[1]
 		return Unit_V{}, true
+	case "map_get":
+		cur := args[0]
+		for {
+			c, isc := cur.(^Ctor_V)
+			if !isc || !is_map_node(c) do return ctor("Option.None"), true
+			o := compare(args[1], c.args[1])
+			if o == 0 do return ctor("Option.Some", c.args[2]), true
+			cur = o < 0 ? c.args[0] : c.args[3]
+		}
+	case "map_set":
+		return t0_map_set(args[0], args[1], args[2]), true
 	case "ref_swap":
 		r := args[0].(^Ref_V)
 		old := r.value
@@ -841,4 +856,63 @@ decode_as :: proc(m: ^Machine, n: native.Json_Node, sch: ^native.Schema, set: ^n
 		return nil, fmt.tprintf("at %s: `%s` has no constructor `%s`", native.path_string(path, context.temp_allocator), def.name, name)
 	}
 	return nil, "internal: unknown schema"
+}
+
+// `Map.get`/`Map.set` natively (register 159), the prelude's algorithm (zvm/mapnative.odin).
+@(private)
+is_map_node :: proc(c: ^Ctor_V) -> bool {
+	return c.name == "Map.MapNode" || c.name == "Map@prelude.MapNode"
+}
+
+@(private)
+t0_map_height :: proc(m: Value) -> i64 {
+	c, isc := m.(^Ctor_V)
+	return isc && is_map_node(c) ? c.args[4].(i64) : 0
+}
+
+@(private)
+t0_map_node :: proc(l, k, v, r: Value) -> Value {
+	return ctor("Map.MapNode", l, k, v, r, 1 + max(t0_map_height(l), t0_map_height(r)))
+}
+
+@(private)
+t0_map_parts :: proc(m: Value) -> (l, k, v, r: Value, ok: bool) {
+	c, isc := m.(^Ctor_V)
+	if !isc || !is_map_node(c) do return
+	return c.args[0], c.args[1], c.args[2], c.args[3], true
+}
+
+@(private)
+t0_map_balance :: proc(l, k, v, r: Value) -> Value {
+	hl, hr := t0_map_height(l), t0_map_height(r)
+	if hl > hr + 1 {
+		ll, lk, lv, lr, ok := t0_map_parts(l)
+		if !ok do return t0_map_node(l, k, v, r)
+		if t0_map_height(ll) >= t0_map_height(lr) do return t0_map_node(ll, lk, lv, t0_map_node(lr, k, v, r))
+		lrl, lrk, lrv, lrr, ok2 := t0_map_parts(lr)
+		if !ok2 do return t0_map_node(l, k, v, r)
+		return t0_map_node(t0_map_node(ll, lk, lv, lrl), lrk, lrv, t0_map_node(lrr, k, v, r))
+	}
+	if hr > hl + 1 {
+		rl, rk, rv, rr, ok := t0_map_parts(r)
+		if !ok do return t0_map_node(l, k, v, r)
+		if t0_map_height(rr) >= t0_map_height(rl) do return t0_map_node(t0_map_node(l, k, v, rl), rk, rv, rr)
+		rll, rlk, rlv, rlr, ok2 := t0_map_parts(rl)
+		if !ok2 do return t0_map_node(l, k, v, r)
+		return t0_map_node(t0_map_node(l, k, v, rll), rlk, rlv, t0_map_node(rlr, rk, rv, rr))
+	}
+	return t0_map_node(l, k, v, r)
+}
+
+@(private)
+t0_map_set :: proc(m, key, value: Value) -> Value {
+	l, k, v, r, is_node := t0_map_parts(m)
+	if !is_node {
+		empty := ctor("Map.MapEmpty")
+		return ctor("Map.MapNode", empty, key, value, empty, i64(1))
+	}
+	c := compare(key, k)
+	if c < 0 do return t0_map_balance(t0_map_set(l, key, value), k, v, r)
+	if c > 0 do return t0_map_balance(l, k, v, t0_map_set(r, key, value))
+	return ctor("Map.MapNode", l, key, value, r, m.(^Ctor_V).args[4])
 }

@@ -205,6 +205,7 @@ Program :: struct {
 	shapes:   Shapes,
 	strings:  map[string]Val, // interned string constants
 	types:    map[string]Type_Meta, // declared types, for state migration on reload (§11.4)
+	map_cache: Map_Cache,          // the prelude's map and option constructors (mapnative.odin)
 	instances: map[string]Instance_Fns, // hand-written show/compare/eq of variant types (§3.8)
 	ability_methods: [dynamic]Ability_Method, // CallA's table
 	ability_ids:     map[string]int,

@@ -159,6 +159,7 @@ free_heap :: proc(h: ^Heap) {
 		o = next
 	}
 	h.objects = nil
+	free_free_lists(h)
 	delete(h.marks)
 }
 

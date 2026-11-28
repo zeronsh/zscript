@@ -1,3 +1,4 @@
+-- gc-stress: skip (33,000 pushes take minutes with a collection at every safepoint)
 -- `Vector<T>` (spec §10.2, register 155) against a `List` model: pushes past 32, 1024 and
 -- 32768 elements (each a new trie level), pops back down across them, and sets anywhere,
 -- with indexing and index assignment, on both engines.

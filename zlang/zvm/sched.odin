@@ -1283,7 +1283,8 @@ fs_should_offload :: proc(vm: ^VM) -> bool {
 fs_offload :: proc(vm: ^VM, op: string, args: []Val) -> bool {
 	fb := vm.sched.current
 	fb.file_op = op
-	fb.file_args = make([]Val, len(args), runtime.heap_allocator())
+	// a collected block, so the fiber's tracing (gc.odin) marks it as one
+	fb.file_args = gc_vals(len(args))
 	copy(fb.file_args, args)
 	if !vm.replaying {
 		path := as_str(args[0])
@@ -1302,10 +1303,7 @@ fs_offload :: proc(vm: ^VM, op: string, args: []Val) -> bool {
 // The result of a fiber's file operation, recorded like the synchronous operation's.
 fs_finish :: proc(vm: ^VM, fb: ^Fiber) -> (v: Val, ok: bool) {
 	op, args := fb.file_op, fb.file_args
-	defer {
-		delete(fb.file_args, runtime.heap_allocator())
-		fb.file_op, fb.file_args, fb.file_job = "", nil, nil
-	}
+	defer fb.file_op, fb.file_args, fb.file_job = "", nil, nil
 	if vm.replaying do return replay_next(vm, "Fs", op, args)
 	job := fb.file_job
 	native.file_job_wait(job)
@@ -1329,7 +1327,6 @@ fs_finish :: proc(vm: ^VM, fb: ^Fiber) -> (v: Val, ok: bool) {
 fs_drop :: proc(fb: ^Fiber) {
 	if fb.file_op == "" do return
 	if fb.file_job != nil do native.file_job_abandon(fb.file_job)
-	delete(fb.file_args, runtime.heap_allocator())
 	fb.file_op, fb.file_args, fb.file_job = "", nil, nil
 }
 

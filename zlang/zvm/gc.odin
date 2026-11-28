@@ -39,7 +39,7 @@ Header :: struct {
 	kind:   Obj_Kind,
 	marked: bool,
 	perm:   bool, // compile-time constants: never collected
-	_:      [1]u8,
+	class:  u8,   // a small block's size class (its bytes / 16), for the free lists; 0: large
 	used:   u32,    // Vals blocks backing lists: the shared append frontier
 	heap_id: u32,   // the heap (thread) that owns it: a collector marks only its own
 	_:      [4]u8,  // pad to 32 bytes so objects stay 16-byte aligned
@@ -57,6 +57,40 @@ Heap :: struct {
 	perm_mode: bool,
 	marks:     [dynamic]^Header,
 	collections: int,
+	inhibit:   int, // > 0: no collection at safepoints (native code holding unrooted objects)
+	// freed small blocks by size class (16-byte steps up to SMALL_MAX), reused before asking
+	// malloc again: steady allocation then costs a pop and a clear, not a malloc and a free
+	free_lists:  [SMALL_MAX / 16 + 1]^Header,
+	free_counts: [SMALL_MAX / 16 + 1]int,
+}
+
+SMALL_MAX :: 256       // blocks up to this many bytes (header included) go on free lists
+FREE_LIST_CAP :: 4096  // per size class: at most 1 MiB of 256-byte blocks kept back
+
+// A block the collector freed: kept for reuse when small, otherwise back to malloc.
+@(private)
+release_block :: proc(h: ^Header) {
+	c := int(h.class)
+	if c > 0 && heap.free_counts[c] < FREE_LIST_CAP {
+		h.next = heap.free_lists[c]
+		heap.free_lists[c] = h
+		heap.free_counts[c] += 1
+		return
+	}
+	mem.free(h, runtime.heap_allocator())
+}
+
+// Gives every block on a heap's free lists back to malloc (the heap is going away).
+free_free_lists :: proc(hp: ^Heap) {
+	for &first, c in hp.free_lists {
+		for o := first; o != nil; {
+			next := o.next
+			mem.free(o, runtime.heap_allocator())
+			o = next
+		}
+		first = nil
+		hp.free_counts[c] = 0
+	}
 }
 
 // Each thread has its own heap: parallel workers (spec §6.4) allocate and collect alone.
@@ -73,8 +107,24 @@ header_of :: #force_inline proc(p: rawptr) -> ^Header {
 @(private)
 gc_block :: proc(kind: Obj_Kind, size: int, count: int) -> rawptr {
 	total := size_of(Header) + size
-	raw, _ := mem.alloc(total, 16, runtime.heap_allocator())
+	raw: rawptr
+	class: u8
+	if total <= SMALL_MAX {
+		rounded := (total + 15) &~ 15
+		class = u8(rounded / 16)
+		if f := heap.free_lists[class]; f != nil {
+			heap.free_lists[class] = f.next
+			heap.free_counts[class] -= 1
+			mem.zero(f, rounded)
+			raw = f
+		} else {
+			raw, _ = mem.alloc(rounded, 16, runtime.heap_allocator())
+		}
+	} else {
+		raw, _ = mem.alloc(total, 16, runtime.heap_allocator())
+	}
 	h := (^Header)(raw)
+	h.class = class
 	h.kind = kind
 	h.count = count
 	h.perm = heap.perm_mode
@@ -274,7 +324,7 @@ trace :: proc(h: ^Header) {
 
 // Collects if enough has been allocated. Call only between instructions.
 gc_safepoint :: proc(vm: ^VM) {
-	if heap.allocated < heap.threshold do return
+	if heap.allocated < heap.threshold || heap.inhibit > 0 do return
 	gc_collect(vm)
 }
 
@@ -367,7 +417,7 @@ gc_collect :: proc(current: ^VM) {
 			case .Scope:
 				delete((^Scope_O)(obj).children)
 			}
-			mem.free(h, runtime.heap_allocator())
+			release_block(h)
 		}
 		h = next
 	}
@@ -518,6 +568,7 @@ isolate_free :: proc(h: ^Heap, programs: []^Program = nil) {
 	free_list(h.objects)
 	free_list(h.perms)
 	for prog in programs do if !prog.reclaimed do free_list(prog.perm_objects)
+	free_free_lists(h)
 	delete(h.marks)
 	h^ = {}
 }

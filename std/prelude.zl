@@ -3841,12 +3841,7 @@ end
 
 --- The value for `key`, if present.
 fn Map.get(m, key)
-    match m with
-        MapEmpty then None
-        MapNode(l, k, v, r, _) then
-            c = compare(key, k)
-            if c < 0 then l.get(key) else if c > 0 then r.get(key) else Some(v) end
-    end
+    map_get(m, key) -- in Odin, the same walk (register 159)
 end
 
 --- True when `key` is present.
@@ -3856,18 +3851,7 @@ end
 
 --- A new map with `key` set to `value`.
 fn Map.set(m, key, value)
-    match m with
-        MapEmpty then MapNode(MapEmpty, key, value, MapEmpty, 1)
-        MapNode(l, k, v, r, h) then
-            c = compare(key, k)
-            if c < 0 then
-                mapBalance(l.set(key, value), k, v, r)
-            else if c > 0 then
-                mapBalance(l, k, v, r.set(key, value))
-            else
-                MapNode(l, key, value, r, h)
-            end
-    end
+    map_set(m, key, value) -- in Odin, with `mapBalance`'s exact cases (register 159)
 end
 
 --- A new map without `key`.

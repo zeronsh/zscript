@@ -1735,6 +1735,10 @@ builtin_arity :: proc(name: string) -> int {
 		return 3
 	case "bytes_read_int":
 		return 5
+	case "map_get":
+		return 2
+	case "map_set":
+		return 3
 	case "list_set", "list_slice", "str_slice", "str_replace", "list_sort_by_keys":
 		return 3
 	case "list_sort", "str_words":
@@ -1999,6 +2003,14 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 	case "ref_set":
 		as_ref(args[0]).v = args[1]
 		return UNIT, true
+	case "map_get":
+		v, ok := native_map_get(vm, args[0], args[1])
+		if !ok do fail(vm, "Z0906", "internal: `Map` is not the prelude's")
+		return v, ok
+	case "map_set":
+		v, ok := native_map_set(vm, args[0], args[1], args[2])
+		if !ok do fail(vm, "Z0906", "internal: `Map` is not the prelude's")
+		return v, ok
 	case "ref_swap":
 		r := as_ref(args[0])
 		old := r.v
@@ -2428,6 +2440,10 @@ write_json :: proc(vm: ^VM, b: ^strings.Builder, v: Val) -> bool {
 
 // A value of the schema's type from a JSON tree; on failure, a message with the path.
 decode_as :: proc(vm: ^VM, n: native.Json_Node, sch: ^native.Schema, set: ^native.Schema_Set, path: ^native.Path) -> (Val, string) {
+	// the values being built live in Odin locals until they are returned, and a field default
+	// runs Zlang code that reaches safepoints: no collection meanwhile
+	heap.inhibit += 1
+	defer heap.inhibit -= 1
 	expected :: proc(path: ^native.Path, what: string, n: native.Json_Node) -> string {
 		return fmt.tprintf("at %s: expected %s, found %s", native.path_string(path, context.temp_allocator), what, native.json_kind_name(n))
 	}

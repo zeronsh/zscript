@@ -320,6 +320,13 @@ fi
 for f in tests/sig/*.zl; do
   if [[ "$($ZL sig "$f")" == "$(cat "${f%.zl}.sig")" ]]; then pass=$((pass+1)); echo "PASS $f (sig)"; else fail=$((fail+1)); echo "FAIL $f (sig)"; diff <($ZL sig "$f") "${f%.zl}.sig" | head; fi
 done
+# the collector's roots: every plain run test again with a collection at every safepoint
+# (ZVM_GC_STRESS), in parallel; `-- gc-stress: skip` marks the few too slow for it
+gcfail=$(for t in tests/run/*.zl; do
+  grep -q "^-- run-args\|^-- engines\|^-- expect-\|^-- gc-stress: skip" "$t" && continue
+  [ -f "${t%.zl}.out" ] && echo "$t"
+done | xargs -P "$(nproc 2>/dev/null || echo 4)" -I{} sh -c 'r=$(ZVM_GC_STRESS=1 timeout 120 '"$ZL"' run {} 2>/dev/null </dev/null); [ "$r" = "$(cat $(echo {} | sed "s/\.zl$/.out/"))" ] || echo {}')
+if [[ -z "$gcfail" ]]; then pass=$((pass+1)); echo "PASS run tests under GC stress"; else fail=$((fail+1)); echo "FAIL under GC stress: $gcfail"; fi
 # format strings with arguments never hold a single `{`/`}` (Odin's fmt reads them)
 if python3 tests/fmt_braces.py >/dev/null; then pass=$((pass+1)); echo "PASS format braces"; else fail=$((fail+1)); echo "FAIL format braces"; python3 tests/fmt_braces.py | head -5; fi
 # zl fix never changes behaviour (spec §13.1, register 100): every run test, fixed in place
