@@ -289,6 +289,10 @@ plan_migrations :: proc(vm: ^VM, np: ^Program) -> (pending: [dynamic]Pending_Rec
 // Returns one line per migrated type.
 @(private)
 apply_migrations :: proc(vm: ^VM, pending: []Pending_Rec) -> [dynamic]string {
+	// defaults computed by Zlang code wait in `plan.fill` (not a root) while later ones run:
+	// no collection until every live record has its new fields
+	heap.inhibit += 1
+	defer heap.inhibit -= 1
 	report: [dynamic]string
 	np := vm.p
 	for pr in pending {
