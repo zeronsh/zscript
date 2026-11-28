@@ -1,0 +1,14 @@
+-- A JavaScript habit: JSON.stringify around a value; and stringify around an encode.
+type User
+    name: String
+    age: Int
+end
+
+fn main()
+    u = User({ name: "ann", age: 31 })
+    text = Json.encode(u)
+    other = Json.encode(u)
+    print(text == other)
+    back: User = Json.decode(text)
+    print(back.name)
+end

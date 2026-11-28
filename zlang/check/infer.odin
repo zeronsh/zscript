@@ -1313,6 +1313,16 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 					en := node(s, expected)
 					if (en.kind == .Con && en.name != "Json") || en.kind == .Record do other = "decode"
 				}
+				if key == "Json.stringify" {
+					// `Json.stringify(Json.encode(x))`: `encode` already gives the text, so the
+					// wrapper goes, not the name
+					if is_json_encode_call(v.args[0]) {
+						d := rerr(c, "Z0301", cv.name_span, "`Json.encode` already gives the JSON text; `Json.stringify` would print a `Json` value")
+						diag.with_fix(d, "drop `Json.stringify`", e.span, expr_text(c, v.args[0]), .Machine)
+						e.v = v.args[0].v
+						return infer(c, e, expected)
+					}
+				}
 				if other != "" {
 					d := rerr(c, "Z0301", cv.name_span, other == "encode" ? "`Json.stringify` prints a `Json` value; any other value is written with `Json.encode`" : "`Json.parse` gives a `Json` value; text is read into a type with `Json.decode`")
 					diag.with_fix(d, fmt.tprintf("write `Json.%s`", other), cv.name_span, other, .Machine)
@@ -4155,4 +4165,19 @@ infer_row_combinator :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, fo
 	}
 	e.v = blk
 	return infer(c, e, expected)
+}
+
+// `Json.encode(x)` as written (before or after resolution).
+@(private)
+is_json_encode_call :: proc(e: ^syntax.Expr) -> bool {
+	call, isc := e.v.(syntax.Call_E)
+	if !isc do return false
+	#partial switch cv in call.callee.v {
+	case syntax.Field_E:
+		id, isid := cv.object.v.(syntax.Ident_E)
+		return isid && id.name == "Json" && cv.name == "encode"
+	case syntax.Ident_E:
+		return cv.name == "Json.encode"
+	}
+	return false
 }
