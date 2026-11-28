@@ -142,7 +142,7 @@ host_record :: proc(vm: ^VM, names: []string, vals: []Val) -> Val {
 	copy(order, names)
 	slice.sort(order)
 	r := gc_new(Rec_O, .Rec)
-	r.shape = intern_shape(&vm.p.shapes, order)
+	r.shape = intern_shape(vm.p.shapes, order)
 	r.vals = gc_vals(len(order))
 	for name, i in order {
 		for n, j in names do if n == name do r.vals[i] = vals[j]

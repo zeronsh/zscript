@@ -311,7 +311,7 @@ apply_migrations :: proc(vm: ^VM, pending: []Pending_Rec) -> [dynamic]string {
 		}
 		plan := Rec_Plan{type_name = pr.type_name, old_key = strings.clone(pr.old_key)}
 		heap.perm_mode = true
-		plan.shape = intern_shape(&np.shapes, new_names[:])
+		plan.shape = intern_shape(np.shapes, new_names[:])
 		plan.from = make([]int, len(new_names))
 		plan.fill = make([]Val, len(new_names))
 		added := make([dynamic]string, context.temp_allocator)

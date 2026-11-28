@@ -462,11 +462,24 @@ intern_shape :: proc(sh: ^Shapes, sorted_names: []string) -> ^Shape {
 	defer sync.mutex_unlock(&shapes_lock)
 	key := strings.join(sorted_names, ",", context.temp_allocator)
 	if s, ok := sh.by_key[key]; ok do return s
-	s := new(Shape)
-	s.names = make([]string, len(sorted_names))
-	copy(s.names, sorted_names)
-	sh.by_key[strings.clone(key)] = s
+	// on the heap, whatever the caller allocates with: a shape outlives the generation that
+	// made it, as its records do (register 166)
+	heap_alloc := runtime.heap_allocator()
+	s := new(Shape, heap_alloc)
+	s.names = make([]string, len(sorted_names), heap_alloc)
+	for n, i in sorted_names do s.names[i] = strings.clone(n, heap_alloc)
+	if sh.by_key == nil do sh.by_key = make(map[string]^Shape, 64, heap_alloc)
+	sh.by_key[strings.clone(key, heap_alloc)] = s
 	return s
+}
+
+// The isolate's record shapes, shared by every program (generation) it loads.
+isolate_shapes :: proc() -> ^Shapes {
+	if heap.shape_table == nil {
+		heap.shape_table = new(Shapes, runtime.heap_allocator())
+		heap.shape_table.by_key = make(map[string]^Shape, 64, runtime.heap_allocator())
+	}
+	return heap.shape_table
 }
 
 // Unused import guard for syntax in this file.

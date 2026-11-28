@@ -90,6 +90,7 @@ compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_pre
 	heap.perm_mode = true // constants live forever
 	defer heap.perm_mode = false
 	p := new(Program)
+	p.shapes = isolate_shapes()
 	// this program's constants are listed apart, for reclamation (gc.odin)
 	saved_perms := heap.perms
 	heap.perms = nil
@@ -983,7 +984,7 @@ compile_record :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Record_E, dest: int)
 		for name, i in sorted {
 			for sname, j in src_names do if sname == name do perm[i] = j
 		}
-		desc := Rec_Desc{shape = intern_shape(&f.p.shapes, sorted), perm = perm, names = src_names}
+		desc := Rec_Desc{shape = intern_shape(f.p.shapes, sorted), perm = perm, names = src_names}
 		append(&f.p.recs, desc)
 		emit(f, .NewRec, dest, base, len(f.p.recs) - 1, e.span)
 	} else {

@@ -68,6 +68,7 @@ Heap :: struct {
 	// (values made by old code point to them); each is stored once however often it reloads
 	names:      map[string]string,
 	ctor_infos: map[string]^Ctor_Info,
+	shape_table: ^Shapes, // records' shapes (isolate_shapes)
 }
 
 SMALL_MAX :: 256       // blocks up to this many bytes (header included) go on free lists
@@ -340,7 +341,9 @@ gc_collect :: proc(current: ^VM) {
 		if vm.heap_id != heap.id do continue // another isolate's: its heap is not this one
 		// the code every slot names is in use, and the current generation always is
 		vm.p.reach = gc_epoch
-		for pr in vm.slot_latest do if pr != nil && pr.prog != nil do pr.prog.reach = gc_epoch
+		for pr, si in vm.slot_latest {
+			if pr != nil && pr.prog != nil && si < len(vm.slot_current) && vm.slot_current[si] do pr.prog.reach = gc_epoch
+		}
 		for _, pr in vm.lambda_latest do if pr != nil && pr.prog != nil do pr.prog.reach = gc_epoch
 		top := top_of(vm)
 		// registers above the live window are dead: clear them so they can never be traced later
@@ -500,6 +503,8 @@ reclaim_generations :: proc(vm: ^VM) {
 			i += 1
 			continue
 		}
+		// a removed function's slot still names this code: nothing can call it now
+		for &pr in vm.slot_latest do if pr != nil && pr.prog == prog do pr = nil
 		reclaim_program(prog)
 		ordered_remove(&vm.programs, i)
 	}
@@ -627,6 +632,16 @@ isolate_free :: proc(h: ^Heap, programs: []^Program = nil) {
 	delete(h.ctor_infos)
 	for k in h.names do delete(k, heap_alloc)
 	delete(h.names)
+	if h.shape_table != nil {
+		for k, sh in h.shape_table.by_key {
+			for n in sh.names do delete(n, heap_alloc)
+			delete(sh.names, heap_alloc)
+			free(sh, heap_alloc)
+			delete(k, heap_alloc)
+		}
+		delete(h.shape_table.by_key)
+		free(h.shape_table, heap_alloc)
+	}
 	h^ = {}
 }
 

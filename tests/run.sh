@@ -49,6 +49,8 @@ for f in examples/*.zl; do
 done
 # the language server answers a scripted session (spec §13.7)
 if python3 tests/lsp_session.py >/dev/null 2>&1; then pass=$((pass+1)); echo "PASS zl lsp session"; else fail=$((fail+1)); echo "FAIL zl lsp session"; fi
+# the REPL's memory stays flat over many inputs (registers 165, 166)
+if out=$(python3 tests/repl_memory.py 2>&1); then pass=$((pass+1)); echo "PASS zl repl memory flat"; else fail=$((fail+1)); echo "FAIL zl repl memory: $out"; fi
 # a language server's memory stays flat while a document is edited (register 165)
 if out=$(python3 tests/lsp_memory.py 2>&1); then pass=$((pass+1)); echo "PASS zl lsp memory flat"; else fail=$((fail+1)); echo "FAIL zl lsp memory: $out"; fi
 # record/replay (spec §6.6): a run's host inputs are recorded with --trace and fed back with
@@ -110,6 +112,9 @@ if [[ -x bin/embed_isolates ]]; then
 fi
 if [[ -x bin/embed_reclaim ]]; then
   if [[ "$(bin/embed_reclaim)" == "$(cat examples/embed/reclaim.out)" ]] && [[ "$(ZVM_GC_STRESS=1 bin/embed_reclaim)" == "$(cat examples/embed/reclaim.out)" ]]; then pass=$((pass+1)); echo "PASS embed reclamation of generations"; else fail=$((fail+1)); echo "FAIL embed reclamation"; diff <(bin/embed_reclaim) examples/embed/reclaim.out | head; fi
+fi
+if [[ -x bin/embed_reorder ]]; then
+  if [[ "$(bin/embed_reorder)" == "$(cat examples/embed/reorder.out)" ]] && [[ "$(ZVM_GC_STRESS=1 bin/embed_reorder)" == "$(cat examples/embed/reorder.out)" ]]; then pass=$((pass+1)); echo "PASS embed constructor reorder across reloads"; else fail=$((fail+1)); echo "FAIL embed constructor reorder"; diff <(bin/embed_reorder) examples/embed/reorder.out | head; fi
 fi
 if [[ -x bin/embed_loop ]]; then
   if [[ "$(bin/embed_loop)" == "$(cat examples/embed/loop.out)" ]]; then pass=$((pass+1)); echo "PASS embed host-driven loop"; else fail=$((fail+1)); echo "FAIL embed host-driven loop"; fi

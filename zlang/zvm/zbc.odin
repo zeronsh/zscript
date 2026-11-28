@@ -407,7 +407,7 @@ r_data :: proc(r: ^Reader, p: ^Program, objs: ^[dynamic]Val, depth := 0) -> Val 
 		rec := gc_new(Rec_O, .Rec)
 		slot := len(objs)
 		append(objs, vptr(.Rec, rec))
-		rec.shape = intern_shape(&p.shapes, names)
+		rec.shape = intern_shape(p.shapes, names)
 		rec.vals = gc_vals(len(names))
 		for i in 0 ..< len(names) do rec.vals[i] = r_data(r, p, objs, depth + 1)
 		return objs[slot]
@@ -698,6 +698,7 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 	// (register 166); the Program record stays on the heap, as reclamation marks it
 	heap_alloc := runtime.heap_allocator()
 	p = new(Program, heap_alloc)
+	p.shapes = isolate_shapes()
 	arena := new(virtual.Arena, heap_alloc)
 	if virtual.arena_init_growing(arena) == nil {
 		p.arena = arena
@@ -755,7 +756,7 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 			names := make([dynamic]string, context.temp_allocator)
 			n15 := r_count(&r)
 			for _ in 0 ..< n15 do append(&names, r_str(&r))
-			d.shape = intern_shape(&p.shapes, names[:])
+			d.shape = intern_shape(p.shapes, names[:])
 		}
 		perm := make([dynamic]int)
 		n16 := r_count(&r)
@@ -1160,10 +1161,7 @@ is_shared_stub :: proc(pr: ^Proto) -> bool {
 // an unchanged constructor is the same description in every generation.
 @(private)
 intern_ctor :: proc(read: Ctor_Info) -> ^Ctor_Info {
-	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, "%s|%s|%d|%d", read.name, read.type_name, read.arity, read.tag)
-	for f in read.fields do fmt.sbprintf(&b, "|%s", f)
-	key := strings.to_string(b)
+	key := ctor_key(read)
 	if info, ok := heap.ctor_infos[key]; ok do return info
 	heap_alloc := runtime.heap_allocator()
 	if heap.ctor_infos == nil do heap.ctor_infos = make(map[string]^Ctor_Info, 256, heap_alloc)
@@ -1173,4 +1171,12 @@ intern_ctor :: proc(read: Ctor_Info) -> ^Ctor_Info {
 	copy(info.fields, read.fields) // names: interned already
 	heap.ctor_infos[strings.clone(key, heap_alloc)] = info
 	return info
+}
+
+// The interning key of a constructor description (temporary): its whole identity, tag included.
+ctor_key :: proc(info: Ctor_Info) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, "%s|%s|%d|%d", info.name, info.type_name, info.arity, info.tag)
+	for f in info.fields do fmt.sbprintf(&b, "|%s", f)
+	return strings.to_string(b)
 }

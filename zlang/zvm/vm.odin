@@ -204,6 +204,7 @@ VM :: struct {
 	programs:  [dynamic]^Program, // every generation loaded (old code may still be running)
 	slots:     map[string]int,    // fn key → slot
 	slot_latest: [dynamic]^Proto, // slot → newest code
+	slot_current: [dynamic]bool, // slot → its function is in the current program (a collection root)
 	snapshot_gen: int,            // code from generations before this one never upgrades
 	lambda_latest: map[string]^Proto, // the newest generation's lambda at each site
 	reload_hook: proc(vm: ^VM),  // called between fibers and periodically (hot reload)
@@ -267,6 +268,13 @@ load_slots :: proc(vm: ^VM, p: ^Program) {
 		vm.slot_latest[slot] = pr
 		_ = id
 	}
+	// a function the program no longer has keeps its slot (old code may still call it) but
+	// stops being a root: once nothing runs the generation holding its last code, the
+	// generation goes and the slot is cleared (reclaim_generations), and a call through a
+	// cleared slot runs the caller's own generation's code (resolve_fn)
+	resize(&vm.slot_current, len(vm.slot_latest))
+	for &c in vm.slot_current do c = false
+	for pr in p.fns do vm.slot_current[pr.slot] = true
 }
 
 Reload_Report :: struct {
@@ -296,7 +304,8 @@ reload :: proc(vm: ^VM, np: ^Program) -> Reload_Report {
 	for pr in np.fns {
 		if slot, ok := vm.slots[pr.name]; ok {
 			old := vm.slot_latest[slot]
-			if old.iface != pr.iface do r.signature += 1
+			if old == nil do r.added += 1 // removed, reclaimed, and back
+			else if old.iface != pr.iface do r.signature += 1
 			else if old.body_hash != pr.body_hash do r.updated += 1
 		} else {
 			r.added += 1
@@ -326,7 +335,18 @@ relink_ctors :: proc(prev, np: ^Program) {
 		if !ok do continue
 		old := prev.ctors[id]
 		if old == info || !ctor_same(old, info) do continue
+		// an interned description (register 166) is keyed by its tag too: it moves to the key
+		// of its new tag, which the new program's description had
+		interned := heap.ctor_infos != nil && heap.ctor_infos[ctor_key(old^)] == old
+		if interned {
+			if k, _ := delete_key(&heap.ctor_infos, ctor_key(old^)); k != "" do delete(k, runtime.heap_allocator())
+		}
 		old.tag = info.tag
+		if interned {
+			key := ctor_key(old^)
+			if _, has := heap.ctor_infos[key]; has do heap.ctor_infos[key] = old
+			else do heap.ctor_infos[strings.clone(key, runtime.heap_allocator())] = old
+		}
 		np.ctors[i] = old
 	}
 }
@@ -356,7 +376,7 @@ resolve_lambda :: #force_inline proc(vm: ^VM, pr: ^Proto) -> ^Proto {
 @(private)
 resolve_fn :: #force_inline proc(vm: ^VM, pr: ^Proto) -> ^Proto {
 	latest := vm.slot_latest[pr.slot]
-	if latest.iface == pr.iface && pr.prog.gen >= vm.snapshot_gen do return latest
+	if latest != nil && latest.iface == pr.iface && pr.prog.gen >= vm.snapshot_gen do return latest
 	return pr
 }
 
@@ -417,6 +437,7 @@ vm_init :: proc(vm: ^VM, p: ^Program, slots_of: ^VM = nil) {
 		// renumbered, and calls resolve to the same generation
 		vm.slots = slots_of.slots
 		vm.slot_latest = slots_of.slot_latest
+		vm.slot_current = slots_of.slot_current
 		vm.lambda_latest = slots_of.lambda_latest
 		vm.snapshot_gen = slots_of.snapshot_gen
 		append(&vm.programs, p)
@@ -1282,7 +1303,7 @@ update_record :: proc(p: ^Program, base: ^Rec_O, d: ^Rec_Desc, vals: []Val) -> V
 	sorted := make([]string, len(names), context.temp_allocator)
 	for k, i in idx do sorted[i] = names[k]
 	r := gc_new(Rec_O, .Rec)
-	r.shape = intern_shape(&p.shapes, sorted)
+	r.shape = intern_shape(p.shapes, sorted)
 	r.vals = gc_vals(len(names))
 	for k, i in idx do r.vals[i] = out[k]
 	return vptr(.Rec, r)
@@ -2518,7 +2539,7 @@ decode_as :: proc(vm: ^VM, n: native.Json_Node, sch: ^native.Schema, set: ^nativ
 		copy(sorted, names)
 		slice.sort(sorted)
 		r := gc_new(Rec_O, .Rec)
-		r.shape = intern_shape(&vm.p.shapes, sorted)
+		r.shape = intern_shape(vm.p.shapes, sorted)
 		r.vals = gc_vals(len(sorted))
 		for name, i in sorted {
 			idx, _ := strconv.parse_int(name[1:])
@@ -2532,7 +2553,7 @@ decode_as :: proc(vm: ^VM, n: native.Json_Node, sch: ^native.Schema, set: ^nativ
 	case .Record:
 		if n.kind != .Obj do return UNIT, expected(path, "an object", n)
 		r := gc_new(Rec_O, .Rec)
-		r.shape = intern_shape(&vm.p.shapes, sch.names[:])
+		r.shape = intern_shape(vm.p.shapes, sch.names[:])
 		r.vals = gc_vals(len(sch.names))
 		for name, i in sch.names {
 			x, present := native.json_member(n, name)

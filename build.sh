@@ -27,4 +27,5 @@ if command -v "${CC:-cc}" >/dev/null 2>&1; then
   "${CC:-cc}" -Iinclude examples/embed/rt_only.c -Lbin -lzlrt -Wl,-rpath,'$ORIGIN' -o bin/embed_rt_only
   "${CC:-cc}" -Iinclude examples/embed/isolates.c -Lbin -lzl -Wl,-rpath,'$ORIGIN' -o bin/embed_isolates
   "${CC:-cc}" -Iinclude examples/embed/reclaim.c -Lbin -lzl -Wl,-rpath,'$ORIGIN' -o bin/embed_reclaim
+  "${CC:-cc}" -Iinclude examples/embed/reorder.c -Lbin -lzl -Wl,-rpath,'$ORIGIN' -o bin/embed_reorder
 fi

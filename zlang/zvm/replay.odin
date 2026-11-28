@@ -230,7 +230,7 @@ decode_val :: proc(vm: ^VM, j: json.Value) -> (Val, bool) {
 		for k in fo do append(&names, k)
 		slice.sort(names[:])
 		r := gc_new(Rec_O, .Rec)
-		r.shape = intern_shape(&vm.p.shapes, names[:])
+		r.shape = intern_shape(vm.p.shapes, names[:])
 		r.vals = gc_vals(len(names))
 		for name, i in names {
 			v, okv := decode_val(vm, fo[name])

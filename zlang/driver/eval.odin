@@ -51,6 +51,14 @@ eval_compile_impl :: proc(source, name: string) -> (id: int, diagnostics: string
 		free_session(s)
 		return -1, strings.to_string(b)
 	}
+	// the module is an isolate, a heap of its own (as each embedding VM is): its values, its
+	// garbage and the names and constructor descriptions its program interns stay apart from
+	// the program that evaluated it (register 166)
+	vm := new(zvm.VM)
+	vm.isolated = true
+	vm.own_heap = zvm.isolate_new()
+	saved, swapped := zvm.isolate_enter(vm)
+	defer zvm.isolate_leave(vm, saved, swapped)
 	// the session stays while the module is open (calls decode arguments by its types); the
 	// program is detached from it all the same, and both go at close
 	p, _, msg := compile_detached(s, nil)
@@ -58,7 +66,6 @@ eval_compile_impl :: proc(source, name: string) -> (id: int, diagnostics: string
 		free_session(s)
 		return -1, msg
 	}
-	vm := new(zvm.VM)
 	zvm.vm_init(vm, p)
 	append(&modules_eval, Eval_Module{session = s, vm = vm})
 	return len(modules_eval) - 1, ""
@@ -68,6 +75,8 @@ eval_compile_impl :: proc(source, name: string) -> (id: int, diagnostics: string
 eval_call_impl :: proc(id: int, fn_name: string, args_json: string) -> (result_json: string, failure: int, msg: string) {
 	if id < 0 || id >= len(modules_eval) || modules_eval[id].closed do return "", 3, "the module is closed"
 	m := &modules_eval[id]
+	saved, swapped := zvm.isolate_enter(m.vm)
+	defer zvm.isolate_leave(m.vm, saved, swapped)
 	c := &m.session.checker
 	g, found := c.globals[fn_name]
 	if !found || g.kind != .Fn || g.file != m.session.user do return "", 1, fn_name
@@ -101,7 +110,9 @@ eval_call_impl :: proc(id: int, fn_name: string, args_json: string) -> (result_j
 eval_close_impl :: proc(id: int) {
 	if id < 0 || id >= len(modules_eval) || modules_eval[id].closed do return
 	m := &modules_eval[id]
+	saved, swapped := zvm.isolate_enter(m.vm)
 	zvm.vm_destroy(m.vm)
+	zvm.isolate_leave(m.vm, saved, swapped)
 	free_session(m.session)
 	m.session = nil
 	m.closed = true
