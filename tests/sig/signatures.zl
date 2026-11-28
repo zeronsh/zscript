@@ -1,0 +1,43 @@
+-- `zl sig` (spec §13): what agents read to learn a program. Higher-order functions show the
+-- parameter's own result (`f: (a) -> b`); only a function's own unconstrained result is
+-- `Never` (it can only diverge); effect rows print in label order.
+type ParseError
+    Empty
+    BadDigit(String)
+end
+
+fn twice(f)
+    f()
+    f()
+end
+
+fn apply(f, x)
+    f(x)
+end
+
+fn compose(f, g)
+    x => g(f(x))
+end
+
+fn stop(message: String)
+    panic(message)
+end
+
+fn digit(s: String)
+    if s == "" then fail(Empty) end
+    match s.toInt() with
+        Some(n) then n
+        None then fail(BadDigit(s))
+    end
+end
+
+fn chatty(n: Int)
+    Async.sleep(n.ms())
+    print("slept {n}")
+    Stderr.print("done")
+    n
+end
+
+fn main()
+    print(twice(() => 1))
+end

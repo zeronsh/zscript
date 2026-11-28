@@ -116,6 +116,10 @@ write_row :: proc(b: ^strings.Builder, s: ^Store, r: Type_Id, n: ^Namer, braces:
 	if braces do strings.write_string(b, is_record ? (first ? "}" : " }") : "}")
 }
 
+// How many function types `write_type` is inside (the `Never` rule applies at depth 0).
+@(private = "file")
+fun_depth: int
+
 // The store `write_row`'s sort reads (a sort comparator can't capture).
 @(private = "file")
 cur_store: ^Store
@@ -215,15 +219,20 @@ write_type :: proc(b: ^strings.Builder, s: ^Store, t: Type_Id, n: ^Namer) {
 			strings.write_byte(b, '>')
 		}
 	case .Fun:
+		outermost := fun_depth == 0
+		fun_depth += 1
+		defer fun_depth -= 1
 		strings.write_byte(b, '(')
 		for a, i in nd.args {
 			if i > 0 do strings.write_string(b, ", ")
 			write_type(b, s, a, n)
 		}
 		strings.write_string(b, ") -> ")
-		// a generic result that occurs nowhere else can only be "returned" by diverging
+		// a generic result that occurs nowhere else can only be "returned" by diverging; that
+		// holds for the function itself, not for a function it takes (`f: (a) -> b`), whose
+		// result its caller chooses
 		rn := s.nodes[resolve(s, nd.a)]
-		if rn.kind == .Var && rn.level == GENERIC && !rn.is_row && !occurs_in_params(s, resolve(s, nd.a), nd.args, nd.b) {
+		if outermost && rn.kind == .Var && rn.level == GENERIC && !rn.is_row && !occurs_in_params(s, resolve(s, nd.a), nd.args, nd.b) {
 			strings.write_string(b, "Never")
 		} else {
 			write_type(b, s, nd.a, n)

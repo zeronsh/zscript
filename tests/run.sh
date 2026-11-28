@@ -316,6 +316,10 @@ if [[ -n "${ODIN:-}" ]] || command -v odin >/dev/null 2>&1; then
   oc="${ODIN:-odin}"
   if "$oc" check zlang/cli -target:darwin_arm64 >/dev/null 2>&1 && "$oc" check zlang/cli -target:freebsd_amd64 >/dev/null 2>&1; then pass=$((pass+1)); echo "PASS macOS and FreeBSD type-check"; else fail=$((fail+1)); echo "FAIL macOS/FreeBSD type-check (odin check zlang/cli -target:darwin_arm64)"; fi
 fi
+# signatures (spec §13): `zl sig` against golden files, what agents read to learn a program
+for f in tests/sig/*.zl; do
+  if [[ "$($ZL sig "$f")" == "$(cat "${f%.zl}.sig")" ]]; then pass=$((pass+1)); echo "PASS $f (sig)"; else fail=$((fail+1)); echo "FAIL $f (sig)"; diff <($ZL sig "$f") "${f%.zl}.sig" | head; fi
+done
 # format strings with arguments never hold a single `{`/`}` (Odin's fmt reads them)
 if python3 tests/fmt_braces.py >/dev/null; then pass=$((pass+1)); echo "PASS format braces"; else fail=$((fail+1)); echo "FAIL format braces"; python3 tests/fmt_braces.py | head -5; fi
 # zl fix never changes behaviour (spec §13.1, register 100): every run test, fixed in place
