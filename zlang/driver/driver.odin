@@ -12,6 +12,8 @@ import "core:path/filepath"
 import "core:strings"
 
 PRELUDE :: #load("../../std/prelude.zl", string)
+// check.prelude_text_hash(PRELUDE), at compile time: which prelude the generated tables match
+PRELUDE_HASH :: #hash(PRELUDE, "fnv64a")
 
 
 Session :: struct {
@@ -51,7 +53,13 @@ load_text_extra :: proc(path, text: string, json: bool, host_effects: []string, 
 	pf := diag.add_source(&s.sink, "<prelude>", PRELUDE)
 	s.sink.current = pf
 	pm := new(syntax.Module)
-	pm^ = syntax.parse_module(PRELUDE, &s.sink, pf)
+	diag.phase("start")
+	// the prelude's function bodies are parsed when the program reaches them (register 163),
+	// unless every one will be inferred anyway
+	lazy: []i32
+	if !check.infer_everything && len(check.PRELUDE_BODIES) > 0 && check.PRELUDE_GRAPH_HASH == PRELUDE_HASH do lazy = check.PRELUDE_BODIES[:]
+	pm^ = syntax.parse_module(PRELUDE, &s.sink, pf, lazy)
+	diag.phase("parse prelude")
 	append(&s.modules, pm)
 	// native extensions' descriptors: their effects, declared for the program (spec §20.4)
 	for e in natives {
@@ -66,6 +74,7 @@ load_text_extra :: proc(path, text: string, json: bool, host_effects: []string, 
 	s.sink.current = s.user
 	um := new(syntax.Module)
 	um^ = syntax.parse_module(text, &s.sink, s.user)
+	diag.phase("parse program")
 	loading := make(map[string]bool)
 	loaded := make(map[string]string) // absolute path → module prefix
 	load_imports(s, um, path, &loading, &loaded)
@@ -77,6 +86,7 @@ load_text_extra :: proc(path, text: string, json: bool, host_effects: []string, 
 	for h in host_effects do append(&roots, h)
 	s.checker.root_effects = roots[:]
 	check.check_program(&s.checker, s.modules[:], s.user)
+	diag.phase("check (rest)")
 	if s.checker.lazy_miss && !check.infer_everything {
 		// the program reached prelude code the reachability pass left out (register 161):
 		// check it again, inferring the whole prelude (correct, and as slow as before)

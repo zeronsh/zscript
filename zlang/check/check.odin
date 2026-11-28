@@ -1005,6 +1005,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 	for d in c.sink.diags {
 		if d.severity == .Error && len(d.code) >= 3 && d.code[:3] == "Z01" do c.syntax_broken[d.file] = true
 	}
+	diag.phase("check: setup")
 	for m in modules do synthesize_defaults(m)
 	for m in modules do synthesize_distinct_ops(c, m)
 	shadow_prelude_types(c, modules)
@@ -1013,6 +1014,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 	for m in modules do resolve_type_decls(c, m)
 	for m in modules do resolve_effect_decls(c, m)
 	resolve_abilities(c)
+	diag.phase("check: declarations")
 
 	// Dependency graph over fns, handlers and top-level values → SCCs in dependency order.
 	nodes: [dynamic]Dep_Node
@@ -1042,6 +1044,12 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 	}
 	// the prelude's resolved call graph (register 160), unless the program renames some of it
 	use_graph := len(c.prelude_shadowed) == 0 && len(c.prelude_types) == 0
+	// deferred prelude bodies (register 163): the syntactic graph, tests and whole-prelude
+	// checks read them all
+	if !use_graph || infer_everything || len(c.tests) > 0 {
+		for m in modules do if m.file == 0 do syntax.ensure_bodies(m)
+	}
+	edge_cache := make(map[Ref_Key]Ref_Edges, 256, context.temp_allocator)
 	for &n in nodes {
 		if use_graph && n.file == 0 {
 			if deps, ok := prelude_graph_edges(c, n.key); ok {
@@ -1090,67 +1098,19 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 		ref_list := make([dynamic]string, 0, len(refs), context.temp_allocator)
 		for r in refs do append(&ref_list, r)
 		slice.sort(ref_list[:])
-		// a value of a type with its own `close` may be closed here (linear.odin inserts the
-		// call): `T.close` must be inferred first. A mention of `T` or `T.f` stands for it.
+		// what a reference depends on is the same for every node of a file that mentions it
+		// (a method name reaches each of its owners), so it is computed once per file and name
 		for r in ref_list {
-			owner := r
-			if dot := strings.index_byte(r, '.'); dot > 0 do owner = r[:dot]
-			if len(owner) > 0 && owner[0] >= 'A' && owner[0] <= 'Z' {
-				if j, ok := index[fmt.tprintf("%s.close", owner)]; ok && n.key != fmt.tprintf("%s.close", owner) do append(&n.edges, j)
-			}
+			re := ref_edges_cached(c, &edge_cache, index, n.file, r)
+			if re.close >= 0 && re.close != n_index(index, n.key) do append(&n.edges, re.close)
 		}
-		for r0 in ref_list {
-			r := r0
-			is_method := len(r) > 1 && r[0] == '.'
-			if is_method do r = r[1:]
-			if is_method {
-				if owners, ok := c.owned_fns[r]; ok {
-					for o in owners {
-						if j, ok2 := index[fmt.tprintf("%s.%s", o, r)]; ok2 do append(&n.edges, j)
-					}
-				}
-			}
-			if j, ok := index[fmt.tprintf("%s%s", c.file_prefix[n.file], r)]; ok do append(&n.edges, j)
-			for _, prefix in c.aliases[n.file] {
-				if j, ok := index[fmt.tprintf("%s%s", prefix, r)]; ok do append(&n.edges, j)
-			}
-			if j, ok := index[r]; ok && !(n.file == 0 && r in c.prelude_shadowed) do append(&n.edges, j)
-			if n.file == 0 {
-				if nk, shadowed := c.prelude_shadowed[r]; shadowed {
-					if j, ok := index[nk]; ok do append(&n.edges, j)
-				}
-			}
-			if ti, ok := c.types[r]; ok && ti.is_record && ti.decl != nil {
-				for f in ti.decl.fields {
-					if f.default == nil do continue
-					if j, ok2 := index[default_key(r, f.name)]; ok2 do append(&n.edges, j)
-				}
-			}
-			// a call may build the callee's options record from named arguments (or leave it
-			// out), which uses that record type's defaults (elaborate_options)
-			cands := make([dynamic]string, context.temp_allocator)
-			append(&cands, r, fmt.tprintf("%s%s", c.file_prefix[n.file], r))
-			if is_method {
-				// `Process.run(…)` is collected as the method `.run`: its owners' options too
-				if owners, ok := c.owned_fns[r]; ok do for o in owners do append(&cands, fmt.tprintf("%s.%s", o, r))
-			}
-			for key in cands {
-				g, isg := c.globals[key]
-				if !isg || g.kind != .Fn || g.fn_decl == nil || len(g.fn_decl.params) == 0 do continue
-				ann := g.fn_decl.params[len(g.fn_decl.params) - 1].ann
-				if ann == nil do continue
-				nt, isn := ann.v.(syntax.Named_T)
-				if !isn do continue
-				if ti, ok := c.types[nt.name]; ok && ti.is_record && ti.decl != nil {
-					for f in ti.decl.fields {
-						if f.default == nil do continue
-						if j, ok2 := index[default_key(nt.name, f.name)]; ok2 do append(&n.edges, j)
-					}
-				}
-			}
+		for r in ref_list {
+			re := ref_edges_cached(c, &edge_cache, index, n.file, r)
+			append(&n.edges, ..re.edges)
 		}
 	}
 	key_ui_cells(c)
+	diag.phase("check: dependency graph")
 	// Only the prelude the program can reach is inferred (register 161): the program's own
 	// declarations are roots, and so are the instances printing and comparison call implicitly
 	// and `ensure`, which the ownership pass inserts. The rest is compiled as stubs. With tests,
@@ -1179,12 +1139,24 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 			}
 		}
 		for n, i in nodes do if !reach[i] do c.skipped[n.key] = true
+		// and only what is reached is parsed
+		for m in modules {
+			if m.file != 0 do continue
+			for item in m.items {
+				fd, isf := item.(^syntax.Fn_Decl)
+				if !isf || fd.lazy == nil do continue
+				key := fd.owner != "" ? fmt.tprintf("%s.%s", fd.owner, fd.name) : fmt.tprintf("%s%s", c.file_prefix[0], fd.name)
+				if !(key in c.skipped) do syntax.ensure_body(fd)
+			}
+		}
 	}
 	sccs := tarjan(nodes[:])
+	diag.phasef("check: reach (%d of %d)", len(nodes) - len(c.skipped), len(nodes))
 	for scc in sccs {
 		if nodes[scc[0]].key in c.skipped do continue // a component is reached whole or not at all
 		infer_scc(c, nodes[:], scc[:])
 	}
+	diag.phase("check: inference")
 	// what inference resolved must all have been inferred: otherwise the roots missed a way in
 	// (a rewrite into a prelude function, say), and the driver checks again with everything
 	if len(c.skipped) > 0 && !c.lazy_miss {
@@ -1210,6 +1182,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 		}
 	}
 	if c.lazy_miss do return
+	diag.phase("check: lazy scan")
 	check_instances(c)
 	if c.sink.error_count == 0 do check_attributes(c, modules)
 
@@ -1242,10 +1215,12 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 		}
 	}
 
+	diag.phase("check: instances, tests")
 	if c.sink.error_count == 0 {
 		run_escape(c, modules)
 		check_resource_captures(c)
 	}
+	diag.phase("check: escape")
 	if c.sink.error_count == 0 {
 		for m in modules {
 			if m.file == 0 do continue // the prelude may use builtins directly
@@ -1253,6 +1228,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 		}
 	}
 
+	diag.phase("check: lints")
 	c.sink.current = c.user_file
 	if g, ok := c.globals["main"]; ok && g.kind == .Fn && g.file == user_file {
 		fnode := node(&c.s, g.ty)
@@ -1447,6 +1423,99 @@ tarjan :: proc(nodes: []Dep_Node) -> [dynamic][dynamic]int {
 	for i in 0 ..< len(nodes) {
 		if !nodes[i].visited do strong(i, nodes, &stack, &counter, &out)
 	}
+	return out
+}
+
+Ref_Key :: struct {
+	file: int,
+	ref:  string,
+}
+
+// The edges a reference `r` (collected by collect_expr: a name, or `.method`) adds from a node
+// of `file`: `close`, the `T.close` a value of its type may be closed with (-1: none), and the
+// rest, in a fixed order.
+Ref_Edges :: struct {
+	close: int,
+	edges: []int,
+}
+
+@(private)
+n_index :: proc(index: map[string]int, key: string) -> int {
+	if j, ok := index[key]; ok do return j
+	return -1
+}
+
+@(private)
+ref_edges_cached :: proc(c: ^Checker, cache: ^map[Ref_Key]Ref_Edges, index: map[string]int, file: int, r: string) -> Ref_Edges {
+	k := Ref_Key{file, r}
+	if re, ok := cache[k]; ok do return re
+	re := ref_edges(c, index, file, r)
+	cache[k] = re
+	return re
+}
+
+@(private)
+ref_edges :: proc(c: ^Checker, index: map[string]int, file: int, r0: string) -> Ref_Edges {
+	out := Ref_Edges{close = -1}
+	edges := make([dynamic]int, context.temp_allocator)
+	// a value of a type with its own `close` may be closed here (linear.odin inserts the
+	// call): `T.close` must be inferred first. A mention of `T` or `T.f` stands for it.
+	{
+		owner := r0
+		if dot := strings.index_byte(r0, '.'); dot > 0 do owner = r0[:dot]
+		if len(owner) > 0 && owner[0] >= 'A' && owner[0] <= 'Z' {
+			if j, ok := index[fmt.tprintf("%s.close", owner)]; ok do out.close = j
+		}
+	}
+	r := r0
+	is_method := len(r) > 1 && r[0] == '.'
+	if is_method do r = r[1:]
+	if is_method {
+		if owners, ok := c.owned_fns[r]; ok {
+			for o in owners {
+				if j, ok2 := index[fmt.tprintf("%s.%s", o, r)]; ok2 do append(&edges, j)
+			}
+		}
+	}
+	if j, ok := index[fmt.tprintf("%s%s", c.file_prefix[file], r)]; ok do append(&edges, j)
+	for _, prefix in c.aliases[file] {
+		if j, ok := index[fmt.tprintf("%s%s", prefix, r)]; ok do append(&edges, j)
+	}
+	if j, ok := index[r]; ok && !(file == 0 && r in c.prelude_shadowed) do append(&edges, j)
+	if file == 0 {
+		if nk, shadowed := c.prelude_shadowed[r]; shadowed {
+			if j, ok := index[nk]; ok do append(&edges, j)
+		}
+	}
+	if ti, ok := c.types[r]; ok && ti.is_record && ti.decl != nil {
+		for f in ti.decl.fields {
+			if f.default == nil do continue
+			if j, ok2 := index[default_key(r, f.name)]; ok2 do append(&edges, j)
+		}
+	}
+	// a call may build the callee's options record from named arguments (or leave it
+	// out), which uses that record type's defaults (elaborate_options)
+	cands := make([dynamic]string, context.temp_allocator)
+	append(&cands, r, fmt.tprintf("%s%s", c.file_prefix[file], r))
+	if is_method {
+		// `Process.run(…)` is collected as the method `.run`: its owners' options too
+		if owners, ok := c.owned_fns[r]; ok do for o in owners do append(&cands, fmt.tprintf("%s.%s", o, r))
+	}
+	for key in cands {
+		g, isg := c.globals[key]
+		if !isg || g.kind != .Fn || g.fn_decl == nil || len(g.fn_decl.params) == 0 do continue
+		ann := g.fn_decl.params[len(g.fn_decl.params) - 1].ann
+		if ann == nil do continue
+		nt, isn := ann.v.(syntax.Named_T)
+		if !isn do continue
+		if ti, ok := c.types[nt.name]; ok && ti.is_record && ti.decl != nil {
+			for f in ti.decl.fields {
+				if f.default == nil do continue
+				if j, ok2 := index[default_key(nt.name, f.name)]; ok2 do append(&edges, j)
+			}
+		}
+	}
+	out.edges = edges[:]
 	return out
 }
 

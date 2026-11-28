@@ -63,12 +63,23 @@ Parser :: struct {
 	switch_breaks: [dynamic]Span, // `break`s dropped from that body (the rewrite deletes them)
 	clause_cut:           bool, // that body was ended by the next clause's header (missing `end`)
 	clause_start:         u32,  // where the clause being parsed starts (a one-line clause ends with its line)
+	// deferred bodies (register 163): the top-level functions' body ranges, as (first token,
+	// `end` token) pairs sorted by the first; set only for the prelude, whose ranges were
+	// recorded when its call graph was generated
+	lazy_table: []i32,
+	lazy_src:   ^Lazy_Src,
 }
 
-parse_module :: proc(src: string, sink: ^diag.Sink, file: int) -> Module {
+parse_module :: proc(src: string, sink: ^diag.Sink, file: int, lazy: []i32 = nil) -> Module {
 	p := Parser{src = src, sink = sink}
 	p.toks = lex(src, sink)
-	m := Module{file = file}
+	if len(lazy) > 0 {
+		p.lazy_table = lazy
+		p.lazy_src = new(Lazy_Src)
+		p.lazy_src^ = Lazy_Src{src = src, sink = sink}
+	}
+	m := Module{file = file, toks_lexed = len(p.toks)}
+
 	for {
 		skip_nl(&p)
 		if at(&p, .EOF) do break
@@ -78,6 +89,9 @@ parse_module :: proc(src: string, sink: ^diag.Sink, file: int) -> Module {
 		clear(&p.extra_items)
 		if p.pos == before do advance(&p) // guarantee progress
 	}
+	m.toks_parsed = len(p.toks)
+	m.parsed_items = len(m.items)
+	if p.lazy_src != nil do p.lazy_src.toks = p.toks
 	return m
 }
 
@@ -538,11 +552,23 @@ parse_fn :: proc(p: ^Parser, local: bool) -> ^Fn_Decl {
 		_ = d
 		brace_diag = len(p.sink.diags) - 1
 	}
+	body_lo := p.pos
+	if p.lazy_src != nil && p.block_depth == 0 && !brace_body {
+		// a prelude function: its body is parsed when the program reaches it (ensure_body)
+		if hi, ok := lazy_lookup(p.lazy_table, body_lo); ok && hi < len(p.toks) && p.toks[hi].kind == .End {
+			f.lazy, f.lazy_lo, f.lazy_hi = p.lazy_src, i32(body_lo), i32(hi)
+			p.pos = hi
+			end_tok := advance(p)
+			f.span = diag.span_join(start.span, end_tok.span)
+			return f
+		}
+	}
 	p.fn_body = true
 	sites_before := len(p.return_sites)
 	f.body = parse_block(p, brace_body ? {.End, .RBrace} : {.End})
 	early_returns(p, f, sites_before)
 	end_tok: Token
+	if !brace_body && at(p, .End) do f.lazy_lo, f.lazy_hi = i32(body_lo), i32(p.pos)
 	if brace_body && at(p, .RBrace) {
 		end_tok = advance(p)
 		lo := open_brace.span.lo
@@ -6542,4 +6568,34 @@ pattern_binding_ahead :: proc(p: ^Parser) -> bool {
 		}
 	}
 	return false
+}
+
+@(private)
+lazy_lookup :: proc(table: []i32, lo: int) -> (int, bool) {
+	a, b := 0, len(table) / 2
+	for a < b {
+		m := (a + b) / 2
+		if int(table[2 * m]) < lo do a = m + 1
+		else do b = m
+	}
+	if a < len(table) / 2 && int(table[2 * a]) == lo do return int(table[2 * a + 1]), true
+	return 0, false
+}
+
+// Parses a deferred prelude body (register 163), as parse_fn would have.
+ensure_body :: proc(f: ^Fn_Decl) {
+	if f == nil || f.lazy == nil do return
+	ls := f.lazy
+	f.lazy = nil
+	p := Parser{src = ls.src, sink = ls.sink, toks = ls.toks, pos = int(f.lazy_lo)}
+	p.fn_ret = f.ret_ann != nil ? p.src[f.ret_ann.span.lo:f.ret_ann.span.hi] : ""
+	p.fn_body = true
+	f.body = parse_block(&p, {.End})
+	early_returns(&p, f, 0)
+	assert(p.pos == int(f.lazy_hi), "a deferred prelude body ended somewhere other than its recorded `end`")
+}
+
+// Parses every deferred body of a module.
+ensure_bodies :: proc(m: ^Module) {
+	for item in m.items do if fd, ok := item.(^Fn_Decl); ok do ensure_body(fd)
 }

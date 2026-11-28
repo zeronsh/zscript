@@ -118,6 +118,7 @@ shadow_prelude_types :: proc(c: ^Checker, modules: []^syntax.Module) {
 	}
 	if len(ren) == 0 do return
 	c.prelude_types = ren
+	syntax.ensure_bodies(modules[0]) // every body is renamed (and read by the syntactic graph)
 	r := Renamer{ren = ren}
 	r_module(&r, modules[0])
 }

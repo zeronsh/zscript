@@ -113,6 +113,7 @@ t0_instance :: proc(a, b: Value, which: string, nargs: int) -> (Value, bool) {
 	env.file = m.file_of[decl]
 	env_define(env, decl.params[0].name, a)
 	if nargs == 2 do env_define(env, decl.params[1].name, b)
+	syntax.ensure_body(decl) // a prelude body not parsed yet (register 163)
 	return run(m, decl.body, env, nil)
 }
 
@@ -323,6 +324,7 @@ call_main :: proc(m: ^Machine, name: string) -> (Value, bool) {
 	env := new_env(m, m.globals, m.root_caps)
 	env.file = m.file_of[decl]
 	env.fn_name = name
+	syntax.ensure_body(decl) // a prelude body not parsed yet (register 163)
 	return run_main_fiber(m, decl.body, env)
 }
 
@@ -878,6 +880,7 @@ call_decl :: proc(m: ^Machine, st: ^State, decl: ^syntax.Fn_Decl, args: []Value,
 	fenv.fn_name = decl.owner != "" ? fmt.tprintf("%s.%s", decl.owner, decl.name) : decl.name
 	if site != nil do fenv.call_span = site.span
 	for p, i in decl.params do env_define(fenv, p.name, args[i])
+	syntax.ensure_body(decl) // a prelude body not parsed yet (register 163)
 	go(st, decl.body, fenv, k)
 }
 
@@ -965,6 +968,7 @@ call_value_sync :: proc(m: ^Machine, f: Value, args: []Value) -> (Value, bool) {
 		fenv := new_env(m, m.globals, fv.caps, len(fv.decl.params))
 		fenv.file = m.file_of[fv.decl]
 		for p, i in fv.decl.params do env_define(fenv, p.name, i < len(args) ? args[i] : Unit_V{})
+		syntax.ensure_body(fv.decl) // a prelude body not parsed yet (register 163)
 		return run(m, fv.decl.body, fenv, nil)
 	}
 	return nil, false
@@ -978,6 +982,7 @@ run_cleanup_value :: proc(m: ^Machine, cl: Value) {
 	case .Lambda:
 		run(m, fv.lambda.body, new_env(m, fv.env, fv.caps, 0), nil)
 	case .Global:
+		syntax.ensure_body(fv.decl) // a prelude body not parsed yet (register 163)
 		run(m, fv.decl.body, new_env(m, m.globals, fv.caps, 0), nil)
 	}
 }

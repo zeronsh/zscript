@@ -1,5 +1,7 @@
 package syntax
 
+import "../diag"
+
 // Bootstrap AST. The production front end (spec §7.3) uses a flat post-order node array;
 // this pointer tree exists to validate semantics end to end through the T0 oracle, and
 // is deliberately simple. Fields marked (checker) are filled during inference.
@@ -350,6 +352,19 @@ Fn_Decl :: struct {
 	is_local:  bool,
 	captured:  [dynamic]string, // (checker) local fns: effects captured from the enclosing scope
 	first:     bool,            // (escape pass) local fn value escapes
+	// a prelude function's body, not parsed yet (register 163): its tokens are `lazy_lo` up to
+	// the `end` at `lazy_hi`; `ensure_body` parses it. Parsed bodies keep the range they came
+	// from (the generator records it).
+	lazy:      ^Lazy_Src,
+	lazy_lo:   i32,
+	lazy_hi:   i32,
+}
+
+// The source a deferred body is parsed from.
+Lazy_Src :: struct {
+	src:  string,
+	toks: [dynamic]Token,
+	sink: ^diag.Sink,
 }
 
 Ctor_Decl :: struct {
@@ -436,6 +451,10 @@ Item :: union {
 Module :: struct {
 	file:  int,
 	items: [dynamic]Item,
+	// tokens after parsing, and as lexed: they differ only when recovery from a foreign idiom
+	// inserted or removed some, which would move deferred bodies' ranges (register 163)
+	toks_parsed, toks_lexed: int,
+	parsed_items: int, // items from the source; the checker appends synthesized ones after
 }
 
 new_expr :: proc(span: Span, v: Expr_V) -> ^Expr {

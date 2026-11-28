@@ -265,6 +265,9 @@ main :: proc() {
 		}
 		if a == "--prelude" {
 			sig_prelude = true
+			// the standard library's every signature, not only what this program reaches
+			// (register 161 infers only that)
+			check.infer_everything = true
 			continue
 		}
 		if (a == "-o" || a == "--out") && i + 1 < len(args) {
@@ -415,7 +418,11 @@ main :: proc() {
 			fmt.println(ok ? "current" : "stale: run tools/gen_prelude_graph.sh")
 			os.exit(ok ? 0 : 1)
 		}
-		fmt.eprintln("usage: zl internal prelude-graph | prelude-graph-current")
+		if len(positional) >= 1 && positional[0] == "prelude-bodies" {
+			// every deferred prelude body (register 163) parses to what an eager parse gives
+			os.exit(check_prelude_bodies())
+		}
+		fmt.eprintln("usage: zl internal prelude-graph | prelude-graph-current | prelude-bodies")
 		os.exit(2)
 	case "version", "--version":
 		fmt.println("zl", VERSION)
@@ -1452,4 +1459,55 @@ parse_size :: proc(text: string) -> int {
 	if mult > 1 do txt = txt[:len(txt) - 1]
 	v, _ := strconv.parse_i64(txt)
 	return int(v * mult)
+}
+
+// `zl internal prelude-bodies`: parses the prelude eagerly and with its bodies deferred, forces
+// every deferred body, and compares each function (its span and its body's every node).
+check_prelude_bodies :: proc() -> int {
+	sink_a, sink_b: diag.Sink
+	diag.add_source(&sink_a, "<prelude>", driver.PRELUDE)
+	diag.add_source(&sink_b, "<prelude>", driver.PRELUDE)
+	eager := syntax.parse_module(driver.PRELUDE, &sink_a, 0)
+	lazy := syntax.parse_module(driver.PRELUDE, &sink_b, 0, check.PRELUDE_BODIES[:])
+	if driver.PRELUDE_HASH != check.PRELUDE_GRAPH_HASH {
+		fmt.eprintln("stale: run tools/gen_prelude_graph.sh")
+		return 1
+	}
+	if len(eager.items) != len(lazy.items) {
+		fmt.eprintf("%d items eagerly, %d deferred\n", len(eager.items), len(lazy.items))
+		return 1
+	}
+	Print :: struct {
+		h: u64,
+		n: int,
+	}
+	print_of :: proc(e: ^syntax.Expr) -> Print {
+		pr: Print
+		syntax.walk(e, proc(x: ^syntax.Expr, _: bool, data: rawptr) -> bool {
+			pr := (^Print)(data)
+			pr.h = (pr.h ~ (u64(x.span.lo) << 32 | u64(x.span.hi))) * 1099511628211
+			pr.n += 1
+			return true
+		}, &pr)
+		return pr
+	}
+	deferred, bad := 0, 0
+	for item, i in eager.items {
+		a, isa := item.(^syntax.Fn_Decl)
+		if !isa do continue
+		b, isb := lazy.items[i].(^syntax.Fn_Decl)
+		if !isb {bad += 1; continue}
+		if b.lazy != nil do deferred += 1
+		syntax.ensure_body(b)
+		if a.span != b.span || print_of(a.body) != print_of(b.body) || len(a.attrs) != len(b.attrs) {
+			fmt.eprintf("differs: fn %s\n", a.name)
+			bad += 1
+		}
+	}
+	if deferred == 0 {
+		fmt.eprintln("no body was deferred: the table is empty or doesn't match")
+		return 1
+	}
+	fmt.printf("%d prelude bodies deferred, each parses as it does eagerly\n", deferred)
+	return bad > 0 ? 1 : 0
 }

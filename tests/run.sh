@@ -330,6 +330,10 @@ for f in tests/query/*.zl; do
   got=$(for q in $(grep -oP '^-- queries: \K.*' "$f"); do echo "[$q]"; $ZL type "$f:$q" 2>&1; done)
   if [[ "$got" == "$(cat "${f%.zl}.expected")" ]]; then pass=$((pass+1)); echo "PASS $f (type)"; else fail=$((fail+1)); echo "FAIL $f (type)"; diff <(echo "$got") "${f%.zl}.expected" | head; fi
 done
+# deferred prelude bodies (register 163) parse exactly as they do eagerly
+if $ZL internal prelude-bodies >/dev/null 2>&1; then pass=$((pass+1)); echo "PASS prelude bodies deferred"; else fail=$((fail+1)); echo "FAIL prelude bodies deferred: $($ZL internal prelude-bodies 2>&1 | head -3)"; fi
+# `zl sig --prelude`: every standard-library signature is inferred, whatever the program reaches
+if [[ -n "$($ZL sig tests/run/vector.zl --prelude | grep '^fn List.zip : (List<a>, List<b>) -> List<(a, b)>')" ]] && ! $ZL sig tests/run/vector.zl --prelude | grep -q ': ?$'; then pass=$((pass+1)); echo "PASS zl sig --prelude"; else fail=$((fail+1)); echo "FAIL zl sig --prelude: $($ZL sig tests/run/vector.zl --prelude | grep -c ': ?$') untyped"; fi
 # `zl explain` answers for every code `zl codes` lists, and refuses an unknown one
 bad=$(for c in $($ZL codes | cut -d' ' -f1); do $ZL explain "$c" >/dev/null 2>&1 || echo "$c"; done)
 if [[ -z "$bad" ]] && ! $ZL explain Z9999 >/dev/null 2>&1 && $ZL explain z0134 | grep -q 'price: \\\${cents}'; then pass=$((pass+1)); echo "PASS zl explain"; else fail=$((fail+1)); echo "FAIL zl explain: $bad"; fi

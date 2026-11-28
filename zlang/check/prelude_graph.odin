@@ -4,6 +4,8 @@ import "core:fmt"
 import "core:slice"
 import "core:strings"
 
+import "../syntax"
+
 // The prelude's call graph, precomputed (register 160). The prelude never depends on the
 // program, so the edges inference actually resolves for it (direct calls, the methods it
 // calls, the closes and defaults it was given) are the same in every run. Collected from
@@ -77,6 +79,26 @@ prelude_graph_source :: proc(c: ^Checker) -> string {
 		fmt.sbprintf(&b, "%s|%s\n", k, strings.join(deps[:], " ", context.temp_allocator))
 	}
 	strings.write_string(&b, "`\n")
+	// the prelude's function bodies, as (first token, `end` token) pairs in order: the parser
+	// skips them and parses each when the program reaches it (register 163). None when parsing
+	// changed the token stream, which would make the indices wrong.
+	strings.write_string(&b, "\n@(rodata)\nPRELUDE_BODIES := [?]i32{")
+	pm := c.modules[0]
+	if pm.toks_parsed == pm.toks_lexed {
+		// the parsed items only: synthesized ones come from token streams of their own
+		pairs := make([dynamic][2]i32, context.temp_allocator)
+		for item in pm.items[:pm.parsed_items] {
+			fd, ok := item.(^syntax.Fn_Decl)
+			if ok && fd.lazy_hi > fd.lazy_lo do append(&pairs, [2]i32{fd.lazy_lo, fd.lazy_hi})
+		}
+		slice.sort_by(pairs[:], proc(x, y: [2]i32) -> bool {return x[0] < y[0]})
+		for pr, n in pairs {
+			if n % 8 == 0 do strings.write_string(&b, "\n\t")
+			fmt.sbprintf(&b, "%d, %d, ", pr[0], pr[1])
+		}
+		strings.write_string(&b, "\n")
+	}
+	strings.write_string(&b, "}\n")
 	return strings.to_string(b)
 }
 

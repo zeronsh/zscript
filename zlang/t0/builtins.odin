@@ -2,6 +2,7 @@ package t0
 
 import "../diag"
 import "../native"
+import "../syntax"
 import "core:fmt"
 import "core:math"
 import "core:strconv"
@@ -796,6 +797,7 @@ decode_as :: proc(m: ^Machine, n: native.Json_Node, sch: ^native.Schema, set: ^n
 					if !ok do return nil, fmt.tprintf("internal: no default `%s`", sch.defaults[i])
 					denv := new_env(m, m.globals, m.root_caps)
 					denv.file = m.file_of[decl]
+					syntax.ensure_body(decl)
 					v, ok2 := run(m, decl.body, denv, nil)
 					if !ok2 do return nil, "a field default failed"
 					r.vals[i] = v
