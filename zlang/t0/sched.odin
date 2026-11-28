@@ -122,9 +122,33 @@ run_main_fiber :: proc(m: ^Machine, e: ^syntax.Expr, env: ^Env) -> (Value, bool)
 	m.sched.current = fb
 	root := push(nil, Frame{kind = .Fiber_Root})
 	v, ok := run(m, e, env, root)
-	if !ok do return nil, false
 	_ = v
+	if !finalize_escaped(m) do ok = false
+	if !ok do return nil, false
 	return m.sched.main_result, true
+}
+
+// The end of the program: escaped continuations that nothing resumed give up their cleanups,
+// newest capture first, each innermost first (zvm/vm.odin, register 147).
+finalize_escaped :: proc(m: ^Machine) -> bool {
+	d := m.defect
+	m.defect = nil
+	for len(m.escaped) > 0 {
+		c := pop(&m.escaped)
+		if c.resumed do continue
+		c.resumed = true
+		for &f in c.frames {
+			if f.kind == .Cleanup && f.val != nil {
+				cl := f.val
+				f.val = nil
+				run_cleanup_value(m, cl)
+				if d == nil && m.defect != nil do d = m.defect
+				m.defect = nil
+			}
+		}
+	}
+	m.defect = d
+	return d == nil
 }
 
 // The bottom frame of a fiber received its result.

@@ -918,6 +918,7 @@ register_builtins :: proc(c: ^Checker) {
 	builtin(c, "tz_offset", {S, I}, con(s, "ZoneOffset"))
 	builtin(c, "hpack_huff_decode", {S}, con(s, "Option", S))
 	builtin(c, "cont_finalize", {a}, U)
+	builtin(c, "cont_escaped", {a}, U)
 	builtin(c, "hpack_huff_encode", {S}, S)
 	builtin(c, "regex_replace", {S, S, S, B}, S)
 	builtin(c, "regex_split", {S, S}, list_of(s, S))

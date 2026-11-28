@@ -121,7 +121,18 @@ zl_create :: proc "c" () -> ^ZL {
 zl_destroy :: proc "c" (z: ^ZL) {
 	context = runtime.default_context()
 	if z == nil do return
-	if z.vm != nil do zvm.vm_destroy(z.vm)
+	if z.vm != nil {
+		// the end of this VM's program: escaped continuations nothing resumed run their
+		// cleanups now (register 147), with the host's effects still registered
+		iso(z)
+		if len(z.vm.escaped) > 0 {
+			strings.builder_reset(&z.vm.out)
+			zvm.finalize_escaped(z.vm)
+			out := strings.to_string(z.vm.out)
+			if z.print_fn != nil && len(out) > 0 do z.print_fn(z.print_ctx, strings.clone_to_cstring(out, context.temp_allocator))
+		}
+		zvm.vm_destroy(z.vm)
+	}
 	free(z)
 }
 

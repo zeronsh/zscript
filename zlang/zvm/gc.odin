@@ -305,6 +305,32 @@ gc_collect :: proc(current: ^VM) {
 		h := pop(&heap.marks)
 		trace(h)
 	}
+	// escaped continuations are held weakly (register 147): one that was resumed is forgotten;
+	// an unreachable one is freed, keeping (and so marking) only its cleanups
+	for vm in live_vms {
+		if vm.heap_id != heap.id do continue
+		kept := 0
+		for e in vm.escaped {
+			e := e
+			if e.k != nil {
+				if e.k.resumed do continue
+				if !(^Header)(uintptr(rawptr(e.k)) - size_of(Header)).marked {
+					cls := make([dynamic]^Clo_O, runtime.heap_allocator())
+					for i := len(e.k.frames) - 1; i >= 0; i -= 1 do if cl := e.k.frames[i].cleanup; cl != nil do append(&cls, cl)
+					e.cleanups = cls[:]
+					e.k = nil
+					for cl in e.cleanups do mark_ptr(cl)
+				}
+			}
+			vm.escaped[kept] = e
+			kept += 1
+		}
+		resize(&vm.escaped, kept)
+	}
+	for len(heap.marks) > 0 {
+		h := pop(&heap.marks)
+		trace(h)
+	}
 	// sweep
 	live := 0
 	prev: ^^Header = &heap.objects

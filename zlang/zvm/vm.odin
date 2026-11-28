@@ -208,6 +208,7 @@ VM :: struct {
 	pinned:      [dynamic]Val,      // extra roots (a parallel worker's results)
 	profiler:    ^Profiler,         // `--profile` (profile.odin), or nil
 	repl_cells:  [dynamic]Val,      // `zl repl` bindings (`repl_cell(i)`)
+	escaped:     [dynamic]Escaped,  // continuations that outlived their clause unresumed (weak)
 	handles:     Host_Handles,      // values handed to an embedding host (host.odin)
 	max_memory:  int,               // bytes live after a collection; 0 = no budget (spec §12.4)
 	stack_regs:  int,               // register stack size (workers use a smaller one)
@@ -367,6 +368,7 @@ mark_extra_roots :: proc(vm: ^VM) {
 	for _, cells in vm.ui_cells do for _, v in cells do mark_val(v)
 	for v in vm.pinned do mark_val(v)
 	for v in vm.repl_cells do mark_val(v)
+	for e in vm.escaped do for cl in e.cleanups do mark_ptr(cl)
 	mark_host_handles(vm)
 	for &saved in vm.saved_scheds do mark_sched(&saved)
 	mark_sched(&vm.sched)
@@ -580,6 +582,49 @@ cleanup_after_defect :: proc(vm: ^VM) {
 				run_cleanup(vm, cl)
 				vm.defect = nil
 			}
+		}
+	}
+	vm.defect = d
+}
+
+// An escaped continuation never resumed (register 147): registered by `cont_escaped`, held
+// weakly. When the collector finds it unreachable, it is freed and only its cleanups are kept
+// (innermost first); at the end of the program, `finalize_escaped` runs what remains.
+Escaped :: struct {
+	k:        ^Cont_O,   // nil once collected
+	cleanups: []^Clo_O,  // a collected continuation's cleanups, innermost first
+}
+
+cont_has_cleanups :: proc(k: ^Cont_O) -> bool {
+	for &f in k.frames do if f.cleanup != nil do return true
+	return false
+}
+
+// The end of the program: every escaped continuation that nothing resumed gives up its
+// cleanups, newest capture first, each innermost first, as stacks unwind.
+finalize_escaped :: proc(vm: ^VM) {
+	d := vm.defect
+	vm.defect = nil
+	for len(vm.escaped) > 0 {
+		e := pop(&vm.escaped)
+		if e.k != nil {
+			if e.k.resumed do continue
+			e.k.resumed = true
+			for i := len(e.k.frames) - 1; i >= 0; i -= 1 {
+				if cl := e.k.frames[i].cleanup; cl != nil {
+					e.k.frames[i].cleanup = nil
+					run_cleanup(vm, cl)
+					if d == nil && vm.defect != nil do d = vm.defect
+					vm.defect = nil
+				}
+			}
+		} else {
+			for cl in e.cleanups {
+				run_cleanup(vm, cl)
+				if d == nil && vm.defect != nil do d = vm.defect
+				vm.defect = nil
+			}
+			delete(e.cleanups)
 		}
 	}
 	vm.defect = d
@@ -1578,7 +1623,7 @@ builtin_arity :: proc(name: string) -> int {
 		return 2
 	case "hmac_digest":
 		return 3
-	case "bytes_len", "bytes_to_list", "utf8_valid", "bytes_hex", "bytes_unhex", "bytes_of_list", "hpack_huff_decode", "hpack_huff_encode", "cont_finalize":
+	case "bytes_len", "bytes_to_list", "utf8_valid", "bytes_hex", "bytes_unhex", "bytes_of_list", "hpack_huff_decode", "hpack_huff_encode", "cont_finalize", "cont_escaped":
 		return 1
 	case "bytes_get", "base64_enc", "base64_dec", "f64_to_bytes":
 		return 2
@@ -1909,6 +1954,14 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 					}
 				}
 			}
+		}
+		return UNIT, true
+	case "cont_escaped":
+		// the clause ended without resuming a continuation that may outlive it: remember it
+		// (weakly), so its cleanups run at the end of the program unless it is resumed first
+		if args[0].tag == .Cont {
+			k := (^Cont_O)(args[0].p)
+			if !k.resumed && cont_has_cleanups(k) do append(&vm.escaped, Escaped{k = k})
 		}
 		return UNIT, true
 	case "hpack_huff_decode":

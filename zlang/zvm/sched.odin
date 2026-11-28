@@ -147,6 +147,7 @@ run_main_fiber :: proc(vm: ^VM, proto: ^Proto, caps: ^Caps) -> (Val, bool) {
 	vm.frames[len(vm.frames) - 1].fiber_root = true
 	run(vm)
 	if vm.defect != nil do cleanup_after_defect(vm)
+	finalize_escaped(vm)
 	return s.main_result, vm.defect == nil
 }
 

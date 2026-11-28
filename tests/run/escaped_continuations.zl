@@ -1,0 +1,39 @@
+-- Escaped continuations' cleanups (spec §6.5, register 147): a clause that stores its
+-- continuation instead of resuming it lets it outlive the clause. Resumed later, its code
+-- runs on and its cleanup runs when that code finishes; never resumed, its cleanup runs when
+-- the program ends (newest first), on both engines, whether or not it is still reachable.
+effect Pause
+    pause(label: String) -> Unit
+end
+
+fn task(label: String) -> Unit ! {Pause, Console}
+    ensure(() => print("cleanup of {label}")) do
+        print("{label} starts")
+        Pause.pause(label)
+        print("{label} resumed")
+    end
+end
+
+fn main()
+    parked = Ref.new([])
+    run = (label: String) =>
+        handle task(label) with
+            fn Pause.pause(l) with resume
+                print("parked {l}")
+                parked.set(parked.get().push(resume))
+            end
+        end
+    run("first")
+    run("second")
+    run("third")
+    -- resume only the first: it finishes, and its cleanup runs then
+    match parked.get() with
+        [k, ...rest] then
+            parked.set(rest)
+            k(())
+        [] then ()
+    end
+    -- drop the third: unreachable now, but its cleanup still runs at the end
+    parked.set(parked.get().take(1))
+    print("main ends")
+end

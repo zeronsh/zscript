@@ -81,6 +81,9 @@ if [[ -x bin/embed_migrate_variants ]]; then
   if [[ "$(bin/embed_migrate_variants "$vdir/s1.zbc" "$vdir/s2.zbc")" == "$(cat examples/embed/migrate_variants.out)" ]] && [[ "$(ZVM_GC_STRESS=1 bin/embed_migrate_variants "$vdir/s1.zbc" "$vdir/s2.zbc")" == "$(cat examples/embed/migrate_variants.out)" ]]; then pass=$((pass+1)); echo "PASS embed variant migration"; else fail=$((fail+1)); echo "FAIL embed variant migration"; diff <(bin/embed_migrate_variants "$vdir/s1.zbc" "$vdir/s2.zbc") examples/embed/migrate_variants.out | head; fi
   rm -rf "$vdir"
 fi
+if [[ -x bin/embed_escaped ]]; then
+  if [[ "$(bin/embed_escaped)" == "$(cat examples/embed/escaped.out)" ]]; then pass=$((pass+1)); echo "PASS embed escaped continuations (zl_destroy)"; else fail=$((fail+1)); echo "FAIL embed escaped continuations"; diff <(bin/embed_escaped) examples/embed/escaped.out | head; fi
+fi
 if [[ -x bin/embed_sampler ]]; then
   if [[ "$(bin/embed_sampler)" == "$(cat examples/embed/sampler.out)" ]]; then pass=$((pass+1)); echo "PASS embed sampler (per-VM profiling)"; else fail=$((fail+1)); echo "FAIL embed sampler"; diff <(bin/embed_sampler) examples/embed/sampler.out | head; fi
 fi

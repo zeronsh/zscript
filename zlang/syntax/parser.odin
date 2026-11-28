@@ -936,6 +936,16 @@ parse_clause :: proc(p: ^Parser, default_effect: string) -> ^Clause {
 		call := Call_E{callee = new_expr(sp, Ident_E{name = "ensure"})}
 		append(&call.args, new_expr(sp, Lambda_E{body = fin, closer = true}), new_expr(sp, Lambda_E{body = c.body, is_block = true, once = true}))
 		c.body = new_expr(sp, call)
+	} else if c.resume != "" {
+		// the continuation may outlive the clause (stored, passed on): if it hasn't been
+		// resumed when the clause ends, it is registered, and the cleanups of the code it
+		// captured run when the program ends unless something resumes it first (register 147)
+		sp := c.body.span
+		fc := Call_E{callee = new_expr(sp, Ident_E{name = "cont_escaped"})}
+		append(&fc.args, new_expr(sp, Ident_E{name = c.resume}))
+		call := Call_E{callee = new_expr(sp, Ident_E{name = "ensure"})}
+		append(&call.args, new_expr(sp, Lambda_E{body = new_expr(sp, fc), closer = true}), new_expr(sp, Lambda_E{body = c.body, is_block = true, once = true}))
+		c.body = new_expr(sp, call)
 	}
 	// a one-line clause followed by an `end` left of the clause's `fn`: that `end` closes the
 	// `handle`, so the clause itself is missing one (layout only guides the diagnosis)

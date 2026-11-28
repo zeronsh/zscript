@@ -71,6 +71,7 @@ Trace_Frame :: struct {
 
 Machine :: struct {
 	run_depth: int, // nested runs (cleanups, instances) inside the outer one
+	escaped:   [dynamic]^Cont_V, // continuations that outlived their clause unresumed (register 147)
 	fns:        map[string]^syntax.Fn_Decl,
 	handlers:   map[string]^syntax.Handler_Decl,
 	vals:       map[string]^syntax.Let_S,

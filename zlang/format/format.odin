@@ -82,6 +82,7 @@ format_source :: proc(src: string) -> (string, bool) {
 	prev_comment := false
 	prev_indent0_code := false
 	ti := 0 // token cursor
+	hang_next := false
 	for ln in 0 ..< nlines {
 		start := line_starts[ln]
 		end_ := ln + 1 < nlines ? line_starts[ln + 1] - 1 : len(src)
@@ -101,6 +102,10 @@ format_source :: proc(src: string) -> (string, bool) {
 		// indentation for this line
 		indent := level(stack[:])
 		ft := first_tok[ln]
+		// the line after one ending in `=>` or `=` continues that expression: one level deeper,
+		// and so is whatever block it opens (its `end` lines up with it)
+		if hang_next && ft >= 0 && toks[ft].kind != .End do indent += 1
+		hang_next = false
 		if ft >= 0 {
 			t := toks[ft]
 			#partial switch t.kind {
@@ -146,6 +151,7 @@ format_source :: proc(src: string) -> (string, bool) {
 		// advance the block structure over this line's tokens
 		if ft < 0 do continue
 		ti = ft
+		depth_before := len(stack)
 		prev: syntax.Tok = .Newline
 		// on an arm line, an `if` before its `then` is a guard, not a block
 		arm_line := in_match_arms(stack[:]) && is_arm_line(toks[:], ft)
@@ -210,6 +216,8 @@ format_source :: proc(src: string) -> (string, bool) {
 			prev = t.kind
 			ti += 1
 		}
+		// (inside a bracket the line opened, the bracket already gives that level)
+		hang_next = (prev == .FatArrow || prev == .Assign) && len(stack) <= depth_before
 		_ = tok_text
 	}
 	return strings.to_string(out), true
