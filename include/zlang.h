@@ -91,6 +91,10 @@ void        zl_collect(zl_vm *vm);
 const char *zl_stats(zl_vm *vm);
 /* Hot reload: compiles and publishes new source; running state is kept. 0 = published. */
 int32_t     zl_reload(zl_vm *vm, const char *source);
+/* Reload policy for suspended fibers (spec §11.5): 0 = Drain (they finish on their own code,
+   the default), 1 = Upgrade (each frame moves into the new code at the same call site when its
+   live locals match by name and type; others drain). */
+void        zl_set_upgrade(zl_vm *vm, int32_t on);
 
 /* Rich values (spec §20.4). Builders copy what they are given; accessors return values that
    follow the lifetime rule above. The boundary checks a value's outer shape against the

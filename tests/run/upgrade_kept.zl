@@ -1,0 +1,13 @@
+-- run-args: --reload-with tests/run/reload/upgrade_kept_v2.zl --reload-at 25 --upgrade
+-- engines: vm
+-- Upgrade keeps a frame on its own code when moving it isn't sound (spec §11.5, register
+-- 151): v2 makes `total` a String, so `main`, suspended with an Int there, drains on v1, and
+-- with it the loop compiled into it (§8.5).
+fn main()
+    total = 100
+    for(0..4) do |i|
+        Async.sleep(10.ms())
+        print("v1 tick {i}")
+    end
+    print("v1 finished with {total}")
+end

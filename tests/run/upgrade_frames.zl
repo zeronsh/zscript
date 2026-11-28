@@ -1,0 +1,15 @@
+-- run-args: --reload-with tests/run/reload/upgrade_frames_v2.zl --reload-at 25 --upgrade
+-- engines: vm
+-- Upgrade (spec §11.5, register 151): at t=25 the program is suspended in `Async.sleep`
+-- inside iteration 2 of the loop, with `main` waiting on the loop. With `--upgrade`, both
+-- frames move into v2 at the same call sites, so the rest of iteration 2 and `main`'s code
+-- after the loop run v2 (under the default, Drain, they would finish on v1). `total`, a local
+-- of `main`, carries over by name and type.
+fn main()
+    total = 100
+    for(0..4) do |i|
+        Async.sleep(10.ms())
+        print("v1 tick {i}")
+    end
+    print("v1 finished with {total}")
+end

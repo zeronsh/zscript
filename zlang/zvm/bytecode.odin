@@ -102,6 +102,29 @@ Proto :: struct {
 	layout:    u64,
 	up:        ^Proto, // resolve_lambda's answer for generation `up_gen`
 	up_gen:    int,
+	// the program's code (spec §11.5): where its frames can be suspended, for Upgrade
+	call_sites: [dynamic]Call_Site,
+}
+
+// A call or operation a frame can be waiting on (register 151). Its identity is the callee and
+// its ordinal among this function's calls to that callee, which edits elsewhere in the
+// function leave alone.
+Call_Site :: struct {
+	pc:      int,    // the instruction after the call: a suspended frame's pc
+	key:     string, // the callee: a function, builtin, method, `Effect.op`, `callv`, `handle`
+	ordinal: int,
+	op:      Op,
+	dest:    int,    // the register the result goes to
+	window:  int,    // a callee frame's base, relative to this frame's (Call, CallV, …)
+	locals:  []Site_Local,
+	clean:   bool,   // nothing but named locals is live in the frame here
+}
+
+Site_Local :: struct {
+	name:  string,
+	reg:   int,
+	boxed: bool,
+	ty:    string,
 }
 
 Clause_Kind :: enum u8 {

@@ -13,6 +13,7 @@ Slot :: struct {
 	name:  string,
 	reg:   int,
 	boxed: bool,
+	ty:    string, // its type, for upgrading suspended frames (register 151); "" if unknown
 }
 
 FnC :: struct {
@@ -31,6 +32,8 @@ FnC :: struct {
 	pseudo:    bool, // stands for a named handler's parameters; children analyse their own boxes
 	loops:     [dynamic]Loop_Ctx,
 	sites:     map[^syntax.Expr]string, // a top-level function's lambdas' site IDs (spec §11.2)
+	dead:      [dynamic]int, // registers dead for now (a loop's test and result): see record_call_site
+	nloops:    int,          // specialized loops compiled so far: names their state for Upgrade
 }
 
 Loop_Ctx :: struct {
@@ -626,7 +629,7 @@ compile_fn_body :: proc(p: ^Program, chk: ^check.Checker, pr: ^Proto, parent: ^F
 		reg := f.next
 		f.next += 1
 		boxed := f.boxed[prm.name]
-		append(&f.locals, Slot{name = prm.name, reg = reg, boxed = boxed})
+		append(&f.locals, Slot{name = prm.name, reg = reg, boxed = boxed, ty = local_ty(f, prm.ty)})
 	}
 	pr.nregs = f.next
 	for prm, i in params {
@@ -669,7 +672,52 @@ alloc_n :: proc(f: ^FnC, n: int) -> int {
 emit :: proc(f: ^FnC, op: Op, a: int, b: int, c: int, span: diag.Span) -> int {
 	append(&f.proto.code, Instr{op = op, a = u16(a), b = u32(b), c = u32(c)})
 	append(&f.proto.spans, span)
+	#partial switch op {
+	case .Call, .CallV, .CallB, .CallA, .Perform, .Handle:
+		if f.file != 0 do record_call_site(f, op, a, b, c)
+	}
 	return len(f.proto.code) - 1
+}
+
+// A local's type as text, so two generations' locals compare (register 151).
+@(private)
+local_ty :: proc(f: ^FnC, t: check.Type_Id) -> string {
+	if t == 0 || f.file == 0 do return ""
+	n: check.Namer
+	return strings.clone(check.type_string(&f.chk.s, t, &n))
+}
+
+// Where a frame of this code can be suspended (a call it is waiting on): the site's stable
+// identity, the named locals live there, and whether anything else in the frame is live, so a
+// suspended frame can be moved into new code at the same site (spec §11.5, register 151).
+@(private)
+record_call_site :: proc(f: ^FnC, op: Op, a, b, c: int) {
+	key: string
+	window, upto := c, c
+	#partial switch op {
+	case .Call:    key = b < len(f.p.fns) ? f.p.fns[b].name : fmt.tprintf("fn%d", b)
+	case .CallV:   key, window, upto = "callv", b + 1, b
+	case .CallB:   key = f.p.builtins[b]
+	case .CallA:   key = f.p.ability_methods[b].name
+	case .Perform: key = fmt.tprintf("%s.%s", f.p.ops[b].effect, f.p.ops[b].op)
+	case .Handle:  key = "handle"
+	}
+	n := 0
+	for s in f.proto.call_sites do if s.key == key do n += 1
+	site := Call_Site{pc = len(f.proto.code), key = strings.clone(key), ordinal = n, window = window, op = op, dest = a}
+	locals := make([]Site_Local, len(f.locals))
+	is_local := make(map[int]bool, len(f.locals), context.temp_allocator)
+	for l, i in f.locals {
+		locals[i] = Site_Local{name = l.name, reg = l.reg, boxed = l.boxed, ty = l.ty}
+		is_local[l.reg] = true
+	}
+	for r in f.dead do is_local[r] = true // dead: nothing to carry, nothing lost
+	site.locals = locals
+	// a register below the call window that no local names holds a temporary the frame still
+	// needs (`a + f(x)`); the call's own result register is dead until the call returns
+	site.clean = true
+	for r in 0 ..< upto do if !is_local[r] && r != a do site.clean = false
+	append(&f.proto.call_sites, site)
 }
 
 // Patches the jump at `at` to the current end of code.
@@ -760,6 +808,19 @@ ret_or_move :: proc(f: ^FnC, dest: int, tail: bool, span: diag.Span) {
 }
 
 compile_expr :: proc(f: ^FnC, e: ^syntax.Expr, dest: int, tail: bool) {
+	// the result register is dead until this expression writes it (record_call_site)
+	if f.file != 0 && dest >= 0 {
+		append(&f.dead, dest)
+		dmark := len(f.dead) - 1
+		defer resize(&f.dead, dmark)
+		compile_expr_inner(f, e, dest, tail)
+		return
+	}
+	compile_expr_inner(f, e, dest, tail)
+}
+
+@(private)
+compile_expr_inner :: proc(f: ^FnC, e: ^syntax.Expr, dest: int, tail: bool) {
 	switch &v in e.v {
 	case syntax.Int_E:
 		if v.value >= i64(min(i32)) && v.value <= i64(max(i32)) {
@@ -1177,7 +1238,7 @@ compile_let :: proc(f: ^FnC, s: ^syntax.Let_S) {
 	compile_expr(f, s.value, reg, false)
 	boxed := f.boxed[s.name]
 	if boxed do emit(f, .Box, reg, 0, 0, s.span)
-	append(&f.locals, Slot{name = s.name, reg = reg, boxed = boxed})
+	append(&f.locals, Slot{name = s.name, reg = reg, boxed = boxed, ty = local_ty(f, s.value.ty)})
 }
 
 @(private)
@@ -1287,7 +1348,7 @@ bind_block_param :: proc(f: ^FnC, lam: ^syntax.Lambda_E, src: int) {
 	emit(f, .Move, reg, src, 0, prm.span)
 	boxed := f.boxed[prm.name]
 	if boxed do emit(f, .Box, reg, 0, 0, prm.span)
-	append(&f.locals, Slot{name = prm.name, reg = reg, boxed = boxed})
+	append(&f.locals, Slot{name = prm.name, reg = reg, boxed = boxed, ty = local_ty(f, prm.ty)})
 }
 
 // Compiles `for`/`each`/`while`/`loop` with a block as a jump loop (spec §8.5).
@@ -1297,6 +1358,9 @@ compile_loop :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Call_E, dest: int) {
 	lmark := len(f.locals)
 	body, cond := inlined_blocks(v)
 	append(&f.loops, Loop_Ctx{})
+	dmark := len(f.dead)
+	loop_n := f.nloops
+	f.nloops += 1
 	i, hi, xs := -1, -1, -1
 	one := -1
 	switch v.target {
@@ -1311,6 +1375,7 @@ compile_loop :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Call_E, dest: int) {
 			compile_expr(f, v.args[0], r, false)
 			emit(f, .GetArg, i, r, 0, e.span)
 			emit(f, .GetArg, hi, r, 1, e.span)
+			append(&f.dead, r)
 		}
 	case "List.each":
 		xs = alloc(f)
@@ -1324,7 +1389,14 @@ compile_loop :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Call_E, dest: int) {
 		one = alloc(f)
 		emit(f, .LoadInt, one, 1, 0, e.span)
 	}
+	// the loop's state is named, so a frame suspended in its body can move into new code with
+	// the same loops (spec §11.5): `$loop0.i` is the first loop's counter
+	if f.file != 0 {
+		state := [?]struct{reg: int, part: string, ty: string}{{i, "i", "Int"}, {hi, "hi", "Int"}, {one, "one", "Int"}, {xs, "xs", local_ty(f, v.args[0].ty)}}
+		for st in state do if st.reg >= 0 do append(&f.locals, Slot{name = fmt.aprintf("$loop%d.%s", loop_n, st.part), reg = st.reg, ty = st.ty})
+	}
 	test := alloc(f)
+	append(&f.dead, test)
 	top := len(f.proto.code)
 	exit_j := -1
 	switch v.target {
@@ -1346,6 +1418,7 @@ compile_loop :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Call_E, dest: int) {
 		bind_block_param(f, body, x)
 	}
 	scratch := alloc(f)
+	append(&f.dead, scratch)
 	compile_expr(f, body.body, scratch, false)
 	resize(&f.locals, blmark)
 	f.next = bmark
@@ -1357,6 +1430,7 @@ compile_loop :: proc(f: ^FnC, e: ^syntax.Expr, v: ^syntax.Call_E, dest: int) {
 	for j in lp.breaks do patch(f, j)
 	emit(f, .LoadUnit, dest, 0, 0, e.span)
 	resize(&f.locals, lmark)
+	resize(&f.dead, dmark)
 	f.next = mark
 }
 
@@ -1404,7 +1478,7 @@ compile_pattern :: proc(f: ^FnC, p: ^syntax.Pattern, src: int, fails: ^[dynamic]
 		emit(f, .Move, reg, src, 0, p.span)
 		boxed := f.boxed[v.name]
 		if boxed do emit(f, .Box, reg, 0, 0, p.span)
-		append(&f.locals, Slot{name = v.name, reg = reg, boxed = boxed})
+		append(&f.locals, Slot{name = v.name, reg = reg, boxed = boxed, ty = local_ty(f, p.ty)})
 	case syntax.Int_P:
 		t := alloc(f)
 		emit(f, .LoadK, t, konst(f, vint(v.value)), 0, p.span)

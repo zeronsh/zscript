@@ -1,6 +1,7 @@
 package check
 
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 
 // Names type variables a, b, c… and row variables e, e1, e2… by first occurrence, so a
@@ -43,18 +44,31 @@ write_row :: proc(b: ^strings.Builder, s: ^Store, r: Type_Id, n: ^Namer, braces:
 	r := resolve(s, r)
 	if braces do strings.write_string(b, is_record ? "{ " : "{")
 	first := true
-	for s.nodes[r].kind == .Row_Ext {
-		nd := s.nodes[r]
+	// an effect row's distinct labels commute, so it prints in label order (stable, so a label
+	// repeated by scoping keeps its order): the same row prints the same however inference
+	// built it, which signatures, interface hashes and `zl sig` diffs rely on (register 151)
+	entries := make([dynamic]Type_Id, context.temp_allocator)
+	tail := r
+	for s.nodes[tail].kind == .Row_Ext {
+		append(&entries, tail)
+		tail = resolve(s, s.nodes[tail].b)
+	}
+	if !is_record {
+		saved_store := cur_store
+		cur_store = s
+		slice.stable_sort_by(entries[:], proc(x, y: Type_Id) -> bool {
+			return display_type_name(cur_store.nodes[x].name) < display_type_name(cur_store.nodes[y].name)
+		})
+		cur_store = saved_store
+	}
+	for e in entries {
+		nd := s.nodes[e]
 		if !is_record && empty_union_label(s, nd.a) {
 			// `Fail` raising nothing, `Spawn` of fibers that cannot fail: `Spawn`, not `Spawn<?>`
-			if nd.name == "Fail" {
-				r = resolve(s, nd.b)
-				continue
-			}
+			if nd.name == "Fail" do continue
 			if !first do strings.write_string(b, ", ")
 			first = false
 			strings.write_string(b, display_type_name(nd.name))
-			r = resolve(s, nd.b)
 			continue
 		}
 		if !first do strings.write_string(b, ", ")
@@ -88,8 +102,8 @@ write_row :: proc(b: ^strings.Builder, s: ^Store, r: Type_Id, n: ^Namer, braces:
 				strings.write_byte(b, '>')
 			}
 		}
-		r = resolve(s, nd.b)
 	}
+	r = tail
 	tn := s.nodes[r]
 	if tn.kind == .Var && tn.level != GENERIC {
 		// an open, not-yet-generalized row: show its tail
@@ -101,6 +115,10 @@ write_row :: proc(b: ^strings.Builder, s: ^Store, r: Type_Id, n: ^Namer, braces:
 	}
 	if braces do strings.write_string(b, is_record ? (first ? "}" : " }") : "}")
 }
+
+// The store `write_row`'s sort reads (a sort comparator can't capture).
+@(private = "file")
+cur_store: ^Store
 
 // The declared types, for printing restricted constructor sets (set by the checker).
 printer_types: ^map[string]Type_Info

@@ -1,0 +1,9 @@
+-- v2 of tests/run/upgrade_kept.zl: `total` changed type.
+fn main()
+    total = "a hundred"
+    for(0..4) do |i|
+        Async.sleep(10.ms())
+        print("v2 tick {i}")
+    end
+    print("v2 finished with {total}")
+end

@@ -37,6 +37,7 @@ ZL :: struct {
 	print_fn: proc "c" (ctx: rawptr, text: cstring),
 	print_ctx: rawptr,
 	name:     string,
+	upgrade:  bool, // zl_set_upgrade
 	fuel:       i64, // -1: unlimited
 	max_memory: int,
 	image_sources: [dynamic]diag.Source, // the sources a loaded image carries (zl_load_image)
@@ -191,6 +192,7 @@ zl_load :: proc "c" (z: ^ZL, name: cstring, source: cstring) -> i32 {
 	z.sources = sources
 	z.vm = vm
 	zvm.vm_init(z.vm, p)
+	z.vm.upgrade = z.upgrade
 	z.vm.fuel = z.fuel
 	z.vm.max_memory = z.max_memory
 	for h in z.hosts do zvm.register_host_effect(z.vm, h.name, h.fn, h.ctx)
@@ -213,6 +215,7 @@ zl_load_image :: proc "c" (z: ^ZL, data: [^]u8, n: i64) -> i32 {
 	if !ok do return 1
 	z.vm = vm
 	zvm.vm_init(z.vm, p)
+	z.vm.upgrade = z.upgrade
 	z.vm.fuel = z.fuel
 	z.vm.max_memory = z.max_memory
 	for h in z.hosts do zvm.register_host_effect(z.vm, h.name, h.fn, h.ctx)
@@ -270,6 +273,14 @@ load_image :: proc(z: ^ZL, data: [^]u8, n: i64) -> (^zvm.Program, bool) {
 
 // Budgets for untrusted code (spec §12.4): `fuel` steps per call (-1: unlimited) and the
 // bytes that may stay live after a collection (0: unlimited). Exceeding either is a defect.
+// The reload policy for suspended fibers (spec §11.5): 0 = Drain (the default), 1 = Upgrade,
+// which moves their frames into the new code where that is sound (register 151).
+@(export, link_name = "zl_set_upgrade")
+zl_set_upgrade :: proc "c" (z: ^ZL, on: i32) {
+	z.upgrade = on != 0
+	if z.vm != nil do z.vm.upgrade = z.upgrade
+}
+
 @(export, link_name = "zl_set_limits")
 zl_set_limits :: proc "c" (z: ^ZL, fuel: i64, max_bytes: i64) {
 	context = runtime.default_context()

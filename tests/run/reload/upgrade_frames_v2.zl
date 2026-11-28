@@ -1,0 +1,11 @@
+-- v2 of tests/run/upgrade_frames.zl: new text, and a new statement before the loop (which
+-- moves no site the suspended frames wait on).
+fn main()
+    total = 100
+    print("v2 starting")
+    for(0..4) do |i|
+        Async.sleep(10.ms())
+        print("v2 tick {i}")
+    end
+    print("v2 finished with {total}")
+end

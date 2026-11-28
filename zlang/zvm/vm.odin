@@ -203,6 +203,7 @@ VM :: struct {
 	snapshot_gen: int,            // code from generations before this one never upgrades
 	lambda_latest: map[string]^Proto, // the newest generation's lambda at each site
 	reload_hook: proc(vm: ^VM),  // called between fibers and periodically (hot reload)
+	upgrade:     bool,           // reload policy Upgrade (§11.5): move suspended fibers' frames
 	rec_plans:   [dynamic]Rec_Plan, // record migrations so far, for values built by draining code
 	run_depth:   int,               // nested runs (instances, migrations) inside an outer run
 	pinned:      [dynamic]Val,      // extra roots (a parallel worker's results)
@@ -270,6 +271,7 @@ Reload_Report :: struct {
 	refused:    bool, // live state can't be migrated automatically: nothing was published
 	blockers:   [dynamic]string,
 	migrated:   [dynamic]string, // one line per migrated type (§11.4)
+	upgrade:    string,          // with the Upgrade policy: what moved into the new code (§11.5)
 }
 
 // Publishes a new generation (spec §11.3). Calls from any generation reach a function's
@@ -304,6 +306,7 @@ reload :: proc(vm: ^VM, np: ^Program) -> Reload_Report {
 	load_slots(vm, np)
 	vm.p = np
 	if len(pending) > 0 do r.migrated = apply_migrations(vm, pending[:])
+	if vm.upgrade do r.upgrade = upgrade_report_line(upgrade_fibers(vm))
 	return r
 }
 

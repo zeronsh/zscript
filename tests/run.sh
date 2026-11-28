@@ -84,6 +84,9 @@ fi
 if [[ -x bin/embed_escaped ]]; then
   if [[ "$(bin/embed_escaped)" == "$(cat examples/embed/escaped.out)" ]]; then pass=$((pass+1)); echo "PASS embed escaped continuations (zl_destroy)"; else fail=$((fail+1)); echo "FAIL embed escaped continuations"; diff <(bin/embed_escaped) examples/embed/escaped.out | head; fi
 fi
+if [[ -x bin/embed_upgrade ]]; then
+  if [[ "$(bin/embed_upgrade)" == "$(cat examples/embed/upgrade.out)" ]]; then pass=$((pass+1)); echo "PASS embed upgrade of a suspended fiber"; else fail=$((fail+1)); echo "FAIL embed upgrade"; diff <(bin/embed_upgrade) examples/embed/upgrade.out | head; fi
+fi
 if [[ -x bin/embed_sampler ]]; then
   if [[ "$(bin/embed_sampler)" == "$(cat examples/embed/sampler.out)" ]]; then pass=$((pass+1)); echo "PASS embed sampler (per-VM profiling)"; else fail=$((fail+1)); echo "FAIL embed sampler"; diff <(bin/embed_sampler) examples/embed/sampler.out | head; fi
 fi

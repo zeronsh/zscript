@@ -80,6 +80,7 @@ profile_alloc := 0           // `--profile-alloc 512K`: a stack every N bytes al
 reload_with := ""
 reload_at: i64 = -1
 reload_done := false
+reload_upgrade := false // `--upgrade`: move suspended fibers into the new code (spec §11.5)
 dev_session: ^Session
 dev_path := ""
 dev_mtime: i64
@@ -104,6 +105,7 @@ apply_reload :: proc(vm: ^zvm.VM, path: string, prev: ^zvm.Program) -> bool {
 	mode := r.immediate ? "running code picks it up now" : "snapshot: running code finishes on the previous version; new entries use this one"
 	fmt.eprintf("[zl] reloaded %s: %d updated, %d signature change(s), %d added (generation %d; %s)\n", path, r.updated, r.signature, r.added, np.gen, mode)
 	for m in r.migrated do fmt.eprintf("[zl]   %s\n", m)
+	if r.upgrade != "" do fmt.eprintf("[zl]   %s\n", r.upgrade)
 	return true
 }
 
@@ -183,6 +185,7 @@ execute :: proc(s: ^Session, body: ^syntax.Expr, fuel: i64) -> Run_Result {
 			return Run_Result{ok = false}
 		}
 	}
+	vm.upgrade = reload_upgrade
 	if reload_with != "" do vm.reload_hook = reload_hook_timed
 	if dev_path != "" {
 		vm.reload_hook = reload_hook_watch
@@ -302,6 +305,10 @@ main :: proc() {
 		if a == "--reload-with" && i + 1 < len(args) {
 			reload_with = args[i + 1]
 			i += 1
+			continue
+		}
+		if a == "--upgrade" {
+			reload_upgrade = true
 			continue
 		}
 		if a == "--reload-at" && i + 1 < len(args) {
