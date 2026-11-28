@@ -3,6 +3,7 @@ package check
 import "../diag"
 import "../syntax"
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 
 // Escape analysis and capability lifetimes (spec §2.4, §4.4), run after inference.
@@ -47,6 +48,7 @@ Esc :: struct {
 	report:   bool,
 	reported: map[u32]bool,
 	assigns:  [dynamic]Assign_Site,
+	reads:    ^map[string]bool, // other bodies' facts this walk read (run_escape's worklist)
 }
 
 Needs :: struct {
@@ -265,6 +267,7 @@ esc_expr :: proc(x: ^Esc, e: ^syntax.Expr, pos: Pos) {
 			// the implementation is chosen at run time: its arguments may be kept
 			for a in v.args do esc_expr(x, a, .Escaping)
 		case .Global:
+			if x.reads != nil do x.reads[v.target] = true
 			modes := c.modes[v.target]
 			for a, i in v.args {
 				first := i < len(modes) && modes[i]
@@ -359,7 +362,9 @@ esc_handle :: proc(x: ^Esc, e: ^syntax.Expr, v: ^syntax.Handle_E, pos: Pos) {
 	base := len(x.handles)
 	for f in frames {
 		if f.name == "" do continue
-		if nf, ok := c.needs_first[fmt.tprintf("handler:%s", f.name)]; ok {
+		hkey := fmt.tprintf("handler:%s", f.name)
+		if x.reads != nil do x.reads[strings.clone(hkey)] = true
+		if nf, ok := c.needs_first[hkey]; ok {
 			for l, origin in nf {
 				for g in frames do if g.effect != f.effect do append(&x.handles, g)
 				esc_resolve(x, l, f.span, fmt.tprintf("the `%s` handler stores a callback", f.name), origin)
@@ -538,6 +543,9 @@ collect_assigns :: proc(e: ^syntax.Expr, lambdas: ^[dynamic]Span, out: ^[dynamic
 
 // ---------------------------------------------------------------- driver
 
+// Counts for ZL_TIMINGS: walks of a body (each to its local fixpoint) and runs over its syntax.
+esc_walks, esc_runs, esc_bodies: int
+
 run_escape :: proc(c: ^Checker, modules: []^syntax.Module) {
 	Body :: struct {
 		key:  string,
@@ -562,12 +570,18 @@ run_escape :: proc(c: ^Checker, modules: []^syntax.Module) {
 			}
 		}
 	}
-	walk :: proc(c: ^Checker, b: Body, report: bool) -> bool {
-		x := Esc{c = c, key = b.key, report = report}
+	// `state` is the body's escaping names from its last walk: they only grow (as the facts
+	// they come from do), so a walk resumes from them, and the reporting walk, made when every
+	// fact is final, needs only its one reporting run
+	walk :: proc(c: ^Checker, b: Body, report: bool, state: ^map[string]bool, reads: ^map[string]bool = nil) -> bool {
+		esc_walks += 1
+		x := Esc{c = c, key = b.key, reads = reads}
+		if state^ != nil do x.escaping = state^
 		c.cur_file = b.file
 		c.sink.current = b.file
 		if b.decl != nil && b.key == "main" do x.key = ""
 		run :: proc(x: ^Esc, b: Body) {
+			esc_runs += 1
 			if b.decl != nil {
 				esc_expr(x, b.decl.body, .Escaping)
 			} else if b.hd != nil {
@@ -578,11 +592,14 @@ run_escape :: proc(c: ^Checker, modules: []^syntax.Module) {
 			}
 		}
 		// whether a lambda escapes depends on names discovered later in the body
-		for _ in 0 ..< 6 {
-			x.changed = false
-			run(&x, b)
-			if !x.changed do break
+		if !report || state^ == nil {
+			for _ in 0 ..< 6 {
+				x.changed = false
+				run(&x, b)
+				if !x.changed do break
+			}
 		}
+		state^ = x.escaping
 		if report {
 			x.report = true
 			lambdas: [dynamic]Span
@@ -597,16 +614,74 @@ run_escape :: proc(c: ^Checker, modules: []^syntax.Module) {
 			old := c.modes[b.key]
 			for p, i in b.decl.params {
 				modes[i] = x.escaping[p.name]
-				if i >= len(old) || old[i] != modes[i] do changed = true
+				// a mode not known yet reads as "doesn't escape" (esc_expr), so only a
+				// difference from that is news for the bodies that call this one
+				before := i < len(old) && old[i]
+				if before != modes[i] do changed = true
 			}
 			c.modes[b.key] = modes
 		}
 		return changed
 	}
-	for _ in 0 ..< 32 {
-		any := false
-		for b in bodies do if walk(c, b, false) do any = true
-		if !any do break
+	// to a fixpoint, walking again only the bodies that read a fact that changed: a body's
+	// facts are its parameters' modes and what it needs first-class (`needs_first`), and the
+	// first walk records whose facts each body reads (they only grow, so the fixpoint is the
+	// same as walking everything each round)
+	// callees first, as inference went: a body then reads its callees' final facts, and the
+	// worklist below has little left to redo (tests, not declarations, go last)
+	order :: proc(c: ^Checker, b: Body) -> int {
+		if b.test != nil do return max(int)
+		key := b.hd != nil ? b.hd.name : b.key // a handler's node is keyed by its name
+		if k, ok := c.dep_order[key]; ok do return k
+		return max(int) - 1
 	}
-	for b in bodies do walk(c, b, true)
+	Keyed :: struct {
+		b: Body,
+		k: int,
+	}
+	keyed := make([]Keyed, len(bodies), context.temp_allocator)
+	for b, i in bodies do keyed[i] = Keyed{b, order(c, b)}
+	slice.stable_sort_by(keyed, proc(x, y: Keyed) -> bool {return x.k < y.k})
+	for kb, i in keyed do bodies[i] = kb.b
+	esc_bodies = len(bodies)
+	readers := make(map[string][dynamic]int, len(bodies), context.temp_allocator)
+	dirty := make([]bool, len(bodies), context.temp_allocator)
+	for &d in dirty do d = true
+	states := make([]map[string]bool, len(bodies), context.temp_allocator)
+	fact_key :: proc(b: Body) -> string {
+		if b.decl != nil do return b.key
+		if b.hd != nil do return b.key // "handler:name"
+		return ""
+	}
+	// a reader walked after a fact changed has read it already: only those walked before the
+	// change (or the body itself) go again
+	walked_at := make([]int, len(bodies), context.temp_allocator)
+	Change :: struct {
+		key: string,
+		at:  int,
+	}
+	clock := 0
+	for round in 0 ..< 32 {
+		changed := make([dynamic]Change, context.temp_allocator)
+		for b, i in bodies {
+			if !dirty[i] do continue
+			dirty[i] = false
+			clock += 1
+			walked_at[i] = clock
+			if round == 0 {
+				reads := make(map[string]bool, 8, context.temp_allocator)
+				if walk(c, b, false, &states[i], &reads) do append(&changed, Change{fact_key(b), clock})
+				for k in reads {
+					list := readers[k]
+					append(&list, i)
+					readers[k] = list
+				}
+			} else if walk(c, b, false, &states[i]) {
+				append(&changed, Change{fact_key(b), clock})
+			}
+		}
+		if len(changed) == 0 do break
+		for ch in changed do if list, ok := readers[ch.key]; ok do for j in list do if walked_at[j] <= ch.at do dirty[j] = true
+	}
+	for b, i in bodies do walk(c, b, true, &states[i])
 }

@@ -35,6 +35,11 @@ display_type_name :: proc(name: string) -> string {
 // bare `Error` means the current file's own type; when the file has none and several modules
 // declare one, it is ambiguous (Z0212) and the fix qualifies it.
 qualify_module_types :: proc(c: ^Checker, modules: []^syntax.Module) {
+	// one module besides the prelude imports nothing: there is no `alias.T` to qualify and no
+	// name two modules declare, so its syntax needn't be walked
+	others := 0
+	for m in modules do if m.file != 0 do others += 1
+	if others <= 1 do return
 	declared_in := make(map[string][dynamic]int, 16, context.temp_allocator) // name → module indices
 	for m, i in modules {
 		if m.file == 0 do continue

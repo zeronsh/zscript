@@ -96,12 +96,17 @@ dev_checked: time.Tick
 apply_reload :: proc(vm: ^zvm.VM, path: string, prev: ^zvm.Program) -> bool {
 	s2, ok := load(path, false)
 	if !ok do return false
+	defer driver.free_session(s2) // a save's session goes once its program is detached (register 165)
 	if s2.sink.error_count > 0 {
 		fmt.eprintf("[zl] reload of %s failed; the running version continues:\n", path)
 		print_diags(s2)
 		return false
 	}
-	np := zvm.compile_program(&s2.checker, s2.modules[:], s2.checker.file_prefix, prev)
+	np, _, msg := driver.compile_detached(s2, prev)
+	if np == nil {
+		fmt.eprintf("[zl] reload of %s failed: %s\n", path, msg)
+		return false
+	}
 	r := zvm.reload(vm, np)
 	if r.refused {
 		fmt.eprintf("[zl] error[Z0960]: reload of %s refused (live state, spec §11.4); the running version continues:\n", path)

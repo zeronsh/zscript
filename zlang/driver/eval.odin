@@ -35,6 +35,7 @@ eval_compile_impl :: proc(source, name: string) -> (id: int, diagnostics: string
 	b := strings.builder_make()
 	if s.sink.error_count > 0 {
 		diag.render_human(&s.sink, &b)
+		free_session(s)
 		return -1, strings.to_string(b)
 	}
 	// no capabilities: every function of the module must be pure
@@ -46,8 +47,17 @@ eval_compile_impl :: proc(source, name: string) -> (id: int, diagnostics: string
 			fmt.sbprintf(&b, "error: `%s` needs %s, and an evaluated module gets no capabilities (spec §20.4)\n", key, strings.join(labels[:], ", ", context.temp_allocator))
 		}
 	}
-	if strings.builder_len(b) > 0 do return -1, strings.to_string(b)
-	p := zvm.compile_program(&s.checker, s.modules[:], s.checker.file_prefix)
+	if strings.builder_len(b) > 0 {
+		free_session(s)
+		return -1, strings.to_string(b)
+	}
+	// the session stays while the module is open (calls decode arguments by its types); the
+	// program is detached from it all the same, and both go at close
+	p, _, msg := compile_detached(s, nil)
+	if p == nil {
+		free_session(s)
+		return -1, msg
+	}
 	vm := new(zvm.VM)
 	zvm.vm_init(vm, p)
 	append(&modules_eval, Eval_Module{session = s, vm = vm})
@@ -92,5 +102,7 @@ eval_close_impl :: proc(id: int) {
 	if id < 0 || id >= len(modules_eval) || modules_eval[id].closed do return
 	m := &modules_eval[id]
 	zvm.vm_destroy(m.vm)
+	free_session(m.session)
+	m.session = nil
 	m.closed = true
 }

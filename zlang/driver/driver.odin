@@ -39,6 +39,24 @@ new_session :: proc() -> ^Session {
 	return s
 }
 
+// The program of a checked session, for a VM, detached from the session (register 165): it is
+// compiled in the session's arena and goes through the image format, which copies everything a
+// program keeps (as `zl build` and `zl_load_image` do), so the session can be freed as soon as
+// the caller has read what it needs. The prelude's text stays out of the sources, as in an
+// image. `p` is nil (with `msg`) only if the two disagree, which is a bug.
+compile_detached :: proc(s: ^Session, prev: ^zvm.Program) -> (p: ^zvm.Program, files: []zvm.Source_File, msg: string) {
+	image: []u8
+	{
+		context.allocator = session_allocator(s)
+		built := zvm.compile_program(&s.checker, s.modules[:], s.checker.file_prefix, prev)
+		fs := make([dynamic]zvm.Source_File)
+		for src, i in s.sink.sources do append(&fs, zvm.Source_File{path = src.path, text = i == 0 ? "" : src.text})
+		image = zvm.serialize(built, fs[:])
+		zvm.discard_program(built) // its constants go back to the collector; the rest goes with the arena
+	}
+	return zvm.deserialize(image)
+}
+
 // The session's arena, for more work whose results go when the session does.
 session_allocator :: proc(s: ^Session) -> runtime.Allocator {
 	return s.owns_arena ? virtual.arena_allocator(&s.arena) : context.allocator

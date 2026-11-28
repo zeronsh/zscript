@@ -217,10 +217,15 @@ repl_publish :: proc(r: ^Repl, src: string) -> (s: ^Session, errors: string, dia
 	s = driver.load_text("<repl>", src, false, nil)
 	if s.sink.error_count > 0 {
 		errors, diags = repl_diags(s)
+		driver.free_session(s)
 		return nil, errors, diags
 	}
-	p := zvm.compile_program(&s.checker, s.modules[:], s.checker.file_prefix, r.vm != nil ? r.vm.p : nil)
-	s.program = p
+	// detached, so the caller frees the session when it has read the input's types (register 165)
+	p, _, msg := driver.compile_detached(s, r.vm != nil ? r.vm.p : nil)
+	if p == nil {
+		driver.free_session(s)
+		return nil, fmt.aprintf("error: %s\n", msg), ""
+	}
 	if r.vm == nil {
 		r.vm = new(zvm.VM)
 		zvm.vm_init(r.vm, p)
@@ -232,6 +237,7 @@ repl_publish :: proc(r: ^Repl, src: string) -> (s: ^Session, errors: string, dia
 			b := strings.builder_make()
 			strings.write_string(&b, "error[Z0960]: the session refused this change (live values depend on the old definition):\n")
 			for x in res.blockers do fmt.sbprintf(&b, "  - %s\n", x)
+			driver.free_session(s)
 			return nil, strings.to_string(b), ""
 		}
 	}
@@ -247,10 +253,12 @@ repl_input :: proc(r: ^Repl, text: string) -> Repl_Result {
 		kept := make([dynamic]Repl_Decl)
 		for d in r.decls do if !slice.contains(names[:], d.name) do append(&kept, d)
 		r.decls = kept
-		if _, errs, dj := repl_publish(r, repl_source(r, text)); errs != "" {
+		published, errs, dj := repl_publish(r, repl_source(r, text))
+		if errs != "" {
 			r.decls = saved
 			return {errors = errs, diags = dj}
 		}
+		driver.free_session(published)
 		append(&r.decls, Repl_Decl{name = strings.join(names[:], ", "), text = strings.clone(text)})
 		return {defined = strings.join(names[:], ", "), ok = true}
 	}
@@ -261,6 +269,7 @@ repl_input :: proc(r: ^Repl, text: string) -> Repl_Result {
 	ret := ann != "" ? fmt.tprintf(" -> %s", ann) : "" // the annotation types the result (and fills a record's defaults)
 	s, errs, dj := repl_publish(r, repl_source(r, fmt.tprintf("fn %s()%s\n%s\nend\n", fname, ret, indent(expr))))
 	if errs != "" do return {errors = errs, diags = dj}
+	defer driver.free_session(s) // what is kept below (types, output) is copied out of it
 	g := s.checker.globals[fname]
 	fnode := check.node(&s.checker.s, g.ty)
 	// the same authority rule as `zl run`: new authority over the machine is granted by name

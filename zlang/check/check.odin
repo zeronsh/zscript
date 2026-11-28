@@ -206,6 +206,7 @@ Checker :: struct {
 	closed_intros:     map[rawptr]bool,   // owners whose closes were inserted
 	resource_captures: [dynamic]Resource_Capture,
 	prelude_types:     map[string]string, // prelude types a program shadows → their renamed keys (shadow.odin)
+	dep_order:         map[string]int,    // declaration key → its component's place in dependency order (callees first)
 	embedded:          map[^syntax.Expr]bool, // `embed(...)` arguments already replaced by the file's bytes
 	linear_rewrote:    bool,
 	// a `$cast` (`n as f64`) whose operand's type waits on an ambiguous method call: the pass
@@ -1160,6 +1161,9 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 		}
 	}
 	sccs := tarjan(nodes[:])
+	// the escape pass walks bodies in the same order, callees first (run_escape)
+	c.dep_order = make(map[string]int, len(nodes))
+	for scc, k in sccs do for i in scc do c.dep_order[nodes[i].key] = k
 	diag.phasef("check: reach (%d of %d)", len(nodes) - len(c.skipped), len(nodes))
 	for scc in sccs {
 		if nodes[scc[0]].key in c.skipped do continue // a component is reached whole or not at all
@@ -1229,7 +1233,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 		run_escape(c, modules)
 		check_resource_captures(c)
 	}
-	diag.phase("check: escape")
+	diag.phasef("check: escape (%d bodies walked %d times, %d runs)", esc_bodies, esc_walks, esc_runs)
 	if c.sink.error_count == 0 {
 		for m in modules {
 			if m.file == 0 do continue // the prelude may use builtins directly
@@ -2754,8 +2758,14 @@ short_name :: proc(name: string) -> string {
 // §11.4). Both engines run the rewritten call.
 @(private)
 key_ui_cells :: proc(c: ^Checker) {
+	// keying walks every function, building a site name per block: only files that can hold
+	// such a call (their text mentions `cell`) are walked
+	maybe := make(map[int]bool, 8, context.temp_allocator)
+	for src, f in c.sink.sources do if f != 0 && strings.contains(src.text, "cell") do maybe[f] = true
+	if len(maybe) == 0 do return
 	for key, g in c.globals {
 		if g.kind != .Fn || g.file == 0 || g.fn_decl == nil || g.fn_decl.body == nil do continue
+		if !(g.file in maybe) do continue
 		sites := syntax.ui_cell_sites(g.fn_decl.body, key, context.temp_allocator)
 		for e, site in sites {
 			call := &e.v.(syntax.Call_E)
