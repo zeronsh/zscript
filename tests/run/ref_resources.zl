@@ -1,0 +1,24 @@
+-- A `Ref` can own a resource (spec §6.5): `Ref.new` moves it in, `swap` hands back the old one
+-- for its new owner to close, and the `Ref`'s scope closes what it still holds. `get` and `set`
+-- would copy or drop it, so they are refused for resources (tests/check/ref_resource_get.zl).
+fn openFds() -> Int ! {Fs, Fail<IoError>}
+    Fs.list("/proc/self/fd").len()
+end
+
+fn rotate() -> Unit ! {Console, Fs, Async, Fail<IoError>}
+    current = Ref.new(File.open("refres_a.txt"))
+    old = current.swap(File.open("refres_b.txt"))
+    print("the old file says {old.readLine()}")
+    newer = current.swap(File.open("refres_a.txt"))
+    print("the next one says {newer.readLine()}")
+end
+
+fn main() ! {Console, Fs, Async, Fail<IoError>}
+    Fs.write("refres_a.txt", "alpha\n")
+    Fs.write("refres_b.txt", "beta\n")
+    before = openFds()
+    rotate()
+    print("open descriptors back to where they were: {openFds() == before}")
+    Fs.remove("refres_a.txt")
+    Fs.remove("refres_b.txt")
+end

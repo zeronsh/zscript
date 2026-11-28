@@ -13,7 +13,7 @@ builtin_arity :: proc(name: string) -> int {
 	switch name {
 	case "ref_new", "ref_get", "cleanup_push", "str_codes", "str_from_codes", "resource_close":
 		return 1
-	case "ref_set", "compare":
+	case "ref_set", "compare", "ref_swap":
 		return 2
 	case "show", "panic", "assert", "list_len", "str_len", "str_chars", "str_trim", "to_float", "to_int", "sqrt", "floor", "str_to_upper", "str_to_lower":
 		return 1
@@ -88,6 +88,11 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 	case "ref_set":
 		args[0].(^Ref_V).value = args[1]
 		return Unit_V{}, true
+	case "ref_swap":
+		r := args[0].(^Ref_V)
+		old := r.value
+		r.value = args[1]
+		return old, true
 	case "resource_close":
 		close_resources(args[0])
 		return Unit_V{}, true

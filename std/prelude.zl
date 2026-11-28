@@ -1576,6 +1576,12 @@ fn Ref.set(r, value)
     ref_set(r, value)
 end
 
+--- Puts `value` in and gives back what was there: how a resource moves in and out of a `Ref`
+--- (`old = conn.swap(fresh)`), since `get` would copy it and `set` would drop the old one.
+fn Ref.swap(r, value)
+    ref_swap(r, value)
+end
+
 --- Applies `f` to the value.
 fn Ref.update(r, f)
     ref_set(r, f(ref_get(r)))
@@ -1633,10 +1639,15 @@ fn Channel.close(ch) -> Unit ! {Async}
 end
 
 --- Runs `body` for each item until the channel is closed and drained; `break()` stops early.
+--- Each item is lent to `body` and closed after it, if it is a resource (a channel of files
+--- hands each file to the block, which owns none of them past its turn).
 fn Channel.each(ch, body: (a) -> r ! {Break, Continue})
     loop do
         match ch.next() with
-            Some(item) then body(item)
+            Some(item) then
+                ensure(() => resource_close(item)) do
+                    body(item)
+                end
             None then break()
         end
     end

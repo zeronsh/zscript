@@ -454,7 +454,7 @@ walk_lin :: proc(lv: ^Lv, e: ^syntax.Expr, pos: Use) {
 			l := lin_of(c, e.ty)
 			if l.affine {
 				d := lerr(lv, "Z0448", e.span, "`.%s` is a resource inside another value; it can't be moved out on its own", v.name)
-				if d != nil do diag.with_help(d, "move the whole value, or lend the field: `use(r.%s)`", v.name)
+				if d != nil do diag.with_help(d, "take the value apart, which moves the field to its own name: `{{ %s }} = %s` (name its other resource fields too, so they keep an owner), or lend the field: `use(%s.%s)`", v.name, expr_text(lv.c, v.object), expr_text(lv.c, v.object), v.name)
 			} else if tracked(l) {
 				require_unrestricted(lv, l.vars[:], e.span, "copies a field")
 			}
@@ -550,6 +550,13 @@ walk_call :: proc(lv: ^Lv, e: ^syntax.Expr, v: ^syntax.Call_E) {
 	case .Ctor:
 		for a in v.args do walk_lin(lv, a, .Consume)
 	case .Global:
+		if x := closes_after(v); x != nil {
+			// `ensure(() => resource_close(x)) do body end`, written by hand (`Channel.each`):
+			// the body may lend `x`, and the cleanup consumes it however the body ends
+			walk_lin(lv, v.args[1], .Borrow)
+			walk_lin(lv, x, .Consume)
+			return
+		}
 		sinks := c.sinks[v.target]
 		for a, i in v.args {
 			lam, is_lam := a.v.(syntax.Lambda_E)
@@ -574,6 +581,12 @@ walk_call :: proc(lv: ^Lv, e: ^syntax.Expr, v: ^syntax.Call_E) {
 		switch v.target {
 		case "resource_close":
 			for a in v.args do walk_lin(lv, a, .Consume)
+		case "ref_new":
+			// a `Ref` takes its value (a resource in a `Ref` is the `Ref`'s, closed with it)
+			for a in v.args do walk_lin(lv, a, .Consume)
+		case "ref_swap":
+			walk_lin(lv, v.args[0], .Borrow)
+			walk_lin(lv, v.args[1], .Consume)
 		case "show", "compare", "list_len", "panic", "assert", "cleanup_push", "str_join":
 			for a in v.args do walk_lin(lv, a, .Borrow)
 		case:
@@ -591,6 +604,17 @@ walk_call :: proc(lv: ^Lv, e: ^syntax.Expr, v: ^syntax.Call_E) {
 		lv.why = fmt.tprintf("`%s.%s` would pass it to a handler that may keep it", v.effect, v.op)
 		for a, i in v.args {
 			lent := i < len(op.params) && lin_of(c, op.params[i]).affine
+			// a channel takes what is sent: ownership passes to whoever receives it (§6.5)
+			if v.effect == "Async" && v.op == "send" && i == 1 {
+				walk_lin(lv, a, .Consume)
+				continue
+			}
+			// the runtime's own operations (channels, fibers, sockets) keep nothing they are
+			// given: a channel of resources is lent to `send`, `next` and `close`
+			if v.effect == "Async" {
+				walk_lin(lv, a, .Borrow)
+				continue
+			}
 			walk_lin(lv, a, lent ? .Borrow : .Copy)
 		}
 		lv.why = saved
@@ -963,7 +987,14 @@ solve_unrestricted :: proc(c: ^Checker, k: Constraint) {
 	l := lin_of(c, k.ty)
 	if l.affine {
 		d := err(c, "Z0449", k.span, "this passes a resource (`%s`) where %s", type_string(&c.s, k.ty), k.why != "" ? k.why : "may copy or drop it")
-		diag.with_help(d, "resources can't be copied or dropped; keep it with its owner, or pass what you read from it")
+		switch {
+		case strings.contains(k.why, "`ref_get`"):
+			diag.with_help(d, "a `Ref` owns the resource it holds and `get` would copy it; take it out with `old = r.swap(replacement)` (then close or pass on `old`)")
+		case strings.contains(k.why, "`ref_set`"):
+			diag.with_help(d, "`set` would drop the resource the `Ref` holds; use `old = r.swap(replacement)` and close or pass on `old`")
+		case:
+			diag.with_help(d, "resources can't be copied or dropped; keep it with its owner, or pass what you read from it")
+		}
 		return
 	}
 	for v in l.vars {
@@ -1015,4 +1046,18 @@ con_name :: proc(c: ^Checker, t: Type_Id) -> string {
 	if t == 0 do return ""
 	n := c.s.nodes[resolve(&c.s, t)]
 	return n.kind == .Con ? n.name : ""
+}
+
+// The variable a hand-written `ensure(() => resource_close(x)) do … end` closes, or nil.
+@(private)
+closes_after :: proc(v: ^syntax.Call_E) -> ^syntax.Expr {
+	if v.target != "ensure" || len(v.args) != 2 do return nil
+	lam, ok := v.args[0].v.(syntax.Lambda_E)
+	if !ok || lam.closer || len(lam.params) != 0 do return nil
+	call, isc := lam.body.v.(syntax.Call_E)
+	if !isc || len(call.args) != 1 do return nil
+	id, isid := call.callee.v.(syntax.Ident_E)
+	if !isid || id.name != "resource_close" do return nil
+	if _, isvar := call.args[0].v.(syntax.Ident_E); !isvar do return nil
+	return call.args[0]
 }

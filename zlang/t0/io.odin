@@ -324,6 +324,10 @@ close_resources :: proc(v: Value) {
 		for f in x.vals do close_resources(f)
 	case ^List_V:
 		for e in x.items do close_resources(e)
+	case ^Chan_T:
+		for e in x.items[min(x.head, len(x.items)):] do close_resources(e)
+	case ^Ref_V:
+		close_resources(x.value)
 	}
 }
 

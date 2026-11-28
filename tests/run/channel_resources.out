@@ -1,0 +1,3 @@
+got: Some("first file")
+got: Some("second file")
+open descriptors back to where they were: true

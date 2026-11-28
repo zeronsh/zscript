@@ -189,6 +189,7 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 140 | Effects and handlers were one global namespace across modules | **Changed (§20.6)** | They follow the types' rule: a name two modules declare gets each module's identity in that module's syntax, other files qualify it through the import alias (`net.Log` in rows, clauses, operation calls, `with net.Quiet`), and a bare ambiguous name is Z0212 with fixes. |
 | 141 | Whether the standard library should also ship as `import("std/…")` modules | **Decided (§20.6)** | No: the prelude is the standard library. One namespace that programs shadow (registers 90, 109) means adding to std never breaks a program, images tree-shake what is unused, and agents never choose an import. Measured: checking a one-line program with the 5,200-line prelude takes 0.02–0.04 s. Fallback criterion: when that exceeds 0.1 s on this kind of machine, split rarely used areas into modules checked on demand. |
 | 142 | General `Row.map` was staged, with Rose's typing restricted to a fixed set of type functions | **Changed (§5.6)** | `Row.map` and `Row.fold` are elaborated where the record's fields are known: one copy of the block per field, each checked at its field's type. That needs no higher-rank inference and accepts any block, at the price of requiring closed rows at the call (Z0242); generic code over open rows is the case Rose covers and this doesn't. Fallback criterion: a library that must map over a row it receives generically triggers Rose-style row types. |
+| 143 | Resources could not be stored in a `Ref` or sent over a channel (both were copies), and a field could not be moved out | **Changed (§6.5)** | Containers that own one slot or a queue take ownership: `Ref.new`/`Channel.send` consume, `Ref.swap` is the only way out of a `Ref` (as `std::mem::replace` in Rust and `swap` in Linear Haskell), `receive` transfers to the receiver, and dropping the container closes its contents. `get`/`set` stay copying and are refused for resources at instantiation (Z0449). Moving a single field out is not added: destructuring already moves each named part to its own name (and refuses to leave a resource field out, Z0450), so partial-move tracking (Rust's per-field drop state) would add a second mechanism for the same thing. Fallback criterion: a program where destructuring forces a needless rebuild of a large record (measured as a copy in a profile) adds per-field moves. |
 
 ---
 
@@ -1548,6 +1549,7 @@ These are **targets**, not measurements. Each will be evaluated on named referen
 | Lifetimes | Service, root and scoped capability classes; second-class blocks; static non-escape |
 | Errors | `Fail<T[set]>` with set subtraction; defects kept separate |
 | Multi-shot safety | Control-flow linearity qualifiers, inferred |
+| Resources | Affine, closed by their owner's scope on every exit path; ownership moves into `Ref`s and channels and out through `swap`, `receive` and destructuring (register 143) |
 | Async | Root-control `Suspend`; no coloring |
 | Concurrency | Structured: Trio nurseries as a lexical `Spawn<E>` capability; typed fail-fast supervision (first failure cancels the scope and is re-raised with the merged error row); cooperative cancellation at suspension points |
 | Parallelism | One worker per core, `Send` inferred, atomic RC only once shared |
@@ -1626,9 +1628,9 @@ Each milestone ends with a measurable exit criterion. Benchmarking starts at M2,
 - **ZBC.** Images with a structural verifier.
 - **Host.** I/O root effects, and the `zl_*` embedding ABI with a host-driven scheduler.
 - **Tooling.** `zl fmt`/`fix`/`diff`/`mcp`/`dev`, and the §19 application running with its test.
-- **Verification.** About 200 regression checks, differential fuzzing of the VM against T0, collector stress under AddressSanitizer, and ZBC corruption fuzzing.
+- **Verification.** About 700 regression checks, differential fuzzing of the VM against T0, collector stress under AddressSanitizer, and ZBC corruption fuzzing.
 
-Not yet built: Perceus (§10), the generated T1, T2 and T3 tiers (§8.4), typed ZBC verification, general `Row.map` (§5.6, staged), sized numerics and `Bytes` (§3.2, staged), linearity qualifiers with affine resources (§5.5), plugin isolates (§12.4; budgets exist), GumTree site IDs (§11.2), Upgrade of suspended frames (§11.5), and the Lean mechanization (§15).
+Since built: `Row.map`/`Row.fold` by elaboration (register 142), `Bytes` (register 82), affine resources with ownership through `Ref`s and channels (registers 111, 137, 143), isolates with their own heaps and budgets (§12.4), and site IDs from anchored paths (register 138). Not yet built: Perceus (§10), the generated T1, T2 and T3 tiers (§8.4), typed ZBC verification, sized numerics (§3.2, staged), per-row `E¹` qualifiers (register 137's fallback), Upgrade of suspended frames (§11.5), and the Lean mechanization (§15). `docs/status.md` is the current account.
 
 | M | Deliverable | Exit criterion |
 |---|---|---|

@@ -121,7 +121,21 @@ instantiate_global :: proc(c: ^Checker, key: string, ty: Type_Id, span: Span) ->
 	for fc in cs {
 		if nv, ok := m[fc.var]; ok {
 			why := fc.why
-			if fc.ability == UNRESTRICTED do why = fmt.tprintf("`%s` %s", key, fc.why)
+			if fc.ability == UNRESTRICTED {
+				// A chain (`Ref.get` → `ref_get` → …) names the function called and the one
+				// that keeps the value: "`Ref.get` (through `ref_get`) would copy or keep it".
+				inner, rest := fc.why, ""
+				if strings.has_prefix(inner, "`") {
+					if e := strings.index_byte(inner[1:], '`'); e >= 0 {
+						inner, rest = inner[:e + 2], inner[e + 2:]
+						if strings.has_prefix(rest, " (through ") {
+							// name only the direct callee, not the whole chain
+							rest = rest[strings.index(rest, ")") + 1:]
+						}
+					}
+				}
+				why = rest != "" ? fmt.tprintf("`%s` (through %s)%s", key, inner, rest) : fmt.tprintf("`%s` %s", key, fc.why)
+			}
 			append(&c.constraints, Constraint{ty = nv, ability = fc.ability, span = span, file = c.cur_file, decl = c.cur_decl, why = why})
 		}
 	}

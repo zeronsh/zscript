@@ -1,0 +1,20 @@
+-- Moving a resource out of a record (spec §6.5, register 143): destructuring moves each named
+-- field to its own name, whose scope then closes it. `h.file` alone is Z0448, with this
+-- rewrite as its help.
+fn openFds() -> Int ! {Fs, Fail<IoError>}
+    Fs.list("/proc/self/fd").len()
+end
+
+fn firstLines() -> Unit ! {Console, Fs, Async, Fail<IoError>}
+    pair = { left: File.open("fmove.txt"), right: File.open("fmove.txt"), label: "pair" }
+    { left, right, label } = pair
+    print("{label}: {left.readLine()} and {right.readLine()}")
+end
+
+fn main() ! {Console, Fs, Async, Fail<IoError>}
+    Fs.write("fmove.txt", "line\n")
+    before = openFds()
+    firstLines()
+    print("open descriptors back to where they were: {openFds() == before}")
+    Fs.remove("fmove.txt")
+end

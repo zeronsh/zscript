@@ -1,0 +1,48 @@
+-- Resources through channels (spec §6.5): `send` moves a file into the channel, the receiver
+-- owns what it takes, `each` closes each item after its block, and a channel dropped with
+-- items still queued closes them. Open descriptors are counted before and after (Linux).
+fn openFds() -> Int ! {Fs, Fail<IoError>}
+    Fs.list("/proc/self/fd").len()
+end
+
+fn main() ! {Console, Fs, Async, Fail<IoError>}
+    Fs.write("chres_a.txt", "first file\n")
+    Fs.write("chres_b.txt", "second file\n")
+    before = openFds()
+    files = Channel.new()
+    Async.scope do
+        Async.spawn do
+            ["chres_a.txt", "chres_b.txt"].each do |name|
+                f = File.open(name)
+                files.send(f)
+            end
+            files.close()
+        end
+        Async.spawn do
+            files.each do |f|
+                print("got: {f.readLine()}")
+            end
+        end
+        ()
+    end
+    dropUndrained()
+    report(before)
+end
+
+-- a channel nobody drains: its file closes with it, when its owner's scope ends
+fn dropUndrained() -> Unit ! {Fs, Async, Fail<IoError>}
+    pending = Channel.new()
+    Async.scope do
+        Async.spawn do
+            g = File.open("chres_a.txt")
+            pending.send(g)
+        end
+        ()
+    end
+end
+
+fn report(before: Int) -> Unit ! {Console, Fs, Fail<IoError>}
+    print("open descriptors back to where they were: {openFds() == before}")
+    Fs.remove("chres_a.txt")
+    Fs.remove("chres_b.txt")
+end

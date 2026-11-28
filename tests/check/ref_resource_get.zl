@@ -1,0 +1,11 @@
+-- expect-codes: Z0449 Z0449
+-- A `Ref` owns the resource it holds (spec §6.5): `get` would copy it and `set` would drop the
+-- old one, so both are refused for resources; the help points at `swap`.
+fn main() ! {Console, Fs, Async, Fail<IoError>}
+    Fs.write("refget.txt", "x")
+    r = Ref.new(File.open("refget.txt"))
+    f = r.get()
+    print(f.readLine())
+    g = File.open("refget.txt")
+    r.set(g)
+end

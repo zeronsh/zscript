@@ -151,12 +151,17 @@ moves it, and the old name can't be used afterwards:
 	{"Z0448", "resource moved from where it is not owned", `Only the owner of a resource may move it. A block passed to a loop may run
 many times, so it can't move what it captures; a pattern binder or a lambda
 parameter is lent; a field can't be moved out on its own. Use the resource where
-it is lent, and move whole values from the scope that owns them.`},
+it is lent, and move whole values from the scope that owns them. To take a field,
+destructure the owner, naming its other resource fields too:
+    { file, log } = job     -- not f = job.file`},
 	{"Z0449", "resource copied or dropped", `This code would copy a resource or drop it without closing: a generic function
 that duplicates or ignores its argument, indexing (which copies), a handler
-argument, a Ref, a channel, or a closure that outlives the owner. Keep the
+argument, Ref.get or Ref.set, or a closure that outlives the owner. Keep the
 resource with its owner and pass what you read from it:
     lines = readAll(f)      -- not keepForLater(f)
+A Ref or a channel owns what is moved into it: take a Ref's resource out with
+    old = current.swap(next)   -- not current.get()
+and a channel's with receive or each, which hand it to the receiver.
 A fiber may borrow it when it is spawned into an Async.scope inside the owner's
 scope, because the scope waits for it before the owner closes anything:
     Async.scope do Async.spawn do c.write(data) end end`},

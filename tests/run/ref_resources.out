@@ -1,0 +1,3 @@
+the old file says Some("alpha")
+the next one says Some("beta")
+open descriptors back to where they were: true

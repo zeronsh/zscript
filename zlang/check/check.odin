@@ -881,6 +881,8 @@ register_builtins :: proc(c: ^Checker) {
 	builtin(c, "ref_get", {con(s, "Ref", r2)}, r2)
 	r3 := gv(c)
 	builtin(c, "ref_set", {con(s, "Ref", r3), r3}, U)
+	r4 := gv(c)
+	builtin(c, "ref_swap", {con(s, "Ref", r4), r4}, r4)
 	// `ensure`'s primitive: the cleanup runs when the calling frame is left (spec §6.5)
 	builtin(c, "cleanup_push", {fun(s, {}, U, new_var(s, c.level, true))}, U)
 	// closes every native resource in a value: inserted where an owner's scope ends (§6.5)

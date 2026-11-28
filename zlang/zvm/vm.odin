@@ -1536,7 +1536,7 @@ builtin_arity :: proc(name: string) -> int {
 		return 2
 	case "show", "panic", "assert", "list_len", "str_len", "str_chars", "str_trim", "to_float", "to_int", "sqrt", "floor", "str_to_upper", "str_to_lower", "ref_new", "ref_get", "cleanup_push", "str_codes", "str_from_codes", "resource_close":
 		return 1
-	case "list_get", "list_push", "str_split", "str_join", "str_contains", "ref_set", "str_index_of", "str_starts_with", "str_ends_with", "parallel_map", "format_value", "float_op", "int_op", "int_to_string", "int_parse":
+	case "list_get", "list_push", "str_split", "str_join", "str_contains", "ref_set", "ref_swap", "str_index_of", "str_starts_with", "str_ends_with", "parallel_map", "format_value", "float_op", "int_op", "int_to_string", "int_parse":
 		return 2
 	case "float_op2", "int_op2":
 		return 3
@@ -1830,6 +1830,11 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 	case "ref_set":
 		(^Ref_O)(args[0].p).v = args[1]
 		return UNIT, true
+	case "ref_swap":
+		r := (^Ref_O)(args[0].p)
+		old := r.v
+		r.v = args[1]
+		return old, true
 	case "parallel_map":
 		return parallel_map(vm, args[0], args[1])
 	case "resource_close":
