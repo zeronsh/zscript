@@ -96,6 +96,12 @@ Proto :: struct {
 	slot:    int,      // top-level fns: stable identity across generations (spec §11.2)
 	iface:   u64,      // top-level fns: hash of the inferred signature and parameter modes
 	body_hash: u64,    // top-level fns: hash of the code (to report what a reload changed)
+	// lambdas (spec §11.4): a stable site ID and the layout of what they capture, so a closure
+	// created by old code runs the newest code at its site when the layout is the same
+	site:      string,
+	layout:    u64,
+	up:        ^Proto, // resolve_lambda's answer for generation `up_gen`
+	up_gen:    int,
 }
 
 Clause_Kind :: enum u8 {
@@ -176,6 +182,12 @@ Program :: struct {
 	// what a host may pass each top-level fn (zl_call's typed boundary, spec §12.3): kept in
 	// images too, so a host loads a `.zbc` and still gets Z0940 instead of a crash
 	boundary: map[string][]Boundary_Param,
+	// epoch reclamation (spec §11.7 step 8): the constants this generation allocated, and the
+	// collection that last found its code in use (a frame, a closure, a slot)
+	perm_objects: ^Header,
+	lambda_sites: map[string]^Proto, // site ID → this generation's lambda there
+	reach:        u32,
+	reclaimed:    bool,
 }
 
 Boundary_Kind :: enum u8 {

@@ -1,0 +1,16 @@
+-- run-args: --reload-with tests/run/reload/hot_reload_closures_v2.zl --reload-at 35
+-- engines: vm
+-- Closures across a reload (spec §11.4): `handler` was made by v1's `makeHandler`; v2 edits the
+-- lambda's body but captures the same `prefix`, so after t=35 the same closure runs v2's
+-- code. Its site (the lambda in `makeHandler`) is stable however the body changes.
+fn makeHandler(prefix: String) -> (Int) -> String
+    n => "{prefix} handled {n}"
+end
+
+fn main()
+    handler = makeHandler("v1's closure")
+        for(0..6) do |i|
+            Async.sleep(10.ms())
+            print(handler (i))
+            end
+        end

@@ -1,0 +1,12 @@
+-- `type`, `effect` and `handler` begin only top-level declarations, so inside a function they
+-- are ordinary names: variables, parameters, pattern binders, fields.
+fn main()
+    type = "admin"
+    handler = (x: Int) => x + 1
+        effect = { type: type }
+            print("{type} {handler(1)} {effect.type}")
+            match Some(2) with
+                Some(kind) then print(kind)
+                None then ()
+            end
+        end

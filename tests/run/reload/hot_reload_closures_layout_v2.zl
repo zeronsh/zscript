@@ -1,0 +1,16 @@
+-- run-args: --reload-with tests/run/reload/hot_reload_closures_layout_v2.zl --reload-at 35
+-- engines: vm
+-- A closure whose site's new code captures something else keeps running its own code
+-- (draining, spec §11.4): v2's lambda also captures `mark`, which v1's closure doesn't have.
+fn makeHandler(prefix: String) -> (Int) -> String
+    mark = "!"
+    n => "{prefix} HANDLED {n}{mark}"
+end
+
+fn main()
+    handler = makeHandler("v1's closure")
+        for(0..6) do |i|
+            Async.sleep(10.ms())
+            print(handler (i))
+            end
+        end

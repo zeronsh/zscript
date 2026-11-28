@@ -61,6 +61,8 @@ Heap :: struct {
 
 // Each thread has its own heap: parallel workers (spec §6.4) allocate and collect alone.
 @(thread_local) heap: Heap
+// Numbers collections, so marking can stamp each generation it finds in use.
+@(thread_local) gc_epoch: u32
 gc_debug: bool
 
 @(private)
@@ -79,8 +81,10 @@ gc_block :: proc(kind: Obj_Kind, size: int, count: int) -> rawptr {
 	h.heap_id = heap.id
 	h.next = nil
 	h.marked = false
-	if heap.perm_mode && heap.id != 0 {
-		h.next = heap.perms // only isolates free their constants (their program goes with them)
+	if heap.perm_mode {
+		// recorded: a program's constants go back to the collector when its generation is
+		// reclaimed, and an isolate frees the rest with itself
+		h.next = heap.perms
 		heap.perms = h
 	}
 	if !heap.perm_mode {
@@ -185,6 +189,7 @@ mark_vals :: proc(vs: []Val) {
 
 @(private)
 mark_frame :: proc(f: ^Frame) {
+	if f.proto != nil && f.proto.prog != nil do f.proto.prog.reach = gc_epoch // its generation is in use
 	mark_ptr(f.clo)
 	mark_ptr(f.caps)
 	if len(f.prompt) > 0 do mark_ptr(raw_data(f.prompt))
@@ -217,6 +222,7 @@ trace :: proc(h: ^Header) {
 		mark_vals((^Ctor_O)(p).args)
 	case .Clo:
 		c := (^Clo_O)(p)
+		if c.proto != nil && c.proto.prog != nil do c.proto.prog.reach = gc_epoch
 		mark_vals(c.captures)
 		mark_ptr(c.caps)
 	case .Box:
@@ -273,8 +279,13 @@ gc_safepoint :: proc(vm: ^VM) {
 }
 
 gc_collect :: proc(current: ^VM) {
+	gc_epoch += 1
 	for vm in live_vms {
 		if vm.heap_id != heap.id do continue // another isolate's: its heap is not this one
+		// the code every slot names is in use, and the current generation always is
+		vm.p.reach = gc_epoch
+		for pr in vm.slot_latest do if pr != nil && pr.prog != nil do pr.prog.reach = gc_epoch
+		for _, pr in vm.lambda_latest do if pr != nil && pr.prog != nil do pr.prog.reach = gc_epoch
 		top := top_of(vm)
 		// registers above the live window are dead: clear them so they can never be traced later
 		for i in top ..< vm.high_water do vm.regs[i] = UNIT
@@ -335,6 +346,7 @@ gc_collect :: proc(current: ^VM) {
 		h = next
 	}
 	heap.live = live
+	for vm in live_vms do if vm.heap_id == heap.id do reclaim_generations(vm)
 	// a memory budget (spec §12.4) is checked against what survives a collection
 	if current != nil && current.max_memory > 0 && live > current.max_memory && current.defect == nil {
 		fail(current, "Z0920", "memory budget exceeded: %d bytes live, the limit is %d", live, current.max_memory)
@@ -393,8 +405,72 @@ isolate_leave :: proc(vm: ^VM, saved: Heap, swapped: bool) {
 	heap = saved
 }
 
+// Generations that no frame, closure, continuation or slot uses any more (found by the
+// collection that just ran) give their code back, and their constants to the collector, which
+// frees those that nothing live refers to. A parallel worker never reclaims: it shares its
+// generations with the main VM.
+reclaim_generations :: proc(vm: ^VM) {
+	if heap.id != 0 && !vm.isolated do return
+	i := 0
+	for i < len(vm.programs) {
+		prog := vm.programs[i]
+		if prog == vm.p || prog.reach == gc_epoch || prog.reclaimed {
+			i += 1
+			continue
+		}
+		reclaim_program(prog)
+		ordered_remove(&vm.programs, i)
+	}
+}
+
+@(private)
+reclaim_program :: proc(prog: ^Program) {
+	prog.reclaimed = true
+	// constants become ordinary objects: still referenced ones survive the next collection
+	for o := prog.perm_objects; o != nil; {
+		next := o.next
+		o.perm = false
+		o.marked = false
+		o.next = heap.objects
+		heap.objects = o
+		o = next
+	}
+	prog.perm_objects = nil
+	free_proto :: proc(pr: ^Proto) {
+		delete(pr.code)
+		delete(pr.spans)
+		delete(pr.consts)
+		delete(pr.caps)
+		pr.code, pr.spans, pr.consts, pr.caps = {}, {}, {}, {}
+	}
+	// nothing refers to these protos any more (that is what the collection found), so they go
+	// too; their names stay, as a reported defect's trace may still show them
+	seen := make(map[^Proto]bool, len(prog.protos) + len(prog.fns) + len(prog.vals), context.temp_allocator)
+	for list in ([3][]^Proto{prog.protos[:], prog.fns[:], prog.vals[:]}) {
+		for pr in list {
+			if pr == nil || pr in seen do continue
+			seen[pr] = true
+			free_proto(pr)
+			free(pr)
+		}
+	}
+	delete(prog.protos)
+	delete(prog.fns)
+	delete(prog.vals)
+	delete(prog.fn_ids)
+	delete(prog.val_ids)
+	delete(prog.op_ids)
+	delete(prog.builtin_ids)
+	delete(prog.strings)
+	delete(prog.val_cache)
+	delete(prog.val_state)
+	prog.protos, prog.fns, prog.vals = nil, nil, nil
+	prog.fn_ids, prog.val_ids, prog.op_ids, prog.builtin_ids, prog.strings = nil, nil, nil, nil, nil
+	prog.val_cache, prog.val_state = nil, nil
+}
+
 // Frees every object of an isolate's heap (its VM is being destroyed).
-isolate_free :: proc(h: ^Heap) {
+isolate_free :: proc(h: ^Heap, programs: []^Program = nil) {
 	free_list :: proc(first: ^Header) {
 		for o := first; o != nil; {
 			next := o.next
@@ -415,6 +491,12 @@ isolate_free :: proc(h: ^Heap) {
 	}
 	free_list(h.objects)
 	free_list(h.perms)
+	for prog in programs do if !prog.reclaimed do free_list(prog.perm_objects)
 	delete(h.marks)
 	h^ = {}
+}
+
+// What zl_stats reports for the active heap and `vm`.
+vm_stats :: proc(vm: ^VM) -> (live: int, collections: int, generations: int) {
+	return heap.live, heap.collections, len(vm.programs)
 }

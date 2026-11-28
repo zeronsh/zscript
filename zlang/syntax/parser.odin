@@ -564,6 +564,11 @@ parse_params :: proc(p: ^Parser, close: Tok) -> [dynamic]Param {
 	prev_param_hi: u32
 	skip_nl(p)
 	for !at(p, close) && !at(p, .EOF) {
+		if p.block_depth > 0 || close == .Pipe {
+			#partial switch p.toks[p.pos].kind {
+			case .Type, .Effect, .Handler: p.toks[p.pos].kind = .Ident
+			}
+		}
 		t := peek(p)
 		if close == .RParen && java_param_ahead(p) {
 			// `String s`, `int n`, `List<String> xs`, `String[] args` (Java, C#, C): the name, then
@@ -2281,8 +2286,19 @@ parse_block :: proc(p: ^Parser, terms: Terminators) -> ^Expr {
 	return parse_block_ex(p, terms, false)
 }
 
+// `type`, `effect` and `handler` begin only top-level declarations, so inside a function
+// they are ordinary names (soft keywords): `type = json.get("type")`, `handler = make()`.
+@(private)
+soften :: proc(p: ^Parser) {
+	if p.block_depth == 0 || p.pos >= len(p.toks) do return
+	#partial switch p.toks[p.pos].kind {
+	case .Type, .Effect, .Handler: p.toks[p.pos].kind = .Ident
+	}
+}
+
 @(private)
 parse_stmt :: proc(p: ^Parser) -> Stmt {
+	soften(p)
 	t := peek(p)
 	if t.kind == .Fn && peek(p, 1).kind == .Ident {
 		return parse_fn(p, true)
@@ -3063,6 +3079,7 @@ is_lambda_parens_at :: proc(p: ^Parser, start: int) -> bool {
 
 @(private)
 parse_primary :: proc(p: ^Parser) -> ^Expr {
+	soften(p)
 	t := peek(p)
 	#partial switch t.kind {
 	case .Int:
@@ -4050,6 +4067,7 @@ parse_string_lit :: proc(p: ^Parser, t: Token) -> ^Expr {
 			expr_src := colon >= 0 ? frag[:colon] : frag
 			sub := Parser{src = expr_src, sink = p.sink, base = frag_base}
 			sub.toks = lex(expr_src, p.sink, frag_base)
+			sub.block_depth = max(p.block_depth, 1) // a hole is an expression: soft keywords are names
 			e := parse_expr(&sub)
 			if !at(&sub, .EOF) {
 				diag.error(p.sink, "Z0107", peek(&sub).span, "unexpected tokens inside string interpolation")
@@ -4129,6 +4147,7 @@ parse_pattern :: proc(p: ^Parser) -> ^Pattern {
 
 @(private)
 parse_pattern1 :: proc(p: ^Parser) -> ^Pattern {
+	soften(p)
 	t := peek(p)
 	#partial switch t.kind {
 	case .Ident:

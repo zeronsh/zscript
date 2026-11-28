@@ -30,6 +30,7 @@ FnC :: struct {
 	file:      int,
 	pseudo:    bool, // stands for a named handler's parameters; children analyse their own boxes
 	loops:     [dynamic]Loop_Ctx,
+	sites:     map[^syntax.Expr]string, // a top-level function's lambdas' site IDs (spec §11.2)
 }
 
 Loop_Ctx :: struct {
@@ -74,6 +75,13 @@ compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_pre
 	heap.perm_mode = true // constants live forever
 	defer heap.perm_mode = false
 	p := new(Program)
+	// this program's constants are listed apart, for reclamation (gc.odin)
+	saved_perms := heap.perms
+	heap.perms = nil
+	defer {
+		p.perm_objects = heap.perms
+		heap.perms = saved_perms
+	}
 	p.types = type_metas(chk)
 	p.has_shadowed = len(chk.prelude_types) > 0
 	for b, i in BUILTINS {
@@ -597,6 +605,7 @@ compile_fn_body :: proc(p: ^Program, chk: ^check.Checker, pr: ^Proto, parent: ^F
 	f := new(FnC)
 	f^ = FnC{p = p, chk = chk, proto = pr, parent = parent, file = file, self_name = self_name}
 	pr.prog = p
+	if parent == nil && file != 0 do f.sites = syntax.lambda_sites(body, pr.name)
 	if parent != nil && !parent.pseudo {
 		f.boxed = parent.boxed
 	} else {
@@ -1183,6 +1192,15 @@ compile_lambda :: proc(f: ^FnC, e: ^syntax.Expr, params: []syntax.Param, body: ^
 	pr.latent = latent
 	compile_fn_body(f.p, f.chk, pr, f, params, body, f.file, self_name)
 	append(&f.p.protos, pr)
+	root := f
+	for root.parent != nil do root = root.parent
+	if e != nil {
+		if site, ok := root.sites[e]; ok {
+			pr.site = site
+			pr.layout = closure_layout(f, pr, body, len(latent))
+			f.p.lambda_sites[site] = pr
+		}
+	}
 	span := e != nil ? e.span : body.span
 	emit(f, .Closure, dest, len(f.p.protos) - 1, 0, span)
 }
@@ -1571,4 +1589,36 @@ arith_ability_id :: proc(f: ^FnC, method: string, nargs: int) -> int {
 		append(&f.p.ability_methods, Ability_Method{name = strings.clone(method), nargs = nargs})
 	}
 	return id
+}
+
+// What a closure of `pr` captures, as a hash: the names in order, which are boxes, their
+// types where the body uses them, the parameter count and the latent effects. New code may
+// run a closure that old code made only when this is the same (spec §11.4).
+@(private)
+closure_layout :: proc(f: ^FnC, pr: ^Proto, body: ^syntax.Expr, latent: int) -> u64 {
+	h: u64 = 1469598103934665603
+	mixs :: proc(h: u64, s: string) -> u64 {
+		h := h
+		for i in 0 ..< len(s) do h = (h ~ u64(s[i])) * 1099511628211
+		return (h ~ 0xff) * 1099511628211
+	}
+	h = mixs(h, fmt.tprintf("%d/%d", pr.nparams, latent))
+	Find :: struct {
+		chk:   ^check.Checker,
+		name:  string,
+		ty:    string,
+	}
+	for c in pr.caps {
+		h = mixs(h, c.name)
+		h = mixs(h, f.boxed != nil && f.boxed[c.name] ? "box" : "val")
+		fd := Find{chk = f.chk, name = c.name}
+		syntax.walk(body, proc(e: ^syntax.Expr, _: bool, data: rawptr) -> bool {
+			fd := (^Find)(data)
+			if fd.ty != "" do return false
+			if id, ok := e.v.(syntax.Ident_E); ok && id.name == fd.name && e.ty != 0 do fd.ty = check.type_string(&fd.chk.s, e.ty)
+			return true
+		}, &fd)
+		h = mixs(h, fd.ty)
+	}
+	return h
 }

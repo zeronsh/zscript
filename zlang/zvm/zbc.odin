@@ -18,7 +18,7 @@ import "core:strings"
 // in range; code cannot run off its end). The typed-register verification of §8.7, which
 // would make untrusted ZBC memory-safe, is not implemented yet: load only ZBC you built.
 
-ZBC_MAGIC :: "ZBC7" // 2: hand-written instances; 3: ability method table; 4: constructors keyed `Type.Ctor`; 5: `main`'s effects; 6: build grants; 7: the host boundary
+ZBC_MAGIC :: "ZBC8" // 2: hand-written instances; 3: ability method table; 4: constructors keyed `Type.Ctor`; 5: `main`'s effects; 6: build grants; 7: the host boundary; 8: lambda sites
 
 Source_File :: struct {
 	path, text: string,
@@ -120,6 +120,8 @@ w_proto :: proc(w: ^Writer, p: ^Program, pr: ^Proto) {
 	w_bool(w, pr.captures_caps)
 	w_i64(w, transmute(i64)pr.iface)
 	w_i64(w, transmute(i64)pr.body_hash)
+	w_str(w, pr.site)
+	w_i64(w, transmute(i64)pr.layout)
 	w_u32(w, u32(len(pr.code)))
 	for ins, i in pr.code {
 		append(&w.buf, u8(ins.op))
@@ -418,6 +420,8 @@ r_proto :: proc(r: ^Reader, p: ^Program) -> ^Proto {
 	pr.captures_caps = r_bool(r)
 	pr.iface = transmute(u64)r_i64(r)
 	pr.body_hash = transmute(u64)r_i64(r)
+	pr.site = r_str(r)
+	pr.layout = transmute(u64)r_i64(r)
 	n := r_count(r)
 	for _ in 0 ..< n {
 		op := r_u8(r)
@@ -455,6 +459,12 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 	defer heap.perm_mode = false
 	r := Reader{data = data, pos = 4}
 	p = new(Program)
+	saved_perms := heap.perms
+	heap.perms = nil
+	defer {
+		if p != nil do p.perm_objects = heap.perms
+		heap.perms = saved_perms
+	}
 	srcs := make([dynamic]Source_File)
 	n10 := r_count(&r)
 	for _ in 0 ..< n10 {
@@ -504,7 +514,11 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 		append(&p.recs, d)
 	}
 	n18 := r_count(&r)
-	for _ in 0 ..< n18 do append(&p.protos, r_proto(&r, p))
+	for _ in 0 ..< n18 {
+		pr := r_proto(&r, p)
+		append(&p.protos, pr)
+		if pr.site != "" do p.lambda_sites[pr.site] = pr
+	}
 	n19 := r_count(&r)
 	for _ in 0 ..< n19 {
 		pr := r_proto(&r, p)

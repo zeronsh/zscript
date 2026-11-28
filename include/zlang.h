@@ -84,6 +84,11 @@ typedef struct {
 typedef void (*zl_sampler_fn)(void *ctx, int32_t kind, const zl_frame *frames, int32_t n);
 void        zl_set_sampler(zl_vm *vm, int64_t period_ns, zl_sampler_fn fn, void *ctx);
 void        zl_set_alloc_sampling(zl_vm *vm, int64_t bytes);
+/* Memory: zl_collect runs a full collection now; zl_stats gives JSON with "live_bytes" (after
+   the last collection), "collections" and "generations" (code generations still held: hot
+   reload frees those that no frame, closure or slot uses). */
+void        zl_collect(zl_vm *vm);
+const char *zl_stats(zl_vm *vm);
 /* Hot reload: compiles and publishes new source; running state is kept. 0 = published. */
 int32_t     zl_reload(zl_vm *vm, const char *source);
 

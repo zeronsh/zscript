@@ -19,4 +19,5 @@ if command -v "${CC:-cc}" >/dev/null 2>&1; then
   "${CC:-cc}" -Iinclude examples/embed/budget.c -Lbin -lzl -Wl,-rpath,'$ORIGIN' -o bin/embed_budget
   "${CC:-cc}" -Iinclude examples/embed/image.c -Lbin -lzl -Wl,-rpath,'$ORIGIN' -o bin/embed_image
   "${CC:-cc}" -Iinclude examples/embed/isolates.c -Lbin -lzl -Wl,-rpath,'$ORIGIN' -o bin/embed_isolates
+  "${CC:-cc}" -Iinclude examples/embed/reclaim.c -Lbin -lzl -Wl,-rpath,'$ORIGIN' -o bin/embed_reclaim
 fi

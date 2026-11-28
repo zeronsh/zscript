@@ -142,7 +142,7 @@ vm_destroy :: proc(vm: ^VM) {
 	delete(vm.regs)
 	// an isolate takes its heap with it; a VM on a shared heap leaves its objects to the
 	// next collection there
-	if vm.isolated do isolate_free(&vm.own_heap)
+	if vm.isolated do isolate_free(&vm.own_heap, vm.programs[:])
 }
 
 next_vm_serial: u32 = 1 // updated atomically
@@ -201,6 +201,7 @@ VM :: struct {
 	slots:     map[string]int,    // fn key → slot
 	slot_latest: [dynamic]^Proto, // slot → newest code
 	snapshot_gen: int,            // code from generations before this one never upgrades
+	lambda_latest: map[string]^Proto, // the newest generation's lambda at each site
 	reload_hook: proc(vm: ^VM),  // called between fibers and periodically (hot reload)
 	rec_plans:   [dynamic]Rec_Plan, // record migrations so far, for values built by draining code
 	run_depth:   int,               // nested runs (instances, migrations) inside an outer run
@@ -243,6 +244,9 @@ VM :: struct {
 // Gives every top-level fn of `p` a slot (new keys get new slots) and makes it the newest.
 load_slots :: proc(vm: ^VM, p: ^Program) {
 	append(&vm.programs, p)
+	// closures find their site's newest code here; a site the new code dropped has none
+	clear(&vm.lambda_latest)
+	for site, pr in p.lambda_sites do vm.lambda_latest[site] = pr
 	for pr, id in p.fns {
 		key := pr.name
 		slot, ok := vm.slots[key]
@@ -299,6 +303,21 @@ reload :: proc(vm: ^VM, np: ^Program) -> Reload_Report {
 	vm.p = np
 	if len(pending) > 0 do r.migrated = apply_migrations(vm, pending[:])
 	return r
+}
+
+// The code a closure of lambda `pr`, made by older code, runs now (spec §11.4): its site's
+// newest lambda when what it captures has the same layout, else its own (draining), and never
+// newer code for frames of a snapshot (§11.3), as for functions.
+@(private)
+resolve_lambda :: #force_inline proc(vm: ^VM, pr: ^Proto) -> ^Proto {
+	if pr.site == "" || pr.prog == vm.p do return pr
+	if pr.up_gen == vm.p.gen && pr.up != nil do return pr.up
+	res := pr
+	if pr.prog.gen >= vm.snapshot_gen {
+		if latest, ok := vm.lambda_latest[pr.site]; ok && latest.layout == pr.layout && latest.nparams == pr.nparams do res = latest
+	}
+	pr.up, pr.up_gen = res, vm.p.gen
+	return res
 }
 
 // The code a call to `pr` (as compiled in its caller's generation) should run now.
@@ -361,6 +380,7 @@ vm_init :: proc(vm: ^VM, p: ^Program, slots_of: ^VM = nil) {
 		// renumbered, and calls resolve to the same generation
 		vm.slots = slots_of.slots
 		vm.slot_latest = slots_of.slot_latest
+		vm.lambda_latest = slots_of.lambda_latest
 		vm.snapshot_gen = slots_of.snapshot_gen
 		append(&vm.programs, p)
 	} else {
@@ -1126,7 +1146,7 @@ call_value :: proc(vm: ^VM, fi: int, b: int, n: int, dest: int, tail: bool) -> (
 	switch c.kind {
 	case .Proto, .Global:
 		caps := c.kind == .Proto ? closure_caps(c, f.caps) : c.caps
-		target := c.kind == .Global ? resolve_fn(vm, c.proto) : c.proto
+		target := c.kind == .Global ? resolve_fn(vm, c.proto) : resolve_lambda(vm, c.proto)
 		if tail && f.prompt == nil {
 			copy(regs[f.base:][:n], args)
 			if f.base + target.nregs + 1 >= len(regs) {fail(vm, "Z0912", "stack overflow"); return false, -1}

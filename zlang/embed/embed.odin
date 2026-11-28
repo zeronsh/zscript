@@ -32,6 +32,7 @@ ZL :: struct {
 	fuel:       i64, // -1: unlimited
 	max_memory: int,
 	image_sources: [dynamic]diag.Source, // the sources a loaded image carries (zl_load_image)
+	stats:         cstring,               // zl_stats's last answer
 	sampler:     zvm.Sampler_Fn, // zl_set_sampler (spec §20.5)
 	sampler_ctx: rawptr,
 	sample_ns:   i64,
@@ -689,4 +690,25 @@ zl_wait_handle :: proc "c" (z: ^ZL) -> i32 {
 	iso(z)
 	if z.vm == nil do return -1
 	return i32(zvm.host_wait_handle(z.vm))
+}
+
+// Runs a full collection now (a host that just dropped a lot, or wants exact stats).
+@(export, link_name = "zl_collect")
+zl_collect :: proc "c" (z: ^ZL) {
+	context = runtime.default_context()
+	iso(z)
+	if z.vm == nil do return
+	zvm.gc_collect(z.vm)
+}
+
+// The VM's memory and code as JSON: bytes live after the last collection, collections so far,
+// and generations of code still held (hot reload reclaims the ones nothing uses).
+@(export, link_name = "zl_stats")
+zl_stats :: proc "c" (z: ^ZL) -> cstring {
+	context = runtime.default_context()
+	iso(z)
+	if z.vm == nil do return `{}`
+	live, collections, generations := zvm.vm_stats(z.vm)
+	z.stats = strings.clone_to_cstring(fmt.tprintf(`{{"live_bytes":%d,"collections":%d,"generations":%d}}`, live, collections, generations))
+	return z.stats
 }

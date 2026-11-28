@@ -89,6 +89,9 @@ fi
 if [[ -x bin/embed_isolates ]]; then
   if [[ "$(bin/embed_isolates)" == "$(cat examples/embed/isolates.out)" ]]; then pass=$((pass+1)); echo "PASS embed isolates"; else fail=$((fail+1)); echo "FAIL embed isolates"; diff <(bin/embed_isolates) examples/embed/isolates.out | head; fi
 fi
+if [[ -x bin/embed_reclaim ]]; then
+  if [[ "$(bin/embed_reclaim)" == "$(cat examples/embed/reclaim.out)" ]] && [[ "$(ZVM_GC_STRESS=1 bin/embed_reclaim)" == "$(cat examples/embed/reclaim.out)" ]]; then pass=$((pass+1)); echo "PASS embed reclamation of generations"; else fail=$((fail+1)); echo "FAIL embed reclamation"; diff <(bin/embed_reclaim) examples/embed/reclaim.out | head; fi
+fi
 if [[ -x bin/embed_loop ]]; then
   if [[ "$(bin/embed_loop)" == "$(cat examples/embed/loop.out)" ]]; then pass=$((pass+1)); echo "PASS embed host-driven loop"; else fail=$((fail+1)); echo "FAIL embed host-driven loop"; fi
 fi
