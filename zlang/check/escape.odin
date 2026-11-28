@@ -552,8 +552,10 @@ run_escape :: proc(c: ^Checker, modules: []^syntax.Module) {
 			#partial switch it in item {
 			case ^syntax.Fn_Decl:
 				key := it.owner != "" ? fmt.aprintf("%s.%s", it.owner, it.name) : it.name
+				if m.file == 0 && key in c.skipped do continue // not inferred (register 161)
 				append(&bodies, Body{key = key, decl = it, file = m.file})
 			case ^syntax.Handler_Decl:
+				if m.file == 0 && it.name in c.skipped do continue
 				append(&bodies, Body{key = fmt.aprintf("handler:%s", it.name), hd = it, file = m.file})
 			case ^syntax.Test_Decl:
 				append(&bodies, Body{test = it, file = m.file})

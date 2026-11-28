@@ -839,6 +839,14 @@ verify :: proc(p: ^Program) -> string {
 		for _, id in am.impls do if p.fns[id].nparams != am.nargs do return fmt.tprintf("ability method `%s`: an implementation has the wrong arity", am.name)
 	}
 	all := make([dynamic]^Proto, context.temp_allocator)
+	// blocks (made by `Closure`) run with a closure; top-level code doesn't
+	lambdas := make(map[^Proto]bool, len(p.protos), context.temp_allocator)
+	for pr in p.protos do lambdas[pr] = true
+	for _, nh in p.named {
+		// a named handler's clauses run as closures over its arguments (named_closure)
+		for pr in nh.protos do lambdas[pr] = true
+		if nh.value != nil do lambdas[nh.value] = true
+	}
 	for pr in p.protos do append(&all, pr)
 	// top-level code runs without a closure, so it can capture nothing
 	for pr in p.fns do if len(pr.caps) > 0 do return fmt.tprintf("function `%s`: a top-level function has captures", pr.name)
@@ -856,13 +864,13 @@ verify :: proc(p: ^Program) -> string {
 		for pr in nh.protos do for c in pr.caps do if !c.from_reg || c.idx < 0 || c.idx >= nh.nparams do return fmt.tprintf("named handler `%s`: capture out of range", nh.name)
 	}
 	for pr in all {
-		if err := verify_proto(p, pr); err != "" do return fmt.tprintf("verification failed in `%s`: %s", pr.name, err)
+		if err := verify_proto(p, pr, pr in lambdas); err != "" do return fmt.tprintf("verification failed in `%s`: %s", pr.name, err)
 	}
 	return ""
 }
 
 @(private)
-verify_proto :: proc(p: ^Program, pr: ^Proto) -> string {
+verify_proto :: proc(p: ^Program, pr: ^Proto, is_block: bool) -> string {
 	n := len(pr.code)
 	if n == 0 do return "empty code"
 	if pr.nparams > pr.nregs || pr.nregs > 65535 do return "bad register count"
@@ -906,6 +914,16 @@ verify_proto :: proc(p: ^Program, pr: ^Proto) -> string {
 			if int(a) >= len(pr.caps) || !R(pr, ins.b) do return fmt.tprintf("pc %d: capture out of range", pc)
 		case .Closure:
 			if !R(pr, a) || int(ins.b) >= len(p.protos) do return fmt.tprintf("pc %d: prototype out of range", pc)
+			// what the new closure captures comes from this frame: its registers, or (for a block
+			// made inside a block) its own closure's captures and itself
+			for cs in p.protos[ins.b].caps {
+				if cs.from_reg {
+					if cs.idx < 0 || cs.idx >= pr.nregs do return fmt.tprintf("pc %d: a capture reads register %d of %d", pc, cs.idx, pr.nregs)
+				} else {
+					if !is_block do return fmt.tprintf("pc %d: a capture of a capture outside a block", pc)
+					if cs.idx >= len(pr.caps) do return fmt.tprintf("pc %d: a capture reads capture %d of %d", pc, cs.idx, len(pr.caps))
+				}
+			}
 		case .AddI, .SubI, .MulI, .DivI, .ModI, .AddW, .SubW, .MulW, .BAnd, .BOr, .BXor, .Shl, .Shr, .Ushr, .AddF, .SubF, .MulF, .DivF, .ModF, .Eq, .Ne, .LtI, .LeI, .LtF, .LeF, .LtS, .LeS, .LtV, .LeV, .ConcatS, .ConcatL, .Index:
 			if !R(pr, a) || !R(pr, ins.b) || !R(pr, ins.c) do return fmt.tprintf("pc %d: register out of range", pc)
 		case .Jmp:
@@ -980,6 +998,14 @@ scramble_for_tests :: proc(p: ^Program) {
 		return s^ >> 33
 	}
 	all := make([dynamic]^Proto, context.temp_allocator)
+	// blocks (made by `Closure`) run with a closure; top-level code doesn't
+	lambdas := make(map[^Proto]bool, len(p.protos), context.temp_allocator)
+	for pr in p.protos do lambdas[pr] = true
+	for _, nh in p.named {
+		// a named handler's clauses run as closures over its arguments (named_closure)
+		for pr in nh.protos do lambdas[pr] = true
+		if nh.value != nil do lambdas[nh.value] = true
+	}
 	for pr in p.protos do append(&all, pr)
 	for pr in p.fns do append(&all, pr)
 	// most swaps stay within a class of the same operand shape, so they pass the structural

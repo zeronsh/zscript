@@ -404,6 +404,7 @@ main :: proc() {
 	case "internal":
 		// `zl internal prelude-graph`: regenerates zlang/check/prelude_graph_gen.odin (register 160)
 		if len(positional) >= 1 && positional[0] == "prelude-graph" {
+			check.infer_everything = true
 			s := driver.load_text("<graph>", "fn main()\n    ()\nend\n", false, nil)
 			if s.sink.error_count > 0 {print_diags(s); os.exit(1)}
 			fmt.print(check.prelude_graph_source(&s.checker))

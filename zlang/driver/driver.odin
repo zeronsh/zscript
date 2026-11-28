@@ -77,6 +77,13 @@ load_text_extra :: proc(path, text: string, json: bool, host_effects: []string, 
 	for h in host_effects do append(&roots, h)
 	s.checker.root_effects = roots[:]
 	check.check_program(&s.checker, s.modules[:], s.user)
+	if s.checker.lazy_miss && !check.infer_everything {
+		// the program reached prelude code the reachability pass left out (register 161):
+		// check it again, inferring the whole prelude (correct, and as slow as before)
+		check.infer_everything = true
+		defer check.infer_everything = false
+		return load_text_extra(path, text, json, host_effects, natives)
+	}
 	return s
 }
 

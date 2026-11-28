@@ -4004,6 +4004,7 @@ rewrite_targets :: proc(name: string, refs: ^map[string]bool) {
 	case "test", "isMatch", "fullmatch":                for t in ([]string{".matches"}) do refs[t] = true
 	case "matchAll", "finditer", "findall", "allMatches", "scan": for t in ([]string{".findAll"}) do refs[t] = true
 	case "sort", "sorted":                              for t in ([]string{".sortBy", ".sort"}) do refs[t] = true
+	case "sum":                                         refs["List._sumFloat"] = true // a list of floats sums with it
 	case "sortBy":                                      for t in ([]string{".sortWith"}) do refs[t] = true
 	case "split", "Split":                              for t in ([]string{".words", ".split"}) do refs[t] = true
 	case "Fields":                                      for t in ([]string{".words"}) do refs[t] = true

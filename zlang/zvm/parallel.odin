@@ -39,10 +39,13 @@ parallel_map :: proc(vm: ^VM, xs: Val, f: Val) -> (Val, bool) {
 	if workers <= 1 do return map_here(vm, items, f)
 	// top-level values are computed once, here, before any worker could ask for them
 	for pr, i in vm.p.vals {
-		if vm.p.val_state[i] == 0 {
+		// (a stub, prelude code the program can't reach, is never asked for)
+		if vm.p.val_state[i] == 0 && !is_stub(pr) {
+			vm.p.val_state[i] = 1
 			v, ok := run_proto(vm, pr, vm.root_caps)
 			if !ok do return UNIT, false
-			_ = v
+			vm.p.val_cache[i] = v
+			vm.p.val_state[i] = 2
 		}
 	}
 	jobs := make([]Par_Job, workers, context.temp_allocator)

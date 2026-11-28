@@ -183,6 +183,8 @@ Checker :: struct {
 	constraints:    [dynamic]Constraint,
 	fn_constraints: map[string][dynamic]Fn_Constraint, // generalized: `where a: Shape`
 	cur_decl:       string, // the top-level declaration being inferred
+	skipped:        map[string]bool, // prelude declarations the program can't reach: not inferred (register 161)
+	lazy_miss:      bool,            // inference needed a skipped one: the driver checks again, inferring all
 	native_files:   map[int]bool, // native libraries' descriptors: their types are opaque elsewhere
 	in_union_ann: bool,   // reading a member of `Fail<...>`, where `T[A | B]` sets are allowed
 	rec_fields:   [dynamic]string, // exhaustiveness: the field universe of the current match
@@ -1126,7 +1128,13 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 			}
 			// a call may build the callee's options record from named arguments (or leave it
 			// out), which uses that record type's defaults (elaborate_options)
-			for key in ([]string{r, fmt.tprintf("%s%s", c.file_prefix[n.file], r)}) {
+			cands := make([dynamic]string, context.temp_allocator)
+			append(&cands, r, fmt.tprintf("%s%s", c.file_prefix[n.file], r))
+			if is_method {
+				// `Process.run(…)` is collected as the method `.run`: its owners' options too
+				if owners, ok := c.owned_fns[r]; ok do for o in owners do append(&cands, fmt.tprintf("%s.%s", o, r))
+			}
+			for key in cands {
 				g, isg := c.globals[key]
 				if !isg || g.kind != .Fn || g.fn_decl == nil || len(g.fn_decl.params) == 0 do continue
 				ann := g.fn_decl.params[len(g.fn_decl.params) - 1].ann
@@ -1143,8 +1151,65 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 		}
 	}
 	key_ui_cells(c)
+	// Only the prelude the program can reach is inferred (register 161): the program's own
+	// declarations are roots, and so are the instances printing and comparison call implicitly
+	// and `ensure`, which the ownership pass inserts. The rest is compiled as stubs. With tests,
+	// whose bodies are not nodes, everything is inferred.
+	if !infer_everything && len(c.tests) == 0 {
+		reach := make([]bool, len(nodes), context.temp_allocator)
+		stack := make([dynamic]int, context.temp_allocator)
+		ensure_key := prelude_key(c, "ensure")
+		for n, i in nodes {
+			root := n.file != 0
+			if !root && n.kind == .Fn && (strings.has_suffix(n.key, ".show") || strings.has_suffix(n.key, ".compare") || strings.has_suffix(n.key, ".eq") || n.key == ensure_key) do root = true
+			// an ability's implementations are checked against it wherever a type is used as one
+			if !root && n.kind == .Fn {
+				if dot := strings.last_index_byte(n.key, '.'); dot > 0 && n.key[dot + 1:] in c.ability_methods do root = true
+			}
+			if root {
+				reach[i] = true
+				append(&stack, i)
+			}
+		}
+		for len(stack) > 0 {
+			i := pop(&stack)
+			for j in nodes[i].edges do if !reach[j] {
+				reach[j] = true
+				append(&stack, j)
+			}
+		}
+		for n, i in nodes do if !reach[i] do c.skipped[n.key] = true
+	}
 	sccs := tarjan(nodes[:])
-	for scc in sccs do infer_scc(c, nodes[:], scc[:])
+	for scc in sccs {
+		if nodes[scc[0]].key in c.skipped do continue // a component is reached whole or not at all
+		infer_scc(c, nodes[:], scc[:])
+	}
+	// what inference resolved must all have been inferred: otherwise the roots missed a way in
+	// (a rewrite into a prelude function, say), and the driver checks again with everything
+	if len(c.skipped) > 0 && !c.lazy_miss {
+		targets := make(map[string]bool, 64, context.temp_allocator)
+		for n in nodes {
+			if n.key in c.skipped do continue
+			switch n.kind {
+			case .Fn:      resolved_refs(c.globals[n.key].fn_decl.body, &targets)
+			case .Val:     resolved_refs(c.globals[n.key].val.value, &targets)
+			case .Handler:
+				h := c.handlers[n.key]
+				resolved_refs(h.decl.init_expr, &targets)
+				for cl in h.decl.clauses do resolved_refs(cl.body, &targets)
+			}
+		}
+		for t in targets {
+			if strings.has_prefix(t, ".") {
+				for k in c.skipped do if strings.has_suffix(k, t) {c.lazy_miss = true; break}
+			} else if t in c.skipped {
+				c.lazy_miss = true
+			}
+			if c.lazy_miss do break
+		}
+	}
+	if c.lazy_miss do return
 	check_instances(c)
 	if c.sink.error_count == 0 do check_attributes(c, modules)
 
@@ -2005,6 +2070,9 @@ last_expr_span :: proc(e: ^syntax.Expr) -> Span {
 	}
 	return e.span
 }
+
+// Set by `zl internal prelude-graph`: infer every declaration, reachable or not (register 161).
+infer_everything: bool
 
 // ---------------------------------------------------------------- holes
 

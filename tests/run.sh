@@ -384,6 +384,10 @@ for f in tests/run/*.zl; do
   if [[ $zcode == "$want_exit" && "$zout" == "$(cat "${f%.zl}.out")" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $f (zbc)"; fi
 done
 rm -rf "$zbcdir"
+# images are reproducible (spec §12.1): two builds of one program are the same bytes
+rdir=$(mktemp -d)
+if $ZL build examples/orders.zl -o "$rdir/a.zbc" >/dev/null && $ZL build examples/orders.zl -o "$rdir/b.zbc" >/dev/null && $ZL build examples/effects.zl -o "$rdir/c.zbc" >/dev/null && $ZL build examples/effects.zl -o "$rdir/d.zbc" >/dev/null && cmp -s "$rdir/a.zbc" "$rdir/b.zbc" && cmp -s "$rdir/c.zbc" "$rdir/d.zbc"; then pass=$((pass+1)); echo "PASS reproducible images"; else fail=$((fail+1)); echo "FAIL reproducible images"; fi
+rm -rf "$rdir"
 # build-time values (register 152): the image carries `answer`, so it runs within a fuel bound
 # that computing it from source exceeds
 pdir=$(mktemp -d)

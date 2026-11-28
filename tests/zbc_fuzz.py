@@ -21,7 +21,9 @@ for i in range(count):
     p = subprocess.run([ZL, 'run', path, '--fuel', '2000000'], capture_output=True, timeout=30)
     if p.returncode not in (0, 1, 2, 70):  # 1: an error raised out of main; 70: a defect (spec §20.1)
         crashed += 1
-        print(f'crash: seed {i}, exit {p.returncode}')
+        print(f'crash: seed {i}, exit {p.returncode}: {p.stderr.decode()[-400:]}')
+        open(os.path.join(tmp, f'crash{i}.zbc'), 'wb').write(x)
+        print(f'  kept as {os.path.join(tmp, f"crash{i}.zbc")}')
 # semantic corruption (register 149): opcodes swapped after loading, so the structural
 # verifier passes code that uses values as the wrong kind; that must be a defect, not a crash
 for src in ['effects.zl', 'orders.zl']:

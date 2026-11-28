@@ -19,7 +19,7 @@ preevaluate :: proc(p: ^Program) -> int {
 	n := 0
 	for pr, id in p.vals {
 		if p.val_state[id] == 2 do continue
-		if pr.file != 0 && len(pr.code) == 0 do continue
+		if (pr.file != 0 && len(pr.code) == 0) || is_stub(pr) do continue
 		vm.defect = nil
 		vm.fuel = PREEVAL_FUEL
 		resize(&vm.frames, 0)

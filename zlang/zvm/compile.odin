@@ -178,7 +178,11 @@ compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_pre
 		}
 	}
 	// abilities: every method may be called through CallA (implementations linked below)
-	for name, _ in chk.ability_methods {
+	// in name order: ids must not depend on map iteration, or two builds of one program differ
+	am_names := make([dynamic]string, context.temp_allocator)
+	for name, _ in chk.ability_methods do append(&am_names, name)
+	slice.sort(am_names[:])
+	for name in am_names {
 		if _, ok := p.ability_ids[name]; ok do continue
 		p.ability_ids[strings.clone(name)] = len(p.ability_methods)
 		ab := chk.abilities[chk.ability_methods[name]]
@@ -196,6 +200,14 @@ compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_pre
 		if inst.show >= 0 || inst.compare >= 0 || inst.eq >= 0 do p.instances[name] = inst
 	}
 	for t in todo {
+		if t.key in chk.skipped {
+			// prelude code the program can't reach was not inferred (register 161): a stub
+			// keeps its index, as tree shaking leaves one
+			pr := t.decl != nil ? p.fns[p.fn_ids[t.key]] : p.vals[p.val_ids[t.key]]
+			if t.decl != nil do pr.nparams = len(t.decl.params)
+			stub_proto(p, pr)
+			continue
+		}
 		if t.decl != nil {
 			pr := p.fns[p.fn_ids[t.key]]
 			compile_fn_body(p, chk, pr, nil, t.decl.params[:], t.decl.body, t.file, "")
@@ -287,6 +299,7 @@ compile_named_handler :: proc(p: ^Program, chk: ^check.Checker, hd: ^syntax.Hand
 	nh.effect = hd.effect.v.(syntax.Named_T).name
 	// the instance window: the parameters, then the locals of the initialization (§4.3)
 	nh.nparams = len(hd.params) + len(hd.init_names)
+	if file == 0 && hd.name in chk.skipped do return // unreachable, not inferred: never installed
 	// a pseudo parent whose registers are that window
 	parent := new(FnC)
 	parent^ = FnC{p = p, chk = chk, proto = new(Proto), file = file, pseudo = true}

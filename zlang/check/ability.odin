@@ -114,6 +114,7 @@ infer_ability_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, f: ^
 // Instantiates a top-level function's type, carrying its ability constraints to the new
 // type variables (they are checked where the types become known).
 instantiate_global :: proc(c: ^Checker, key: string, ty: Type_Id, span: Span) -> Type_Id {
+	if key in c.skipped do c.lazy_miss = true // not inferred (register 161): check again with everything
 	cs, has := c.fn_constraints[key]
 	if !has do return instantiate(&c.s, ty, c.level)
 	m := make(map[Type_Id]Type_Id, 8, context.temp_allocator)
@@ -199,6 +200,7 @@ check_implements :: proc(c: ^Checker, type_name, ability: string, span: Span) {
 			append(&missing, sig.name)
 			continue
 		}
+		if key in c.skipped do c.lazy_miss = true
 		// the implementation must have the ability's type for this `self`
 		m := make(map[Type_Id]Type_Id, 4, context.temp_allocator)
 		m[ai.selfs[sig.name]] = owner_type(c, type_name)
