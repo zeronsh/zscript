@@ -161,6 +161,7 @@ Arm :: struct {
 Match_E :: struct {
 	scrutinee: ^Expr,
 	arms:      [dynamic]Arm,
+	binding:   bool, // a pattern binding, `(a, b) = e` over the rest of its block
 }
 
 Let_Kind :: enum u8 {
@@ -280,6 +281,7 @@ Field_Pat :: struct {
 }
 Record_P :: struct {
 	fields: [dynamic]Field_Pat,
+	tuple:  bool, // `(a, b)`: exactly these fields, so its arity is checked
 }
 List_P :: struct {
 	elems: [dynamic]^Pattern,

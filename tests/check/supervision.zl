@@ -1,4 +1,4 @@
--- expect-codes: Z0431 Z0123
+-- expect-codes: Z0431
 type Oops
     Oops(Int)
 end

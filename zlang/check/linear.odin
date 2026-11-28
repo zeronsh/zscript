@@ -545,6 +545,7 @@ walk_lin :: proc(lv: ^Lv, e: ^syntax.Expr, pos: Use) {
 @(private)
 walk_call :: proc(lv: ^Lv, e: ^syntax.Expr, v: ^syntax.Call_E) {
 	c := lv.c
+	check_multi_shot(lv, e, v)
 	switch v.kind {
 	case .Ctor:
 		for a in v.args do walk_lin(lv, a, .Consume)
@@ -807,6 +808,7 @@ analyze_fn :: proc(lv: ^Lv, f: ^syntax.Fn_Decl) -> []bool {
 // Runs after an SCC is generalized: infers sink parameters to a fixpoint, then reports and
 // records the closes to insert. Returns true when it rewrote the AST (the SCC is re-inferred).
 linear_scc :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int) -> bool {
+	clear(&c.multi_reported) // a re-inferred component reports again (its old diagnostics are gone)
 	lv := Lv{c = c, vars = make([dynamic]Track, context.temp_allocator), intros = make([dynamic]Intro, context.temp_allocator)}
 	// sinks: a parameter becomes one when the function moves it; this only grows
 	for _ in 0 ..< 8 {

@@ -28,6 +28,7 @@ Entry :: struct {
 	kind:    Kind,
 	indent:  int, // indentation level of the line that opened it
 	in_arms: bool, // Match: `with` seen
+	clauses: bool, // a `handler` declaration's body: its `fn`s are clauses
 }
 
 INDENT :: "    "
@@ -165,9 +166,14 @@ format_source :: proc(src: string) -> (string, bool) {
 			}
 			#partial switch t.kind {
 			case .Fn:
-				// inside a `type`, `fn area(self) -> Float` is an ability's signature: no body
-				if !(len(stack) > 0 && stack[len(stack) - 1].kind == .Type_Body) do append(&stack, Entry{kind = .Block, indent = indent})
-			case .Do, .Effect, .Handler:
+				// inside a `type`, `fn area(self) -> Float` is an ability's signature: no body;
+				// a handler clause on one line (`fn Fail.raise(e) "failed"`) needs no `end`
+				top := len(stack) > 0 ? stack[len(stack) - 1] : Entry{}
+				in_clauses := len(stack) > 0 && (top.kind == .Handle || top.clauses)
+				if !(len(stack) > 0 && top.kind == .Type_Body) && !(in_clauses && one_line_clause(src, toks[:], ti)) do append(&stack, Entry{kind = .Block, indent = indent})
+			case .Handler:
+				append(&stack, Entry{kind = .Block, indent = indent, clauses = true})
+			case .Do, .Effect:
 				append(&stack, Entry{kind = .Block, indent = indent})
 			case .Type:
 				// `type X = …` is a one-line alias; otherwise a block
@@ -427,4 +433,42 @@ respace :: proc(src: string, toks: []syntax.Token, ft: int, start, end_: int) ->
 		strings.write_string(&b, strings.trim_left(tail, " \t"))
 	}
 	return strings.to_string(b), true
+}
+
+// Whether the clause whose `fn` is at `i` has its whole body on the same line, without `end`:
+// the parser's rule (parse_clause), so the next line starts another clause, or an `end` left of
+// this `fn` (the `handle`'s).
+@(private)
+one_line_clause :: proc(src: string, toks: []syntax.Token, i: int) -> bool {
+	j := i + 1
+	for j < len(toks) && toks[j].kind != .LParen && toks[j].kind != .Newline && toks[j].kind != .EOF do j += 1
+	if j >= len(toks) || toks[j].kind != .LParen do return false
+	depth := 0
+	for j < len(toks) && toks[j].kind != .Newline && toks[j].kind != .EOF {
+		if toks[j].kind == .LParen do depth += 1
+		if toks[j].kind == .RParen {
+			depth -= 1
+			if depth == 0 do break
+		}
+		j += 1
+	}
+	j += 1
+	if j < len(toks) && toks[j].kind == .With do j += 2 // `with resume`
+	body := false
+	for j < len(toks) && toks[j].kind != .Newline && toks[j].kind != .EOF {
+		if toks[j].kind == .End do return false
+		body = true
+		j += 1
+	}
+	if !body do return false
+	for j < len(toks) && toks[j].kind == .Newline do j += 1
+	if j >= len(toks) do return true
+	col :: proc(src: string, off: u32) -> int {
+		c := 0
+		for int(off) - c - 1 >= 0 && src[int(off) - c - 1] != '\n' do c += 1
+		return c
+	}
+	if toks[j].kind == .Fn do return j + 2 < len(toks) && toks[j + 1].kind == .Upper && toks[j + 2].kind == .Dot
+	if toks[j].kind == .End do return col(src, toks[j].span.lo) < col(src, toks[i].span.lo)
+	return false
 }

@@ -1,0 +1,24 @@
+-- A pattern on the left of `=` takes a value apart (tuples, records, nested, `_`, renames):
+-- the rest of the block is checked as the body of a one-arm `match`, so arity and field names
+-- are checked and a pattern that could fail is an error (Z0313, tests/check).
+fn stats(xs: List<Int>) -> (Int, Int)
+    (xs.sum(), xs.len())
+end
+
+fn main()
+    (total, count) = stats([3, 4, 5])
+    print("{total} / {count}")
+    { name, price } = { name: "tea", price: 3 }
+    print("{name} costs {price}")
+    ((a, b), c) = ((1, 2), 3)
+    print(a + b + c)
+    (_, last) = (0, "kept")
+    print(last)
+    { x: px, y: py } = { x: 1, y: 2 }
+    print(px + py)
+    pairs = [(1, "one"), (2, "two")]
+    pairs.each do |pair|
+        (n, word) = pair
+        print("{n} is {word}")
+    end
+end

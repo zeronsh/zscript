@@ -1,0 +1,14 @@
+-- h2 over TLS
+20 concurrent: 20 answers, first hello 0, last hello 19
+POST 150000
+big: 200000 bytes
+chunk 0;chunk 1;chunk 2;
+404
+-- h2c
+20 concurrent: 20 answers, first hello 0, last hello 19
+POST 150000
+big: 200000 bytes
+chunk 0;chunk 1;chunk 2;
+404
+-- a server without HTTP/2
+hello 1.1

@@ -1314,6 +1314,7 @@ copy_env :: proc(m: ^Machine, e: ^Env, serial: u64, memo: ^map[^Env]^Env) -> ^En
 // Thaws a fresh copy of the continuation on top of `k` and delivers `v` to it.
 @(private)
 resume :: proc(m: ^Machine, st: ^State, c: ^Cont_V, v: Value, k: ^Frame) {
+	c.resumed = true
 	st.k = thaw(m, c, k)
 	ret(st, v)
 }

@@ -1,0 +1,41 @@
+-- HTTP/2 sessions (spec §20.2) against zl's own HTTP/2 server, which run.sh also checks with
+-- curl: concurrent requests from many fibers share one connection (h2 by ALPN over TLS, and
+-- h2c with prior knowledge), bodies past the flow-control windows both ways, streamed bodies,
+-- and a TLS server without HTTP/2, where the session falls back to HTTP/1.1.
+fn respond(req: Request) -> Response
+    match req.path() with
+        "/hello" then Response.ofText(200, "hello {req.query().get("n").unwrapOr("")}")
+        "/echo" then Response.ofText(200, "{req.method} {req.bytes().len()}")
+        "/big" then Response.ofText(200, "y".repeat(200000))
+        "/stream" then { status: 200, headers: Map.new(), body: Streamed(w => (0..3).each do |i| writeText(w, "chunk {i};") end) }
+        _ then Response.ofText(404, "no {req.path()}")
+    end
+end
+
+fn exercise(s: HttpSession) -> Unit ! {Console, Net, Async, Fail<NetError | Utf8Error>}
+    many = Async.all((0..20).map(i => => s.get("/hello?n={i}").text()))
+    print("20 concurrent: {many.len()} answers, first {many[0]}, last {many[19]}")
+    print(s.request({ method: "POST", url: "/echo", body: Full("z".repeat(150000).toBytes()) }).text())
+    print("big: {s.get("/big").bytes().len()} bytes")
+    print(s.get("/stream").text())
+    print(s.get("/missing").status)
+end
+
+fn main()
+    cert = Fs.read(Env.get("ZL_TLS_CERT").unwrapOr(""))
+    key = Fs.read(Env.get("ZL_TLS_KEY").unwrapOr(""))
+    ca = Fs.read(Env.get("ZL_TLS_CA").unwrapOr(""))
+    tls = Net.listenTls("127.0.0.1", 0, cert, key, alpn: ["h2", "http/1.1"])
+    old = Net.listenTls("127.0.0.1", 0, cert, key)
+    plain = Net.listen("127.0.0.1", 0)
+    Async.scope do
+        servers = [Async.spawn(=> Http.serveOn(tls, respond)), Async.spawn(=> Http.serveOn(old, respond)), Async.spawn(=> Http.serveOn(plain, respond))]
+        print("-- h2 over TLS")
+        Http.session("https://localhost:{tls.port()}", exercise, tls: { roots: ca })
+        print("-- h2c")
+        Http.session("http://127.0.0.1:{plain.port()}", exercise, h2c: true)
+        print("-- a server without HTTP/2")
+        Http.session("https://localhost:{old.port()}", s => print(s.get("/hello?n=1.1").text()), tls: { roots: ca })
+        servers.each do |f| f.cancel() end
+    end
+end

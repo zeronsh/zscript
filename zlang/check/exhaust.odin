@@ -336,6 +336,11 @@ check_exhaustive :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Match_E, scrut
 	spat_string(c, &b, w[0])
 	wit := strings.to_string(b)
 	n: Namer
+	if v.binding {
+		d := err(c, "Z0313", v.arms[0].pat.span, "this pattern doesn't match every value: `%s` would bind nothing (the value has type `%s`)", wit, type_string(&c.s, scrut, &n))
+		diag.with_help(d, "a binding's pattern must always match; use `match` with an arm for the other values, or `if x is %s then …`", spat_debug_hint(c, v.arms[0].pat))
+		return
+	}
 	d := err(c, "Z0307", v.scrutinee.span, "`match` is not exhaustive: `%s` is not covered (scrutinee type `%s`)", wit, type_string(&c.s, scrut, &n))
 	diag.with_help(d, "add an arm for `%s`, or a final `_ then ...` arm if the remaining cases share one behaviour", wit)
 	diag.with_fix(d, fmt.tprintf("add an arm for `%s`", wit), Span{e.span.hi - 3, e.span.hi - 3}, fmt.tprintf("    %s then ?\n    ", wit), .Review)
@@ -427,4 +432,12 @@ specialize :: proc(c: ^Checker, rows: [dynamic]Row, name: string, arity: int) ->
 		}
 	}
 	return out
+}
+
+// The pattern's source-like text for a hint.
+@(private)
+spat_debug_hint :: proc(c: ^Checker, p: ^syntax.Pattern) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	spat_string(c, &b, lower_pat(c, p))
+	return strings.to_string(b)
 }

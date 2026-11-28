@@ -62,6 +62,7 @@ Parser :: struct {
 	pending_return: int,         // 1 + the diagnostic of a `return` whose value comes next, or 0
 	switch_breaks: [dynamic]Span, // `break`s dropped from that body (the rewrite deletes them)
 	clause_cut:           bool, // that body was ended by the next clause's header (missing `end`)
+	clause_start:         u32,  // where the clause being parsed starts (a one-line clause ends with its line)
 }
 
 parse_module :: proc(src: string, sink: ^diag.Sink, file: int) -> Module {
@@ -909,10 +910,27 @@ parse_clause :: proc(p: ^Parser, default_effect: string) -> ^Clause {
 	}
 	stray_do(p, "a handler clause")
 	p.next_block_is_clause = true
+	saved_start := p.clause_start
+	p.clause_start = start.span.lo
 	c.body = parse_block(p, {.End})
+	defer p.clause_start = saved_start
+	if c.resume != "" && only_called(c.body, c.resume) {
+		// resume or finalize (Koka's rule): a continuation that can't outlive its clause and
+		// was never resumed when the clause ends is dropped, so the cleanups (`ensure`) of the
+		// code it captured run then. `cont_finalize` does nothing once it has been resumed.
+		sp := c.body.span
+		fc := Call_E{callee = new_expr(sp, Ident_E{name = "cont_finalize"})}
+		append(&fc.args, new_expr(sp, Ident_E{name = c.resume}))
+		fin := new_expr(sp, fc)
+		call := Call_E{callee = new_expr(sp, Ident_E{name = "ensure"})}
+		append(&call.args, new_expr(sp, Lambda_E{body = fin, closer = true}), new_expr(sp, Lambda_E{body = c.body, is_block = true, once = true}))
+		c.body = new_expr(sp, call)
+	}
 	// a one-line clause followed by an `end` left of the clause's `fn`: that `end` closes the
 	// `handle`, so the clause itself is missing one (layout only guides the diagnosis)
 	if !p.clause_cut && at(p, .End) && same_line(p, start.span.lo, c.body.span.lo) && column(p, peek(p).span.lo) < column(p, start.span.lo) {
+		// a clause on one line needs no `end` (like a `match` arm); one that runs onto more
+		// lines does, and that is what is missing here
 		missing_clause_end(p, "the `end` below closes the `handle`")
 	}
 	if p.clause_cut {
@@ -970,13 +988,15 @@ stray_do :: proc(p: ^Parser, what: string) {
 
 @(private)
 missing_clause_end :: proc(p: ^Parser, why: string) {
+	p.clause_cut = true
 	i := p.pos - 1
 	for i > 0 && p.toks[i].kind == .Newline do i -= 1
 	at_ := p.toks[max(i, 0)].span.hi
+	// `fn Fail.raise(e) "failed"`: a clause on one line is complete without `end` (register 136)
+	if same_line(p, p.clause_start, at_) do return
 	d := diag.error(p.sink, "Z0123", Span{at_, at_}, "this handler clause is missing its `end` (%s)", why)
-	diag.with_help(d, "every clause is closed by `end`, even on one line: `fn Fail.raise(e) \"failed\" end`")
+	diag.with_help(d, "a clause whose body runs onto more lines is closed by `end` (a one-line clause needs none: `fn Fail.raise(e) \"failed\"`)")
 	diag.with_fix(d, "add `end`", Span{at_, at_}, " end")
-	p.clause_cut = true
 }
 
 @(private)
@@ -2130,7 +2150,8 @@ parse_block_ex :: proc(p: ^Parser, terms: Terminators, arm_mode: bool) -> ^Expr 
 			}
 		}
 		if is_clause_body && k == .Fn && peek(p, 1).kind == .Upper && peek(p, 2).kind == .Dot && len(b.stmts) > 0 {
-			// `fn Fail.raise(e) "msg"` then the next clause: the first one is missing its `end`
+			// `fn Fail.raise(e) "msg"` then the next clause: a clause on one line ends with it;
+			// one that runs onto more lines is missing its `end`
 			missing_clause_end(p, "the next clause starts on the following line")
 			break
 		}
@@ -2153,6 +2174,20 @@ parse_block_ex :: proc(p: ^Parser, terms: Terminators, arm_mode: bool) -> ^Expr 
 				append(&b.stmts, new_expr(span, c))
 			}
 			continue
+		}
+		if pattern_binding_ahead(p) {
+			// `(a, b) = e`, `{ name, price } = item`: the rest of the block is the body of a
+			// one-arm `match` (ML's `let (a, b) = e in …`), so the pattern is checked like any
+			// other: arity, field names, and that it can't fail (Z0313)
+			pat := parse_pattern(p)
+			expect(p, .Assign, "after the pattern")
+			value := parse_expr(p)
+			end_of_stmt(p)
+			rest := parse_block_ex(p, terms, arm_mode)
+			m := Match_E{scrutinee = value, binding = true}
+			append(&m.arms, Arm{pat = pat, body = rest})
+			append(&b.stmts, new_expr(diag.span_join(pat.span, value.span), m))
+			break
 		}
 		kind_before := peek(p).kind
 		returns_before := len(p.return_diags)
@@ -2262,8 +2297,11 @@ parse_stmt :: proc(p: ^Parser) -> Stmt {
 			d := diag.error(p.sink, "Z0110", diag.span_join(t.span, p.toks[k].span), "Zlang assigns one name at a time")
 			if second == "err" || second == "error" || second == "ok" {
 				diag.with_help(d, "a function that can fail raises instead of returning an error: `%s = f()` gets the value, and `handle f() with fn Fail.raise(e) … end end` recovers (Go's `if err != nil`)", text(p, t))
+			} else if after == .Assign {
+				// `a, b = pair`: a tuple pattern
+				diag.with_fix(d, "write the names as a tuple pattern", diag.span_join(t.span, p.toks[k].span), fmt.tprintf("(%s)", p.src[t.span.lo - p.base:p.toks[k].span.hi - p.base]), .Machine)
 			} else {
-				diag.with_help(d, "take a tuple apart with `.0`, `.1`: `pair = f()`, then `pair.0`")
+				diag.with_help(d, "take a tuple apart with a pattern: `(a, b) = f()`")
 			}
 			for p.pos <= k do advance(p)
 			advance(p)
@@ -4146,6 +4184,7 @@ parse_pattern1 :: proc(p: ^Parser) -> ^Pattern {
 			append(&r.fields, Field_Pat{name = fmt.aprintf("_%d", len(r.fields)), pat = parse_pattern(p)})
 		}
 		e := expect(p, .RParen, "to close the tuple pattern")
+		r.tuple = true
 		return new_pat(diag.span_join(t.span, e.span), r)
 	case .LBrace:
 		advance(p)
@@ -6356,4 +6395,33 @@ jest_test :: proc(p: ^Parser, prefix: string) -> ^Test_Decl {
 	td := new(Test_Decl)
 	td^ = Test_Decl{name = full, span = diag.span_join(kw.span, prev_span(p)), body = body}
 	return td
+}
+
+// Whether the statement is a pattern binding: `(` or `{` at its start whose matching close is
+// followed by `=` (not `==`).
+@(private)
+pattern_binding_ahead :: proc(p: ^Parser) -> bool {
+	t := peek(p)
+	start := p.pos
+	if t.kind == .Upper {
+		// `Some(v) = e`, `Point(x, y) = e`: a constructor pattern (Z0313 when it can fail)
+		k := p.pos + 1
+		for k + 1 < len(p.toks) && p.toks[k].kind == .Dot && p.toks[k + 1].kind == .Upper do k += 2 // `Shape.Circle`
+		if k >= len(p.toks) || p.toks[k].kind != .LParen do return false
+		start = k
+	} else if t.kind != .LParen && t.kind != .LBrace {
+		return false
+	}
+	depth := 0
+	for k := start; k < len(p.toks); k += 1 {
+		#partial switch p.toks[k].kind {
+		case .LParen, .LBrace, .LBracket: depth += 1
+		case .RParen, .RBrace, .RBracket:
+			depth -= 1
+			if depth == 0 do return k + 1 < len(p.toks) && p.toks[k + 1].kind == .Assign
+		case .Newline, .EOF:
+			if depth <= 0 do return false
+		}
+	}
+	return false
 }

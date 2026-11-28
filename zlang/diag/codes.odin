@@ -78,11 +78,15 @@ element (xs[i] = v). Field and index assignment rebuild the value (value semanti
     ui.column(items, gap: 12, fill: true)     -- means ui.column(items, { gap: 12, fill: true })`},
 	{"Z0121", "(retired) tuples unsupported", `Retired: tuples are supported: (a, b), patterns (x, y), types (Int, String).`},
 	{"Z0122", "spread position", `The spread comes first: { ...base, field: value }.`},
-	{"Z0123", "handler clause missing end", `Every handler clause is closed by end, including one-line clauses:
+	{"Z0123", "handler clause missing end", `A clause whose body runs onto more lines is closed by end. A clause on one line, like a
+match arm, needs none (an end there is also fine):
 
     handle load() with
-        fn Fail.raise(NotFound(id)) "missing {id}" end
-        fn Fail.raise(e) "failed: {e}" end
+        fn Fail.raise(NotFound(id)) "missing {id}"
+        fn Fail.raise(e)
+            log(e)
+            "failed: {e}"
+        end
     end`},
 	{"Z0124", "do after a function header", `A function or clause body follows its header directly; do only starts a block
 argument to a call:
@@ -213,6 +217,18 @@ the new value instead, and the caller keeps it.
     end
     acct = acct.deposit(50)
 Shared, mutable state that many parts of a program change lives in a Ref.`},
+	{"Z0454", "resource across a multi-shot operation", `A handler clause that resumes its continuation twice runs the rest of the code twice, so a
+resource open across the operation would be used, and closed, twice. An owned resource may
+not be in scope across an operation (or a call that performs one) of an effect that some
+handler resumes more than once, or lets its continuation escape:
+
+    effect Choose
+        flip() -> Bool
+    end
+    f = File.open("log.txt")
+    b = Choose.flip()          -- Z0454 when a handler does resume(true) ++ resume(false)
+
+Open the file inside the part that runs per choice, or close it before the operation.`},
 	{"Z0453", "main returns a value", `main returns Unit, or an Int that becomes the process's exit status (spec
 §20.1). It may also raise: an error that reaches the top is printed to stderr
 and the exit status is 1.
@@ -316,6 +332,16 @@ A variable changes by assignment:
 
     xs = xs.push(4)
     counts[word] = n        -- the same as counts = counts.set(word, n)`},
+	{"Z0313", "binding pattern can fail", `A pattern on the left of ` + "`=`" + ` takes a value apart, so it must match every value of
+its type. Tuples and records always do; a constructor of a type with several does not:
+
+    (total, count) = stats(xs)        -- fine: a pair is always a pair
+    Some(user) = find(id)             -- Z0313: find may return None
+
+    match find(id) with
+        Some(user) then greet(user)
+        None then print("unknown")
+    end`},
 	{"Z0308", "unreachable arm", `An earlier arm already matches everything this arm would.`},
 	{"Z0311", "or-pattern alternatives bind different names", `In ` + "`A | B then body`" + `, the body runs after whichever alternative matched, so every
 alternative must bind the same names, at the same types:

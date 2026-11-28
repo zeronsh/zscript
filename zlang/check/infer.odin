@@ -81,7 +81,7 @@ infer_inner :: proc(c: ^Checker, e: ^syntax.Expr, expected: Type_Id) -> Type_Id 
 			e.v = call
 			return infer_call(c, e, &e.v.(syntax.Call_E), expected)
 		}
-		return infer_record(c, e, &v)
+		return infer_record(c, e, &v, expected)
 	case syntax.Field_E:
 		return infer_field(c, e, &v)
 	case syntax.Index_E:
@@ -353,7 +353,7 @@ infer_ident :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Ident_E, expected: 
 // ---------------------------------------------------------------- records and fields
 
 @(private)
-infer_record :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Record_E) -> Type_Id {
+infer_record :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Record_E, expected: Type_Id = 0) -> Type_Id {
 	s := &c.s
 	seen := make(map[string]bool, 8, context.temp_allocator)
 	for f in v.fields {
@@ -362,8 +362,18 @@ infer_record :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Record_E) -> Type_
 	}
 	if v.spread == nil {
 		row := s.t_empty_row
+		// a field's expected type, when the record's is known: a nested literal then gets its
+		// own type's defaults (`tls: { roots: ca }` where a `TlsOptions` is expected)
+		erow: Type_Id = 0
+		if expected != 0 {
+			if en := node(s, expected); en.kind == .Record do erow = en.a
+		}
 		for i := len(v.fields) - 1; i >= 0; i -= 1 {
-			ft := infer(c, v.fields[i].value)
+			fexp: Type_Id = 0
+			if erow != 0 {
+				if t, ok := row_find(s, erow, v.fields[i].name); ok do fexp = t
+			}
+			ft := infer(c, v.fields[i].value, fexp)
 			row = row_ext(s, v.fields[i].name, ft, row)
 		}
 		return record(s, row)
@@ -1909,7 +1919,8 @@ infer_record_construct :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, 
 	}
 	e.v = lit
 	rec := &e.v.(syntax.Record_E)
-	t := infer_record(c, e, rec)
+	// the fields' declared types guide their values: a nested options literal gets its defaults
+	t := infer_record(c, e, rec, ti.record)
 	if rec.spread != nil {
 		// the spread's fields are known now: fill the defaults it does not provide
 		if rn := node(s, t); rn.kind == .Record {
@@ -2616,6 +2627,34 @@ check_pattern :: proc(c: ^Checker, p: ^syntax.Pattern, ty: Type_Id) {
 		}
 		for a, i in v.args do check_pattern(c, a, fn.args[i])
 	case syntax.Record_P:
+		if v.tuple {
+			// a tuple pattern names every field: a pair never matches a triple
+			if tn := node(s, ty); tn.kind == .Record {
+				n := 0
+				r := tn.a
+				for {
+					rn := node(s, r)
+					if rn.kind != .Row_Ext do break
+					n += 1
+					r = rn.b
+				}
+				if node(s, r).kind != .Var && n != len(v.fields) {
+					d := err(c, "Z0301", p.span, "this pattern takes %d values apart, but the tuple holds %d", len(v.fields), n)
+					diag.with_help(d, n > len(v.fields) ? "name every element, with `_` for the ones you don't need" : "remove the extra names")
+					for f in v.fields do check_pattern(c, f.pat, s.t_error)
+					return
+				}
+			}
+			vars := make([]Type_Id, len(v.fields), context.temp_allocator)
+			row := s.t_empty_row
+			for i := len(v.fields) - 1; i >= 0; i -= 1 {
+				vars[i] = new_var(s, c.level)
+				row = row_ext(s, v.fields[i].name, vars[i], row)
+			}
+			expect_type(c, ty, record(s, row), p.span, fmt.tprintf("a tuple pattern of %d", len(v.fields)))
+			for f, i in v.fields do check_pattern(c, f.pat, vars[i])
+			return
+		}
 		for f in v.fields {
 			ft := field_type(c, ty, f.name, p.span)
 			check_pattern(c, f.pat, ft)

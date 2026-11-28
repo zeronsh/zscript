@@ -1752,12 +1752,12 @@ fn Semaphore.release(s: Semaphore) -> Unit ! {Async}
     end
 end
 
---- Runs `body` holding a permit.
+--- Runs `body` holding a permit, returned however the body ends (a failure, cancellation).
 fn Semaphore.hold(s: Semaphore, body: () -> a ! {Fail<e>}) -> a ! {Async, Fail<e>}
     s.acquire()
-    result = body()
-    s.release()
-    result
+    ensure(() => s.release()) do
+        body()
+    end
 end
 
 --- Runs the thunks concurrently, at most `opts.limit` at a time, and returns their results
@@ -2356,6 +2356,8 @@ type BodyWriter
     -- to an HTTP/1.0 client, which knows no chunks: the bytes as they are, and the end of
     -- the connection ends the body
     RawBodyWriter(Int)
+    -- an HTTP/2 stream: DATA frames within the peer's flow-control window
+    H2BodyWriter(H2Conn, Int)
 end
 
 fn BodyWriter.write(w, data: Bytes) -> Unit ! {Async, Fail<IoError>}
@@ -2363,6 +2365,7 @@ fn BodyWriter.write(w, data: Bytes) -> Unit ! {Async, Fail<IoError>}
         match w with
             BodyWriter(id) then _sockWrite(id, "{Int.toStringRadix(data.len(), 16)}\r\n".toBytes().concat(data).concat("\r\n".toBytes()))
             RawBodyWriter(id) then _sockWrite(id, data)
+            H2BodyWriter(c, stream) then _h2Data(c, stream, data, false)
         end
     end
 end
@@ -2374,6 +2377,9 @@ type Request
     headers: Map<String, String> = Map.new()
     body: Body = Full(Bytes.empty)
     timeout: Option<Duration>
+    --- for `https`: private roots, a client certificate (connections with options of their
+    --- own are not pooled with the default ones)
+    tls: TlsOptions = TlsOptions()
 end
 
 --- An HTTP response. A status that isn't 2xx is data, not an error.
@@ -2499,8 +2505,9 @@ end
 -- `connection: close`, and hands it back if the server hasn't closed it meanwhile.
 fn _exchange(req: Request) -> Response ! {Net, Async, Fail<NetError>}
     u = _httpUrl(req.url)
-    key = "{u.scheme}://{u.host}:{_port(u)}"
-    reused = Net.poolTake(key)
+    custom = req.tls != TlsOptions()
+    key = if custom then "" else "{u.scheme}://{u.host}:{_port(u)}" end
+    reused = if custom then -1 else Net.poolTake(key) end
     -- a parked connection the server closes just as the request goes out fails before any
     -- response arrives; a request that is safe to repeat then goes on a new connection
     tried = if reused >= 0 then
@@ -2512,7 +2519,7 @@ fn _exchange(req: Request) -> Response ! {Net, Async, Fail<NetError>}
     match tried with
         Some(r) then r
         None then
-            s = if u.scheme == "https" then Net.connectTls(u.host, _port(u)) else Net.connect(u.host, _port(u)) end
+            s = if u.scheme == "https" then Net.connectTls(u.host, _port(u), req.tls) else Net.connect(u.host, _port(u)) end
             match _exchangeOn(s, req, u, key, false) with
                 Some(r) then r
                 None then fail(ConnectionLost("{req.url}: the connection ended before the response"))
@@ -2550,7 +2557,7 @@ fn _exchangeOn(s: Socket, req: Request, u: Url, key: String, retry: Bool) -> Opt
                     end
                 end
                 keep = line.startsWith("HTTP/1.1") and head.status != 101 and not head.headers.get("connection").unwrapOr("").lower().contains("close")
-                if keep then _ = Net.poolPut(id, key) end
+                if keep and key != "" then _ = Net.poolPut(id, key) end
                 Some({ status: head.status, headers: head.headers, body: Full(data) })
         end
     with
@@ -2868,11 +2875,21 @@ end
 
 fn _serveConn(s: Socket, respond: (Request) -> Response) -> Unit ! {Async, Fail<IoError>}
     id = s._slot()
-    loop do
-        match Async.timeout(Duration.seconds(75), => Async.sockReadLine(id)) with
-            -- an empty line before a request is skipped (RFC 9112 §2.2)
-            Some(Some(line)) then if line != "" and not _serveOne(id, line, respond) then break() end
-            _ then break()
+    if s.alpn() == Some("h2") then
+        _serveH2(s, respond, false)
+    else
+        loop do
+            match Async.timeout(Duration.seconds(75), => Async.sockReadLine(id)) with
+                -- HTTP/2 with prior knowledge (RFC 9113 §3.3): the rest of the preface follows
+                Some(Some("PRI * HTTP/2.0")) then
+                    rest = [Async.sockReadLine(id), Async.sockReadLine(id), Async.sockReadLine(id)]
+                    if rest != [Some(""), Some("SM"), Some("")] then fail(IoFailed("HTTP/2: a broken preface")) end
+                    _serveH2(s, respond, true)
+                    break()
+                    -- an empty line before a request is skipped (RFC 9112 §2.2)
+                Some(Some(line)) then if line != "" and not _serveOne(id, line, respond) then break() end
+                _ then break()
+            end
         end
     end
 end
@@ -2936,6 +2953,662 @@ fn _sendResponse(id: Int, method: String, http10: Bool, resp: Response, keep: Bo
             end
     end
     stays
+end
+
+-- ------------------------------------------------------------------ HTTP/2 (RFC 9113, RFC 7541)
+--
+-- One connection carries many requests at once, each a stream. A server reads frames in the
+-- connection's fiber and answers each request in a fiber of its own, in the connection's
+-- scope; frames go out one at a time (a semaphore), and DATA waits for the peer's flow-control
+-- window. HPACK decodes with a dynamic table per connection; headers are sent as literals
+-- that never enter the peer's table, Huffman-coded when that is shorter.
+
+--- An HTTP/2 connection's state.
+type H2Conn
+    sock: Int
+    lock: Semaphore
+    table: Ref<List<(String, String)>>
+    tableMax: Ref<Int>
+    window: Ref<Int>
+    windows: Ref<Map<Int, Int>>
+    initialWindow: Ref<Int>
+    maxFrame: Ref<Int>
+    waiters: Ref<List<Channel<Unit>>>
+end
+
+--- A frame as read: type, flags, stream, payload.
+type H2Frame = { kind: Int, flags: Int, stream: Int, payload: Bytes }
+
+-- A request stream being received.
+type H2Stream = { block: Bytes, headers: List<(String, String)>, body: Bytes, ended: Bool, headed: Bool }
+
+_h2Preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+
+fn _h2New(sock: Int) -> H2Conn ! {Async}
+    { sock: sock, lock: Semaphore.new(1), table: Ref.new([]), tableMax: Ref.new(4096), window: Ref.new(65535), windows: Ref.new(Map.new()), initialWindow: Ref.new(65535), maxFrame: Ref.new(16384), waiters: Ref.new([]) }
+end
+
+fn _h2Write(c: H2Conn, kind: Int, flags: Int, stream: Int, payload: Bytes) -> Unit ! {Async, Fail<IoError>}
+    n = payload.len()
+    frame = Bytes.build do |w|
+        w.u8(n / 65536 % 256)
+        w.u16be(n % 65536)
+        w.u8(kind)
+        w.u8(flags)
+        w.u32be(stream)
+        w.bytes(payload)
+    end
+    c.lock.hold(=> _sockWrite(c.sock, frame))
+end
+
+fn _h2Read(c: H2Conn) -> Option<H2Frame> ! {Async, Fail<IoError>}
+    match Async.sockReadExact(c.sock, 9) with
+        None then None
+        Some(h) then
+            n = h.u8(0) * 65536 + h.u16be(1)
+            if n > 16384 then fail(IoFailed("HTTP/2: a frame larger than SETTINGS_MAX_FRAME_SIZE")) end
+            payload = if n == 0 then Bytes.empty else
+                match Async.sockReadExact(c.sock, n) with
+                    Some(p) then p
+                    None then fail(IoFailed("HTTP/2: the connection ended inside a frame"))
+                end
+            end
+            Some({ kind: h.u8(3), flags: h.u8(4), stream: h.u32be(5) % 2147483648, payload: payload })
+    end
+end
+
+-- Wakes every fiber waiting for flow-control window.
+fn _h2Wake(c: H2Conn) -> Unit ! {Async}
+    ws = c.waiters.get()
+    c.waiters.set([])
+    ws.each do |ch| ch.send(()) end
+end
+
+-- Sends `data` on `stream` as DATA frames within the peer's windows, the last one ending the
+-- stream when `last`.
+fn _h2Data(c: H2Conn, stream: Int, data: Bytes, last: Bool) -> Unit ! {Async, Fail<IoError>}
+    if data.isEmpty() then
+        if last then _h2Write(c, 0, 1, stream, Bytes.empty) end
+    else
+        room = min(c.window.get(), c.windows.get().get(stream).unwrapOr(0))
+        if room <= 0 then
+            ch = Channel.new()
+            c.waiters.set(c.waiters.get().push(ch))
+            ch.receive()
+            _h2Data(c, stream, data, last)
+        else
+            n = min(min(room, c.maxFrame.get()), data.len())
+            c.window.set(c.window.get() - n)
+            c.windows.set(c.windows.get().update(stream, w => w - n, 0))
+            done = n == data.len()
+            _h2Write(c, 0, if done and last then 1 else 0 end, stream, data.slice(0, n))
+            if not done then _h2Data(c, stream, data.slice(n, data.len()), last) end
+        end
+    end
+end
+
+-- ---------------------------------------------------------------- HPACK
+
+-- RFC 7541 Appendix A, index 1 first.
+_hpackStatic = [(":authority", ""), (":method", "GET"), (":method", "POST"), (":path", "/"), (":path", "/index.html"), (":scheme", "http"), (":scheme", "https"), (":status", "200"), (":status", "204"), (":status", "206"), (":status", "304"), (":status", "400"), (":status", "404"), (":status", "500"), ("accept-charset", ""), ("accept-encoding", "gzip, deflate"), ("accept-language", ""), ("accept-ranges", ""), ("accept", ""), ("access-control-allow-origin", ""), ("age", ""), ("allow", ""), ("authorization", ""), ("cache-control", ""), ("content-disposition", ""), ("content-encoding", ""), ("content-language", ""), ("content-length", ""), ("content-location", ""), ("content-range", ""), ("content-type", ""), ("cookie", ""), ("date", ""), ("etag", ""), ("expect", ""), ("expires", ""), ("from", ""), ("host", ""), ("if-match", ""), ("if-modified-since", ""), ("if-none-match", ""), ("if-range", ""), ("if-unmodified-since", ""), ("last-modified", ""), ("link", ""), ("location", ""), ("max-forwards", ""), ("proxy-authenticate", ""), ("proxy-authorization", ""), ("range", ""), ("referer", ""), ("refresh", ""), ("retry-after", ""), ("server", ""), ("set-cookie", ""), ("strict-transport-security", ""), ("transfer-encoding", ""), ("user-agent", ""), ("vary", ""), ("via", ""), ("www-authenticate", "")]
+
+fn _hpackFail(why: String) -> a ! {Fail<IoError>}
+    fail(IoFailed("HTTP/2 header compression: {why}"))
+end
+
+-- An integer with an N-bit prefix at `i`: its value and the index after it.
+fn _hpackInt(b: Bytes, i: Int, bits: Int) -> (Int, Int) ! {Fail<IoError>}
+    if i >= b.len() then _hpackFail("a truncated integer") end
+    mask = (1 << bits) - 1
+    v = b.u8(i) & mask
+    if v < mask then (v, i + 1) else _hpackIntMore(b, i + 1, v, 0) end
+end
+
+fn _hpackIntMore(b: Bytes, i: Int, v: Int, shift: Int) -> (Int, Int) ! {Fail<IoError>}
+    if i >= b.len() or shift > 28 then _hpackFail("a bad integer") end
+    x = b.u8(i)
+    nv = v + ((x & 127) << shift)
+    if x < 128 then (nv, i + 1) else _hpackIntMore(b, i + 1, nv, shift + 7) end
+end
+
+-- A string literal at `i`: its text and the index after it.
+fn _hpackStr(b: Bytes, i: Int) -> (String, Int) ! {Fail<IoError>}
+    if i >= b.len() then _hpackFail("a truncated string") end
+    huff = b.u8(i) >= 128
+    (n, j) = _hpackInt(b, i, 7)
+    if j + n > b.len() then _hpackFail("a string past the block's end") end
+    raw = b.slice(j, j + n)
+    bytes = if huff then
+        match hpack_huff_decode(_raw(raw)) with
+            Some(d) then BytesData(d)
+            None then _hpackFail("bad Huffman coding")
+        end
+    else
+        raw
+    end
+    text = handle bytes.toString() with
+        fn Fail.raise(_e: Utf8Error) _hpackFail("a header that isn't UTF-8") end
+    end
+    (text, j + n)
+end
+
+fn _hpackEntry(c: H2Conn, idx: Int) -> (String, String) ! {Fail<IoError>}
+    if idx >= 1 and idx <= 61 then
+        _hpackStatic[idx - 1]
+    else
+        match c.table.get().get(idx - 62) with
+            Some(e) then e
+            None then _hpackFail("index {idx} is in no table")
+        end
+    end
+end
+
+fn _hpackSize(t: List<(String, String)>) -> Int
+    t.fold(0, (n, e) => n + e.0.len() + e.1.len() + 32)
+end
+
+-- Adds an entry to the dynamic table (newest first), evicting the oldest past the limit.
+fn _hpackAdd(c: H2Conn, e: (String, String)) -> Unit
+    c.table.set(_hpackFit([e].concat(c.table.get()), c.tableMax.get()))
+end
+
+fn _hpackFit(t: List<(String, String)>, max: Int) -> List<(String, String)>
+    if _hpackSize(t) <= max or t.isEmpty() then t else _hpackFit(t.slice(0, t.len() - 1), max) end
+end
+
+-- Decodes a header block into its fields, in order.
+fn _hpackDecode(c: H2Conn, b: Bytes) -> List<(String, String)> ! {Fail<IoError>}
+    _hpackFrom(c, b, 0, [])
+end
+
+fn _hpackFrom(c: H2Conn, b: Bytes, i: Int, acc: List<(String, String)>) -> List<(String, String)> ! {Fail<IoError>}
+    if i >= b.len() then
+        acc
+    else
+        x = b.u8(i)
+        if x >= 128 then
+            (idx, j) = _hpackInt(b, i, 7)
+            _hpackFrom(c, b, j, acc.push(_hpackEntry(c, idx)))
+        else if x >= 64 then
+            (idx, j) = _hpackInt(b, i, 6)
+            (name, k) = if idx == 0 then _hpackStr(b, j) else (_hpackEntry(c, idx).0, j) end
+            (value, m) = _hpackStr(b, k)
+            _hpackAdd(c, (name, value))
+            _hpackFrom(c, b, m, acc.push((name, value)))
+        else if x >= 32 then
+            (size, j) = _hpackInt(b, i, 5)
+            if size > 4096 then _hpackFail("a table size above the 4096 bytes allowed") end
+            c.tableMax.set(size)
+            c.table.set(_hpackFit(c.table.get(), size))
+            _hpackFrom(c, b, j, acc)
+        else
+            (idx, j) = _hpackInt(b, i, 4)
+            (name, k) = if idx == 0 then _hpackStr(b, j) else (_hpackEntry(c, idx).0, j) end
+            (value, m) = _hpackStr(b, k)
+            _hpackFrom(c, b, m, acc.push((name, value)))
+        end
+    end
+end
+
+-- A string literal, Huffman-coded when that is shorter.
+fn _hpackPutStr(w: ByteWriter, s: String) -> Unit
+    h = hpack_huff_encode(s)
+    if h.len() < s.toBytes().len() then
+        _hpackPutInt(w, 128, 7, BytesData(h).len())
+        w.bytes(BytesData(h))
+    else
+        _hpackPutInt(w, 0, 7, s.toBytes().len())
+        w.text(s)
+    end
+end
+
+fn _hpackPutInt(w: ByteWriter, high: Int, bits: Int, v: Int) -> Unit
+    mask = (1 << bits) - 1
+    if v < mask then
+        w.u8(high | v)
+    else
+        w.u8(high | mask)
+        _hpackPutMore(w, v - mask)
+    end
+end
+
+fn _hpackPutMore(w: ByteWriter, v: Int) -> Unit
+    if v >= 128 then
+        w.u8(v % 128 + 128)
+        _hpackPutMore(w, v / 128)
+    else
+        w.u8(v)
+    end
+end
+
+-- Encodes fields as literals without indexing (they never enter the peer's table).
+fn _hpackEncode(fields: List<(String, String)>) -> Bytes
+    Bytes.build do |w|
+        fields.each do |f|
+            w.u8(0)
+            _hpackPutStr(w, f.0)
+            _hpackPutStr(w, f.1)
+        end
+    end
+end
+
+-- Sends a header block: HEADERS, then CONTINUATION frames past the frame size.
+fn _h2Headers(c: H2Conn, stream: Int, fields: List<(String, String)>, last: Bool) -> Unit ! {Async, Fail<IoError>}
+    block = _hpackEncode(fields)
+    max = c.maxFrame.get()
+    if block.len() <= max then
+        _h2Write(c, 1, 4 + (if last then 1 else 0 end), stream, block)
+    else
+        -- the frames of one block must follow each other: hold the lock for all of them
+        c.lock.hold(=> _h2HeadersSplit(c, stream, block, max, last, true))
+    end
+end
+
+fn _h2HeadersSplit(c: H2Conn, stream: Int, block: Bytes, max: Int, last: Bool, first: Bool) -> Unit ! {Async, Fail<IoError>}
+    n = min(max, block.len())
+    done = n == block.len()
+    flags = (if done then 4 else 0 end) + (if first and last then 1 else 0 end)
+    part = block.slice(0, n)
+    frame = Bytes.build do |w|
+        w.u8(n / 65536 % 256)
+        w.u16be(n % 65536)
+        w.u8(if first then 1 else 9 end)
+        w.u8(flags)
+        w.u32be(stream)
+        w.bytes(part)
+    end
+    _sockWrite(c.sock, frame)
+    if not done then _h2HeadersSplit(c, stream, block.slice(n, block.len()), max, last, false) end
+end
+
+-- ---------------------------------------------------------------- the server side
+
+-- Serves one HTTP/2 connection (after the preface when `prefaceRead`).
+fn _serveH2(s: Socket, respond: (Request) -> Response, prefaceRead: Bool) -> Unit ! {Async, Fail<IoError>}
+    id = s._slot()
+    if not prefaceRead then
+        match Async.sockReadExact(id, 24) with
+            Some(p) then if p != _h2Preface.toBytes() then fail(IoFailed("HTTP/2: not the client preface")) end
+            None then fail(IoFailed("HTTP/2: the connection ended before the preface"))
+        end
+    end
+    c = _h2New(id)
+    -- SETTINGS: at most 128 streams at once
+    _h2Write(c, 4, 0, 0, Bytes.build do |w|
+        w.u16be(3)
+        w.u32be(128)
+    end)
+    streams = Ref.new(Map.new())
+    fibers = Ref.new(Map.new())
+    Async.scope do
+        loop do
+            match _h2Read(c) with
+                None then break()
+                Some(f) then
+                    if not _h2ServerFrame(c, f, streams, fibers, respond) then break() end
+            end
+        end
+        -- the connection is over: so are its streams
+        fibers.get().values().each do |fb| fb.cancel() end
+    end
+end
+
+-- Handles one frame; false when the connection is to end (GOAWAY).
+fn _h2ServerFrame(c: H2Conn, f: H2Frame, streams: Ref<Map<Int, H2Stream>>, fibers: Ref<Map<Int, Fiber<Unit>>>, respond: (Request) -> Response) -> Bool ! {Async, Spawn<IoError>, Fail<IoError>}
+    match f.kind with
+        0 then
+            -- DATA: the body so far; the window is given back at once
+            data = _h2Unpad(f)
+            match streams.get().get(f.stream) with
+                Some(st) then
+                    streams.set(streams.get().set(f.stream, { ...st, body: st.body.concat(data) }))
+                    if f.payload.len() > 0 then
+                        _h2Write(c, 8, 0, 0, Bytes.build do |w| w.u32be(f.payload.len()) end)
+                        if f.flags & 1 == 0 then _h2Write(c, 8, 0, f.stream, Bytes.build do |w| w.u32be(f.payload.len()) end) end
+                    end
+                    if f.flags & 1 == 1 then _h2Dispatch(c, f.stream, streams, fibers, respond) end
+                None then ()
+            end
+            true
+        1 then
+            -- HEADERS: a new stream (after padding and priority fields)
+            p = _h2Unpad(f)
+            frag = if f.flags & 32 == 32 then p.slice(5, p.len()) else p end
+            st = { block: frag, headers: [], body: Bytes.empty, ended: f.flags & 1 == 1, headed: false }
+            c.windows.set(c.windows.get().set(f.stream, c.initialWindow.get()))
+            streams.set(streams.get().set(f.stream, st))
+            if f.flags & 4 == 4 then _h2Headed(c, f.stream, streams, fibers, respond) end
+            true
+        9 then
+            -- CONTINUATION of a header block
+            match streams.get().get(f.stream) with
+                Some(st) then
+                    streams.set(streams.get().set(f.stream, { ...st, block: st.block.concat(f.payload) }))
+                    if f.flags & 4 == 4 then _h2Headed(c, f.stream, streams, fibers, respond) end
+                None then ()
+            end
+            true
+        4 then
+            if f.flags & 1 == 0 then
+                _h2Settings(c, f.payload, 0)
+                _h2Write(c, 4, 1, 0, Bytes.empty)
+            end
+            true
+        6 then
+            if f.flags & 1 == 0 then _h2Write(c, 6, 1, 0, f.payload) end
+            true
+        8 then
+            n = f.payload.u32be(0) % 2147483648
+            if f.stream == 0 then c.window.set(c.window.get() + n) else c.windows.set(c.windows.get().update(f.stream, w => w + n, n)) end
+            _h2Wake(c)
+            true
+        3 then
+            -- RST_STREAM: the client gave up on it
+            match fibers.get().get(f.stream) with
+                Some(fb) then fb.cancel()
+                None then ()
+            end
+            streams.set(streams.get().remove(f.stream))
+            true
+        7 then false
+        _ then true
+    end
+end
+
+fn _h2Unpad(f: H2Frame) -> Bytes
+    if f.flags & 8 == 8 and f.payload.len() > 0 then
+        pad = f.payload.u8(0)
+        f.payload.slice(1, max(1, f.payload.len() - pad))
+    else
+        f.payload
+    end
+end
+
+fn _h2Settings(c: H2Conn, p: Bytes, i: Int) -> Unit ! {Async}
+    if i + 6 <= p.len() then
+        key = p.u16be(i)
+        v = p.u32be(i + 2)
+        if key == 4 then
+            -- INITIAL_WINDOW_SIZE: every open stream's window moves by the difference
+            delta = v - c.initialWindow.get()
+            c.initialWindow.set(v)
+            c.windows.set(c.windows.get().mapValues(w => w + delta))
+            _h2Wake(c)
+        else if key == 5 then
+            c.maxFrame.set(max(16384, min(v, 16777215)))
+        end
+        _h2Settings(c, p, i + 6)
+    end
+end
+
+-- The header block of a stream is complete: decode it, and answer if the request has ended.
+fn _h2Headed(c: H2Conn, stream: Int, streams: Ref<Map<Int, H2Stream>>, fibers: Ref<Map<Int, Fiber<Unit>>>, respond: (Request) -> Response) -> Unit ! {Async, Spawn<IoError>, Fail<IoError>}
+    match streams.get().get(stream) with
+        Some(st) then
+            fields = _hpackDecode(c, st.block)
+            streams.set(streams.get().set(stream, { ...st, headers: fields, headed: true, block: Bytes.empty }))
+            if st.ended then _h2Dispatch(c, stream, streams, fibers, respond) end
+        None then ()
+    end
+end
+
+-- Answers a complete request in a fiber of its own.
+fn _h2Dispatch(c: H2Conn, stream: Int, streams: Ref<Map<Int, H2Stream>>, fibers: Ref<Map<Int, Fiber<Unit>>>, respond: (Request) -> Response) -> Unit ! {Async, Spawn<IoError>}
+    match streams.get().get(stream) with
+        Some(st) then
+            streams.set(streams.get().remove(stream))
+            fb = Async.spawn do
+                req = _h2Request(st)
+                _h2Respond(c, stream, req.method, respond(req))
+                fibers.set(fibers.get().remove(stream))
+            end
+            fibers.set(fibers.get().set(stream, fb))
+        None then ()
+    end
+end
+
+fn _h2Request(st: H2Stream) -> Request
+    pseudo = (name) => st.headers.find(f => f.0 == name).map(f => f.1).unwrapOr("")
+    -- repeated fields join with ", " (cookies with "; ", RFC 9113 §8.2.3)
+    headers = st.headers.filter(f => not f.0.startsWith(":")).fold(Map.new(), (m, f) => m.update(f.0, old => if f.0 == "cookie" then "{old}; {f.1}" else "{old}, {f.1}" end, f.1))
+    withHost = if headers.has("host") or pseudo(":authority") == "" then headers else headers.set("host", pseudo(":authority")) end
+    { method: pseudo(":method"), url: pseudo(":path"), headers: withHost, body: Full(st.body), timeout: None }
+end
+
+fn _h2Respond(c: H2Conn, stream: Int, method: String, resp: Response) -> Unit ! {Async, Fail<IoError>}
+    -- connection-specific fields have no place in HTTP/2 (RFC 9113 §8.2.2)
+    own = resp.headers.entries().filter(e => not ["connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade"].contains(e.0.lower())).map(e => (e.0.lower(), e.1))
+    bodiless = resp.status == 204 or resp.status == 304 or (resp.status >= 100 and resp.status < 200)
+    match resp.body with
+        Full(b) then
+            sized = if bodiless or own.any(e => e.0 == "content-length") then own else own.push(("content-length", "{b.len()}")) end
+            fields = [(":status", "{resp.status}")].concat(sized)
+            if bodiless or method == "HEAD" or b.isEmpty() then
+                _h2Headers(c, stream, fields, true)
+            else
+                _h2Headers(c, stream, fields, false)
+                _h2Data(c, stream, b, true)
+            end
+        Streamed(write) then
+            fields = [(":status", "{resp.status}")].concat(own)
+            if bodiless or method == "HEAD" then
+                _h2Headers(c, stream, fields, true)
+            else
+                _h2Headers(c, stream, fields, false)
+                write(H2BodyWriter(c, stream))
+                _h2Data(c, stream, Bytes.empty, true)
+            end
+    end
+end
+
+-- ---------------------------------------------------------------- the client side
+
+--- One connection to an origin for many requests, from `Http.session`. With HTTP/2 (agreed by
+--- ALPN, or `h2c: true` for plain `http`) requests from concurrent fibers share it; with
+--- HTTP/1.1 each request takes the pooled keep-alive path.
+type HttpSession
+    H2Session(H2Conn, String, Ref<Int>, Ref<Map<Int, Channel<H2Event>>>)
+    H1Session(String, TlsOptions)
+end
+
+--- Options of `Http.session`.
+type SessionOptions
+    --- HTTP/2 with prior knowledge on a plain `http` origin (RFC 9113 §3.3)
+    h2c: Bool = false
+    --- the TLS options of an `https` origin; ALPN offers `h2` and `http/1.1` unless set
+    tls: TlsOptions = TlsOptions()
+end
+
+-- What the connection's reader hands a waiting stream.
+type H2Event
+    H2Head(List<(String, String)>, Bool)
+    H2Chunk(Bytes, Bool)
+    H2Reset(Int)
+end
+
+--- Runs `body` with a session on `origin` (`https://api.example.com`): requests it makes from
+--- any fiber in the block share one HTTP/2 connection when the server speaks it:
+--- `Http.session(base) do |s| Async.all([=> s.get("/a"), => s.get("/b")]) end`. The connection
+--- closes when the block ends.
+fn Http.session(origin: String, body: (HttpSession) -> a, opts: SessionOptions) -> a ! {Net, Async, Fail<NetError>}
+    u = _httpUrl(origin)
+    base = "{u.scheme}://{u.host}:{_port(u)}"
+    tlsOpts = if opts.tls.alpn.isEmpty() then { ...opts.tls, alpn: ["h2", "http/1.1"] } else opts.tls end
+    s = if u.scheme == "https" then Net.connectTls(u.host, _port(u), tlsOpts) else Net.connect(u.host, _port(u)) end
+    h2 = if u.scheme == "https" then s.alpn() == Some("h2") else opts.h2c end
+    if not h2 then
+        body(H1Session(base, opts.tls))
+    else
+        c = _h2New(s._slot())
+        handle
+            _sockWrite(c.sock, _h2Preface.toBytes())
+            -- SETTINGS: no server push, a 1 MB window per stream
+            _h2Write(c, 4, 0, 0, Bytes.build do |w|
+                w.u16be(2)
+                w.u32be(0)
+                w.u16be(4)
+                w.u32be(1048576)
+            end)
+            _h2Write(c, 8, 0, 0, Bytes.build do |w| w.u32be(1048576 - 65535) end)
+        with
+            fn Fail.raise(e: IoError) fail(ConnectionLost("{origin}: {e}")) end
+        end
+        waiting = Ref.new(Map.new())
+        Async.scope do
+            reader = Async.spawn do
+                handle _h2ClientLoop(c, waiting) with
+                    fn Fail.raise(e: IoError) fail(ConnectionLost("{origin}: {e}")) end
+                end
+            end
+            result = body(H2Session(c, base, Ref.new(1), waiting))
+            handle _h2Write(c, 7, 0, 0, Bytes.build do |w|
+                w.u32be(0)
+                w.u32be(0)
+            end) with
+                fn Fail.raise(_e: IoError) () end
+            end
+            reader.cancel()
+            result
+        end
+    end
+end
+
+-- The client connection's frames: responses to the streams waiting for them.
+fn _h2ClientLoop(c: H2Conn, waiting: Ref<Map<Int, Channel<H2Event>>>) -> Unit ! {Async, Fail<IoError>}
+    blocks = Ref.new(Map.new())
+    loop do
+        match _h2Read(c) with
+            None then
+                waiting.get().values().each do |ch| ch.send(H2Reset(-1)) end
+                break()
+            Some(f) then
+                match f.kind with
+                    0 then
+                        data = _h2Unpad(f)
+                        if f.payload.len() > 0 then
+                            _h2Write(c, 8, 0, 0, Bytes.build do |w| w.u32be(f.payload.len()) end)
+                            if f.flags & 1 == 0 then _h2Write(c, 8, 0, f.stream, Bytes.build do |w| w.u32be(f.payload.len()) end) end
+                        end
+                        _h2Deliver(waiting, f.stream, H2Chunk(data, f.flags & 1 == 1))
+                    1 then
+                        p = _h2Unpad(f)
+                        frag = if f.flags & 32 == 32 then p.slice(5, p.len()) else p end
+                        if f.flags & 4 == 4 then
+                            _h2Deliver(waiting, f.stream, H2Head(_hpackDecode(c, frag), f.flags & 1 == 1))
+                        else
+                            blocks.set(blocks.get().set(f.stream, (frag, f.flags & 1 == 1)))
+                        end
+                    9 then
+                        match blocks.get().get(f.stream) with
+                            Some(b) then
+                                block = b.0.concat(f.payload)
+                                if f.flags & 4 == 4 then
+                                    blocks.set(blocks.get().remove(f.stream))
+                                    _h2Deliver(waiting, f.stream, H2Head(_hpackDecode(c, block), b.1))
+                                else
+                                    blocks.set(blocks.get().set(f.stream, (block, b.1)))
+                                end
+                            None then ()
+                        end
+                    4 then
+                        if f.flags & 1 == 0 then
+                            _h2Settings(c, f.payload, 0)
+                            _h2Write(c, 4, 1, 0, Bytes.empty)
+                        end
+                    6 then if f.flags & 1 == 0 then _h2Write(c, 6, 1, 0, f.payload) end
+                    8 then
+                        n = f.payload.u32be(0) % 2147483648
+                        if f.stream == 0 then c.window.set(c.window.get() + n) else c.windows.set(c.windows.get().update(f.stream, w => w + n, n)) end
+                        _h2Wake(c)
+                    3 then _h2Deliver(waiting, f.stream, H2Reset(f.payload.u32be(0)))
+                    7 then
+                        waiting.get().values().each do |ch| ch.send(H2Reset(-1)) end
+                        break()
+                    _ then ()
+                end
+        end
+    end
+end
+
+fn _h2Deliver(waiting: Ref<Map<Int, Channel<H2Event>>>, stream: Int, ev: H2Event) -> Unit ! {Async}
+    match waiting.get().get(stream) with
+        Some(ch) then ch.send(ev)
+        None then ()
+    end
+end
+
+--- `GET path` in the session.
+fn HttpSession.get(s, path: String) -> Response ! {Net, Async, Fail<NetError>}
+    s.request({ url: path })
+end
+
+--- A request in the session; its `url` is a path on the session's origin (or a full URL on it).
+fn HttpSession.request(s, req: Request) -> Response ! {Net, Async, Fail<NetError>}
+    match s with
+        H1Session(base, tls) then Http.request({ ...req, url: if req.url.startsWith("/") then base ++ req.url else req.url end, tls: tls })
+        H2Session(c, base, next, waiting) then
+            id = next.get()
+            next.set(id + 2)
+            ch = Channel.new()
+            waiting.set(waiting.get().set(id, ch))
+            c.windows.set(c.windows.get().set(id, c.initialWindow.get()))
+            u = _httpUrl(if req.url.startsWith("/") then base ++ req.url else req.url end)
+            target = _target(req.url)
+            own = req.headers.entries().filter(e => not ["connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "host"].contains(e.0.lower())).map(e => (e.0.lower(), e.1))
+            fields = [(":method", req.method), (":scheme", u.scheme), (":authority", u.host), (":path", if target == "" then "/" else target end)].concat(own)
+            r = handle
+                match req.body with
+                    Full(b) then
+                        if b.isEmpty() then
+                            _h2Headers(c, id, fields, true)
+                        else
+                            _h2Headers(c, id, fields.push(("content-length", "{b.len()}")), false)
+                            _h2Data(c, id, b, true)
+                        end
+                    Streamed(write) then
+                        _h2Headers(c, id, fields, false)
+                        write(H2BodyWriter(c, id))
+                        _h2Data(c, id, Bytes.empty, true)
+                end
+                _h2Response(ch, req.url)
+            with
+                fn Fail.raise(e: IoError) fail(ConnectionLost("{req.url}: {e}")) end
+            end
+            waiting.set(waiting.get().remove(id))
+            r
+    end
+end
+
+-- The response a stream receives: its head, then its body.
+fn _h2Response(ch: Channel<H2Event>, url: String) -> Response ! {Async, Fail<NetError>}
+    match ch.receive() with
+        H2Head(fields, ended) then
+            status = fields.find(f => f.0 == ":status").map(f => f.1.toInt().unwrapOr(0)).unwrapOr(0)
+            if status >= 100 and status < 200 then
+                _h2Response(ch, url) -- an interim response: the real one follows
+            else
+                headers = fields.filter(f => not f.0.startsWith(":")).fold(Map.new(), (m, f) => m.update(f.0, old => "{old}, {f.1}", f.1))
+                body = if ended then Bytes.empty else _h2Body(ch, url, Bytes.empty) end
+                { status: status, headers: headers, body: Full(body) }
+            end
+        H2Chunk(_, _) then fail(ConnectionLost("{url}: data before the response's headers"))
+        H2Reset(code) then fail(ConnectionLost(if code < 0 then "{url}: the connection ended" else "{url}: the server reset the stream (error {code})" end))
+    end
+end
+
+fn _h2Body(ch: Channel<H2Event>, url: String, acc: Bytes) -> Bytes ! {Async, Fail<NetError>}
+    match ch.receive() with
+        H2Chunk(data, ended) then if ended then acc.concat(data) else _h2Body(ch, url, acc.concat(data)) end
+        H2Head(_, _) then acc -- trailers end the body
+        H2Reset(code) then fail(ConnectionLost("{url}: the stream ended early (error {code})"))
+    end
+end
+
+--- Serves HTTPS on `host:port` with HTTP/2 for clients that offer it (ALPN `h2`) and HTTP/1.1
+--- for the rest: `Http.serveTls("", 8443, Fs.read("cert.pem"), Fs.read("key.pem"), respond)`.
+fn Http.serveTls(host: String, port: Int, cert: String, key: String, respond: (Request) -> Response)
+    l = Net.listenTls(host, port, cert, key, alpn: ["h2", "http/1.1"])
+    Http.serveOn(l, respond)
 end
 
 fn _reason(status: Int) -> String
@@ -3242,6 +3915,11 @@ fn Map.keys(m)
 end
 
 --- Values in key order.
+--- The map with `f` applied to every value.
+fn Map.mapValues(m, f)
+    Map.fromList(m.entries().map(e => (e.0, f(e.1))))
+end
+
 fn Map.values(m)
     m.entries().map(e => e.1)
 end
@@ -3667,11 +4345,14 @@ end
 
 --- The string repeated `n` times.
 fn String.repeat(s, n)
-    out = ""
-    for(0..n) do |_i|
-        out = out ++ s
+    -- by doubling: log n concatenations instead of n
+    if n <= 0 then
+        ""
+    else
+        half = s.repeat(n / 2)
+        twice = half ++ half
+        if n % 2 == 1 then twice ++ s else twice end
     end
-    out
 end
 
 --- Pads to `width` characters with `fill` on the left: `"7".padStart(3, "0")` is "007".

@@ -215,6 +215,9 @@ Checker :: struct {
 	owned_fns:         map[string][dynamic]string, // name → owners of every `T.name`, methods and static functions // name → key of the prelude declaration a program shadows
 	effects:      map[string]Effect_Info,
 	handlers:     map[string]Handler_Info,
+	multi_effects: map[string]bool, // effects some handler may resume more than once (multishot.odin)
+	multi_done:    bool,
+	multi_reported: map[string]bool,
 	methods:      map[string][dynamic]string, // method name → owner type names
 	locals:       [dynamic]Local,
 	eff:          Type_Id,
@@ -900,6 +903,9 @@ register_builtins :: proc(c: ^Checker) {
 	builtin(c, "regex_find_all", {S, S, I}, list_of(s, con(s, "MatchData")))
 	builtin(c, "regex_matches", {S, S}, s.t_bool)
 	builtin(c, "tz_offset", {S, I}, con(s, "ZoneOffset"))
+	builtin(c, "hpack_huff_decode", {S}, con(s, "Option", S))
+	builtin(c, "cont_finalize", {a}, U)
+	builtin(c, "hpack_huff_encode", {S}, S)
 	builtin(c, "regex_replace", {S, S, S, B}, S)
 	builtin(c, "regex_split", {S, S}, list_of(s, S))
 	// `x.pretty()` (spec §20.5)

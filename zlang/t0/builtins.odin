@@ -37,7 +37,7 @@ builtin_arity :: proc(name: string) -> int {
 		return 2
 	case "hmac_digest":
 		return 3
-	case "bytes_len", "bytes_to_list", "utf8_valid", "bytes_hex", "bytes_unhex", "bytes_of_list":
+	case "bytes_len", "bytes_to_list", "utf8_valid", "bytes_hex", "bytes_unhex", "bytes_of_list", "hpack_huff_decode", "hpack_huff_encode", "cont_finalize":
 		return 1
 	case "bytes_get", "base64_enc", "base64_dec", "f64_to_bytes":
 		return 2
@@ -121,6 +121,25 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 		return native.utf8_valid(args[0].(string)), true
 	case "bytes_hex":
 		return native.bytes_hex(args[0].(string)), true
+	case "cont_finalize":
+		if c, isc := args[0].(^Cont_V); isc && !c.resumed {
+			c.resumed = true
+			for &f in c.frames {
+				if f.kind == .Cleanup && f.val != nil {
+					cl := f.val
+					f.val = nil
+					run_cleanup_value(m, cl)
+					if m.defect != nil do return nil, false
+				}
+			}
+		}
+		return Unit_V{}, true
+	case "hpack_huff_decode":
+		r, ok := native.hpack_huffman_decode(args[0].(string))
+		if !ok do return ctor("Option.None"), true
+		return ctor("Option.Some", r), true
+	case "hpack_huff_encode":
+		return native.hpack_huffman_encode(args[0].(string)), true
 	case "bytes_unhex":
 		r, ok := native.bytes_unhex(args[0].(string))
 		if !ok do return ctor("Option.None"), true

@@ -1,0 +1,9 @@
+-- expect-codes: Z0313 Z0301
+-- A binding's pattern must match every value: a constructor of a type with several can fail
+-- (Z0313), and a tuple pattern names every element (Z0301).
+fn main()
+    Some(v) = [1, 2].first()
+    print(v)
+    (a, _b) = (1, 2, 3)
+    print(a)
+end

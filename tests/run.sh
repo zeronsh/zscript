@@ -150,6 +150,29 @@ if command -v openssl >/dev/null 2>&1; then
   agot=$(echo | timeout 10 openssl s_client -connect "127.0.0.1:$(head -1 "$tdir/aport")" -servername localhost -CAfile "$tdir/ca.pem" -alpn "spdy/3,h2" 2>/dev/null | grep -a "ALPN protocol")
   kill $apid 2>/dev/null; wait $apid 2>/dev/null
   if [[ "$agot" == "ALPN protocol: h2" ]]; then pass=$((pass+1)); echo "PASS ALPN with openssl s_client"; else fail=$((fail+1)); echo "FAIL ALPN with openssl s_client: $agot"; fi
+  # HTTP/2: zl's sessions against zl's server in both engines, then curl (nghttp2) against it
+  for eng in vm t0; do
+    got=$(ZL_TLS_CA="$tdir/ca.pem" ZL_TLS_CERT="$tdir/srv.pem" ZL_TLS_KEY="$tdir/srv.key" timeout 120 $ZL run --allow +Net tests/io/h2_client.zl --engine $eng 2>&1)
+    if [[ "$got" == "$(cat tests/io/h2_client.out)" ]]; then pass=$((pass+1)); echo "PASS HTTP/2 sessions [$eng]"; else fail=$((fail+1)); echo "FAIL HTTP/2 sessions [$eng]"; diff <(echo "$got") tests/io/h2_client.out | head -5; fi
+  done
+  if curl --version 2>/dev/null | grep -q nghttp2; then
+    ZL_TLS_CERT="$tdir/srv.pem" ZL_TLS_KEY="$tdir/srv.key" $ZL run --allow +Net tests/io/h2_serve.zl > "$tdir/h2ports" 2>&1 &
+    hpid=$!
+    for _ in $(seq 50); do [[ $(wc -l < "$tdir/h2ports") -ge 2 ]] && break; sleep 0.1; done
+    hp1=$(sed -n 1p "$tdir/h2ports"); hp2=$(sed -n 2p "$tdir/h2ports")
+    hc="curl -s --max-time 20 --http2 --cacert $tdir/ca.pem"
+    h2got=$( { $hc "https://localhost:$hp1/hello" -w ' %{http_version}\n'
+      $hc -d 'posted' "https://localhost:$hp1/echo" -w ' %{http_version}\n'
+      $hc "https://localhost:$hp1/big" -o /dev/null -w 'big %{size_download} %{http_version}\n'
+      $hc "https://localhost:$hp1/stream" -w '%{http_version}\n'
+      curl -s --max-time 10 --http1.1 --cacert "$tdir/ca.pem" "https://localhost:$hp1/hello" -w ' %{http_version}\n'
+      curl -s --max-time 10 --http2-prior-knowledge "http://127.0.0.1:$hp2/hello" -w ' %{http_version}\n'
+      $hc --parallel --parallel-max 20 $(for _ in $(seq 20); do echo "https://localhost:$hp1/big"; done) $(for _ in $(seq 20); do echo "-o /dev/null"; done) -w '%{http_code} %{size_download}\n' | sort | uniq -c | sed 's/^ *//'
+    } 2>&1 )
+    kill $hpid 2>/dev/null; wait $hpid 2>/dev/null
+    h2want=$(printf 'hello over h2 2\ngot 6 bytes: posted 2\nbig 300000 2\npart 0\npart 1\npart 2\npart 3\npart 4\n2\nhello over h2 1.1\nhello over h2 2\n20 200 300000')
+    if [[ "$h2got" == "$h2want" ]]; then pass=$((pass+1)); echo "PASS HTTP/2 server with curl"; else fail=$((fail+1)); echo "FAIL HTTP/2 server with curl"; diff <(echo "$h2got") <(echo "$h2want") | head -8; fi
+  fi
   # a TLS server: zl's own client against it in both engines, then openssl s_client
   for eng in vm t0; do
     got=$(ZL_TLS_CERT="$tdir/srv.pem" ZL_TLS_KEY="$tdir/srv.key" SSL_CERT_FILE="$tdir/ca.pem" timeout 20 $ZL run --allow +Net tests/io/tls_server.zl --engine $eng 2>&1)

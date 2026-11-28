@@ -1,0 +1,28 @@
+-- An HTTP/2 server (RFC 9113) for run.sh's curl checks: HTTPS with ALPN `h2` (HTTP/1.1 for
+-- clients that don't offer it) on the first port, and HTTP/2 with prior knowledge (h2c) on
+-- the second. Prints both ports, then serves until killed.
+fn respond(req: Request) -> Response
+    match req.path() with
+        "/hello" then Response.ofText(200, "hello over {req.header("host").map(_ => "h2").unwrapOr("?")}")
+        "/echo" then Response.ofText(200, "got {req.bytes().len()} bytes: {req.text()}")
+        -- larger than the 64 KB initial window: needs WINDOW_UPDATEs
+        "/big" then Response.ofText(200, "x".repeat(300000))
+        "/stream" then { status: 200, headers: ["content-type": "text/plain"], body: Streamed(w => (0..5).each do |i| writeText(w, "part {i}\n") end) }
+        "/headers" then { status: 201, headers: ["x-custom": "value with spaces", "set-cookie": "a=1"], body: Full("ok".toBytes()) }
+        _ then Response.ofText(404, "no {req.path()}")
+    end
+end
+
+fn main()
+    cert = Fs.read(Env.get("ZL_TLS_CERT").unwrapOr(""))
+    key = Fs.read(Env.get("ZL_TLS_KEY").unwrapOr(""))
+    tls = Net.listenTls("127.0.0.1", 0, cert, key, alpn: ["h2", "http/1.1"])
+    plain = Net.listen("127.0.0.1", 0)
+    print(tls.port())
+    print(plain.port())
+    Async.scope do
+        Async.spawn do Http.serveOn(tls, respond) end
+        Async.spawn do Http.serveOn(plain, respond) end
+        ()
+    end
+end

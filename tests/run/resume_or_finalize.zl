@@ -1,0 +1,33 @@
+-- Resume or finalize (Koka's rule, spec §6.5): a control clause that ends without resuming a
+-- continuation that can't outlive it drops that continuation, and the cleanups of the code it
+-- captured run then; each resumption runs its own.
+effect Ask
+    ask() -> Int
+end
+
+fn work() -> Int ! {Ask, Console}
+    ensure(() => print("cleanup in work")) do
+        print("asking")
+        n = Ask.ask()
+        print("got {n}")
+        n
+    end
+end
+
+fn main()
+    -- the clause never resumes: the continuation is dropped and its cleanup runs
+    r = handle work() with
+        fn Ask.ask() with resume
+            print("not resuming")
+            -1
+        end
+    end
+    print("result {r}")
+    -- resumed twice: each resumption runs its own cleanup, nothing more
+    r2 = handle work() with
+        fn Ask.ask() with resume
+            resume(1) + resume(2)
+        end
+    end
+    print("result {r2}")
+end

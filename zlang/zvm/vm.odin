@@ -167,6 +167,7 @@ Cont_O :: struct {
 	frames: []Frame, // prompt first; bases relative to the segment
 	regs:   []Val,
 	serial: u64,
+	resumed: bool, // resumed at least once, or finalized (its cleanups ran): see cont_finalize
 }
 
 Defect :: struct {
@@ -1431,6 +1432,7 @@ resume :: proc(vm: ^VM, k: ^Cont_O, v: Val, dest: int) -> bool {
 		return false
 	}
 	start_serial := vm.serial
+	k.resumed = true
 	note_top(vm, nb + len(k.regs))
 	memo := make(map[rawptr]rawptr, 8, context.temp_allocator)
 	for x, i in k.regs do vm.regs[nb + i] = thaw_val(vm, x, k.serial, &memo)
@@ -1512,7 +1514,7 @@ builtin_arity :: proc(name: string) -> int {
 		return 2
 	case "hmac_digest":
 		return 3
-	case "bytes_len", "bytes_to_list", "utf8_valid", "bytes_hex", "bytes_unhex", "bytes_of_list":
+	case "bytes_len", "bytes_to_list", "utf8_valid", "bytes_hex", "bytes_unhex", "bytes_of_list", "hpack_huff_decode", "hpack_huff_encode", "cont_finalize":
 		return 1
 	case "bytes_get", "base64_enc", "base64_dec", "f64_to_bytes":
 		return 2
@@ -1823,6 +1825,29 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		return vbool(native.utf8_valid(as_str(args[0]))), true
 	case "bytes_hex":
 		return vstr(native.bytes_hex(as_str(args[0]), context.temp_allocator)), true
+	case "cont_finalize":
+		// a dropped continuation (never resumed by the time its clause ended): its cleanups
+		// run now, innermost first, as they would have had its code been unwound
+		if args[0].tag == .Cont {
+			k := (^Cont_O)(args[0].p)
+			if !k.resumed {
+				k.resumed = true
+				for i := len(k.frames) - 1; i >= 0; i -= 1 {
+					if cl := k.frames[i].cleanup; cl != nil {
+						k.frames[i].cleanup = nil
+						run_cleanup(vm, cl)
+						if vm.defect != nil do return UNIT, false
+					}
+				}
+			}
+		}
+		return UNIT, true
+	case "hpack_huff_decode":
+		r, ok := native.hpack_huffman_decode(as_str(args[0]), context.temp_allocator)
+		if !ok do return ctor_val(vm, "Option.None"), true
+		return ctor_val(vm, "Option.Some", vstr(r)), true
+	case "hpack_huff_encode":
+		return vstr(native.hpack_huffman_encode(as_str(args[0]), context.temp_allocator)), true
 	case "bytes_unhex":
 		r, ok := native.bytes_unhex(as_str(args[0]), context.temp_allocator)
 		if !ok do return ctor_val(vm, "Option.None"), true

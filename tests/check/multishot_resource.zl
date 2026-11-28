@@ -1,0 +1,23 @@
+-- expect-codes: Z0454
+-- A resource open across an operation that a handler resumes twice would be closed twice
+-- (spec §5.5): the multi-shot effects are found over every handler in the program.
+effect Choose
+    flip() -> Bool
+end
+
+fn pick() -> String ! {Choose, Fs, Async, Fail<IoError>}
+    f = File.open("ms.txt")
+    side = if Choose.flip() then "heads" else "tails" end
+    "{side}: {f.readLine()}"
+end
+
+fn main()
+    Fs.write("ms.txt", "line\n")
+    all = handle [pick()] with
+        fn Choose.flip() with resume
+            resume(true).concat(resume(false))
+        end
+        fn Fail.raise(_e: IoError) []
+    end
+    print(all)
+end

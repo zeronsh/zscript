@@ -75,6 +75,7 @@ Closure_V :: struct {
 Cont_V :: struct {
 	frames: []Frame, // top → prompt (inclusive), frozen
 	serial: u64,     // envs younger than this belong to the continuation and are copied on thaw
+	resumed: bool,   // resumed at least once, or finalized (cont_finalize)
 }
 
 Env :: struct {
