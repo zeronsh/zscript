@@ -369,6 +369,10 @@ note_top :: #force_inline proc(vm: ^VM, t: int) {
 gc_initial_threshold :: proc() -> int {
 	if v, ok := os.lookup_env("ZVM_GC_DEBUG", context.temp_allocator); ok && v == "1" do gc_debug = true
 	if v, ok := os.lookup_env("ZVM_GC_STRESS", context.temp_allocator); ok && v == "1" do return 1
+	// `ZVM_GC_THRESHOLD=<MiB>`: the first collection's threshold, for measuring the collector
+	if v, ok := os.lookup_env("ZVM_GC_THRESHOLD", context.temp_allocator); ok {
+		if mb, okp := strconv.parse_int(v); okp && mb > 0 do return mb << 20
+	}
 	return 8 << 20
 }
 
