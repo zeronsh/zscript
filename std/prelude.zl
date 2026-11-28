@@ -4592,6 +4592,211 @@ fn Set.show(s) -> String
     "Set \{ " ++ s.toList().map(x => "{x:?}").join(", ") ++ " \}"
 end
 
+--- A persistent vector (Clojure's `PersistentVector`: a 32-way trie plus a tail): `at`, `set`
+--- and `push` take O(log₃₂ n) and share everything but one path with the vector they came
+--- from, where a `List`'s `xs[i] = v` copies the whole list. For a sequence updated many times
+--- (a grid, a dynamic-programming table, undo history). `v[i]` and `v[i] = x` work as on lists.
+type Vector<T>
+    VectorOf(Int, Int, VNode<T>, List<T>)
+end
+
+type VNode<T>
+    VBranch(List<VNode<T>>)
+    VLeaf(List<T>)
+end
+
+fn Vector.new() -> Vector<a>
+    VectorOf(0, 5, VBranch([]), [])
+end
+
+fn Vector.fromList(xs: List<a>) -> Vector<a>
+    xs.fold(Vector.new(), (v, x) => v.push(x))
+end
+
+fn Vector.len(v: Vector<a>) -> Int
+    match v with
+        VectorOf(n, _, _, _) then n
+    end
+end
+
+fn Vector.isEmpty(v: Vector<a>) -> Bool
+    v.len() == 0
+end
+
+-- where the tail starts: every index below it is in the trie
+fn _vTailoff(n: Int) -> Int
+    if n < 32 then 0 else ((n - 1) >>> 5) << 5 end
+end
+
+fn _vChildren(node: VNode<a>) -> List<VNode<a>>
+    match node with
+        VBranch(cs) then cs
+        VLeaf(_) then []
+    end
+end
+
+fn _vItems(node: VNode<a>) -> List<a>
+    match node with
+        VLeaf(xs) then xs
+        VBranch(_) then []
+    end
+end
+
+-- the leaf holding index `i`, from a node at `level`
+fn _vLeafFor(node: VNode<a>, level: Int, i: Int) -> List<a>
+    if level == 0 then _vItems(node) else _vLeafFor(_vChildren(node)[(i >>> level) & 31], level - 5, i) end
+end
+
+--- The element at `i`; an index out of range is a defect, as `xs[i]` is (`v.get(i)` is the
+--- `Option`).
+fn Vector.at(v: Vector<a>, i: Int) -> a
+    match v with
+        VectorOf(n, shift, root, tail) then
+            if i < 0 or i >= n then panic("index {i} out of bounds for a vector of length {n}") end
+            off = _vTailoff(n)
+            if i >= off then tail[i - off] else _vLeafFor(root, shift, i)[i & 31] end
+    end
+end
+
+fn Vector.get(v: Vector<a>, i: Int) -> Option<a>
+    if i < 0 or i >= v.len() then None else Some(v.at(i)) end
+end
+
+fn Vector.first(v: Vector<a>) -> Option<a>
+    v.get(0)
+end
+
+fn Vector.last(v: Vector<a>) -> Option<a>
+    v.get(v.len() - 1)
+end
+
+-- a copy of the path to index `i` with `x` at its end
+fn _vAssoc(node: VNode<a>, level: Int, i: Int, x: a) -> VNode<a>
+    if level == 0 then
+        VLeaf(list_set(_vItems(node), i & 31, x))
+    else
+        cs = _vChildren(node)
+        k = (i >>> level) & 31
+        VBranch(list_set(cs, k, _vAssoc(cs[k], level - 5, i, x)))
+    end
+end
+
+--- A vector with `x` at `i` (in range, or a defect).
+fn Vector.set(v: Vector<a>, i: Int, x: a) -> Vector<a>
+    match v with
+        VectorOf(n, shift, root, tail) then
+            if i < 0 or i >= n then panic("index {i} out of bounds for a vector of length {n}") end
+            off = _vTailoff(n)
+            if i >= off then
+                VectorOf(n, shift, root, list_set(tail, i - off, x))
+            else
+                VectorOf(n, shift, _vAssoc(root, shift, i, x), tail)
+            end
+    end
+end
+
+-- a path of branches down to `leaf`
+fn _vNewPath(level: Int, leaf: VNode<a>) -> VNode<a>
+    if level == 0 then leaf else VBranch([_vNewPath(level - 5, leaf)]) end
+end
+
+-- the trie with a full tail `leaf` added after its last element (`n` counts the tail)
+fn _vPushTail(n: Int, level: Int, node: VNode<a>, leaf: VNode<a>) -> VNode<a>
+    cs = _vChildren(node)
+    k = ((n - 1) >>> level) & 31
+    child = if level == 5 then leaf else if k < cs.len() then _vPushTail(n, level - 5, cs[k], leaf) else _vNewPath(level - 5, leaf) end
+    if k < cs.len() then VBranch(list_set(cs, k, child)) else VBranch(cs.push(child)) end
+end
+
+--- A vector with `x` after its last element.
+fn Vector.push(v: Vector<a>, x: a) -> Vector<a>
+    match v with
+        VectorOf(n, shift, root, tail) then
+            if n - _vTailoff(n) < 32 then
+                VectorOf(n + 1, shift, root, tail.push(x))
+            else if (n >>> 5) > (1 << shift) then
+                -- the trie is full at this depth: a new root one level up
+                VectorOf(n + 1, shift + 5, VBranch([root, _vNewPath(shift, VLeaf(tail))]), [x])
+            else
+                VectorOf(n + 1, shift, _vPushTail(n, shift, root, VLeaf(tail)), [x])
+            end
+    end
+end
+
+-- the trie without its last leaf (`n` counts the tail being refilled); None when it empties
+fn _vPopTail(n: Int, level: Int, node: VNode<a>) -> Option<VNode<a>>
+    cs = _vChildren(node)
+    k = ((n - 2) >>> level) & 31
+    if level > 5 then
+        match _vPopTail(n, level - 5, cs[k]) with
+            Some(child) then Some(VBranch(list_set(cs, k, child)))
+            None then if k == 0 then None else Some(VBranch(cs.take(k))) end
+        end
+    else if k == 0 then
+        None
+    else
+        Some(VBranch(cs.take(k)))
+    end
+end
+
+--- A vector without its last element (the empty vector stays empty).
+fn Vector.pop(v: Vector<a>) -> Vector<a>
+    match v with
+        VectorOf(n, shift, root, tail) then
+            if n <= 1 then
+                Vector.new()
+            else if n - _vTailoff(n) > 1 then
+                VectorOf(n - 1, shift, root, tail.take(tail.len() - 1))
+            else
+                -- the tail empties: the trie's last leaf becomes the tail
+                newTail = _vLeafFor(root, shift, n - 2)
+                rest = match _vPopTail(n, shift, root) with
+                    Some(r) then r
+                    None then VBranch([])
+                end
+                cs = _vChildren(rest)
+                if shift > 5 and cs.len() == 1 then
+                    VectorOf(n - 1, shift - 5, cs[0], newTail)
+                else
+                    VectorOf(n - 1, shift, rest, newTail)
+                end
+            end
+    end
+end
+
+--- The elements in order.
+fn Vector.toList(v: Vector<a>) -> List<a>
+    match v with
+        VectorOf(_, shift, root, tail) then _vFlatten(root, shift) ++ tail
+    end
+end
+
+fn _vFlatten(node: VNode<a>, level: Int) -> List<a>
+    if level == 0 then _vItems(node) else _vChildren(node).flatMap(c => _vFlatten(c, level - 5)) end
+end
+
+--- Runs `body` on each element in order; `break()` and `continue()` work as in a list's `each`.
+fn Vector.each(v, body: (a) -> r ! {Break, Continue})
+    v.toList().each(body)
+end
+
+fn Vector.map(v, f)
+    Vector.fromList(v.toList().map(f))
+end
+
+fn Vector.fold(v, init, step)
+    v.toList().fold(init, step)
+end
+
+fn Vector.show(v) -> String
+    "Vector [" ++ v.toList().map(x => "{x:?}").join(", ") ++ "]"
+end
+
+-- equal and ordered by elements, whatever pushes and pops built the trie
+fn Vector.compare(a, b) -> Int
+    compare(a.toList(), b.toList())
+end
+
 --- A persistent double-ended queue (Okasaki's banker's deque): push and pop at both ends in
 --- amortized O(1). `Deque.new().pushBack(1).pushFront(0)`.
 type Deque<T>

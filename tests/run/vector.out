@@ -1,0 +1,6 @@
+33000 pushes agree: true, v[32767] = 98301, last = Some(98997)
+300 sets agree: true
+32000 pops agree: true, len 1000
+the older vector is unchanged: 1000 and 1100, true
+Vector [1, 2, 3]
+true None Some(5)

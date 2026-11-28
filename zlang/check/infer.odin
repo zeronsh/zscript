@@ -94,10 +94,10 @@ infer_inner :: proc(c: ^Checker, e: ^syntax.Expr, expected: Type_Id) -> Type_Id 
 			e.v = call
 			return infer_call(c, e, &e.v.(syntax.Call_E), expected)
 		}
-		if on := node(s, ot); on.kind == .Con && on.name == "Map" {
+		if on := node(s, ot); on.kind == .Con && (on.name == "Map" || on.name == "Vector") {
 			// `m[k]`: the value at a key; a missing key is a defect, like `xs[i]` out of
-			// bounds (`m.get(k)` is the `Option`)
-			call := syntax.Call_E{callee = syntax.new_expr(e.span, syntax.Ident_E{name = "Map.at"})}
+			// bounds (`m.get(k)` is the `Option`); `v[i]` on a vector likewise
+			call := syntax.Call_E{callee = syntax.new_expr(e.span, syntax.Ident_E{name = on.name == "Map" ? "Map.at" : "Vector.at"})}
 			append(&call.args, v.object)
 			append(&call.args, v.index)
 			e.v = call
@@ -1038,7 +1038,7 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 			// `m[k] = v` on a map, `xs[i] = v` on a list (desugar_assign)
 			ot := infer(c, v.args[0])
 			on := node(s, ot)
-			cv.name = on.kind == .Con && on.name == "Map" ? "Map.set" : "list_set"
+			cv.name = on.kind == .Con && on.name == "Map" ? "Map.set" : on.kind == .Con && on.name == "Vector" ? "Vector.set" : "list_set"
 			name = cv.name
 		}
 		if foreign_append(c, e, v, name) do return infer_call(c, e, v, expected)

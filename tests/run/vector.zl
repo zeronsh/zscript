@@ -1,0 +1,40 @@
+-- `Vector<T>` (spec §10.2, register 155) against a `List` model: pushes past 32, 1024 and
+-- 32768 elements (each a new trie level), pops back down across them, and sets anywhere,
+-- with indexing and index assignment, on both engines.
+fn lcg(x: Int) -> Int
+    (x * 1103515245 + 12345) % 2147483648
+end
+
+fn agree(v: Vector<Int>, model: List<Int>) -> Bool
+    v.len() == model.len() and v.toList() == model
+end
+
+fn main()
+    v = Vector.new()
+    model = []
+    for(0..33000) do |i|
+        v = v.push(i * 3)
+    end
+    model = (0..33000).toList().map(i => i * 3)
+    print("33000 pushes agree: {agree(v, model)}, v[32767] = {v[32767]}, last = {v.last()}")
+    seed = 7
+    for(0..300) do |_k|
+        seed = lcg(seed)
+        i = seed % v.len()
+        v[i] = -i
+        model[i] = -i
+    end
+    print("300 sets agree: {agree(v, model)}")
+    for(0..32000) do |_k|
+        v = v.pop()
+    end
+    model = model.take(1000)
+    print("32000 pops agree: {agree(v, model)}, len {v.len()}")
+    w = v
+    for(0..100) do |j|
+        w = w.push(j)
+    end
+    print("the older vector is unchanged: {v.len()} and {w.len()}, {v == Vector.fromList(model)}")
+    print(Vector.fromList([1, 2, 3]))
+    print("{Vector.new().pop().isEmpty()} {Vector.fromList([5]).get(3)} {Vector.fromList([5]).first()}")
+end
