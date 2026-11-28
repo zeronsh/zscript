@@ -1,0 +1,32 @@
+-- run-args: --virtual-time
+-- env: ZL_PATH_STYLE=windows
+-- Windows path rules (register 168), applied here by ZL_PATH_STYLE=windows (tests/run.sh
+-- sets it for this file): both separators, drive and share roots, case-insensitive relatives.
+fn main()
+    print(Path.join("C:\\a", "b"))
+    print(Path.join("C:\\a\\", "b\\c"))
+    print(Path.join("C:\\a", "D:\\x"))
+    print(Path.join("C:\\a", "\\x"))
+    print(Path.join("a/b", "c"))
+    print(Path.split("C:\\Users\\ada\\file.txt"))
+    print(Path.split("\\\\server\\share\\dir\\f"))
+    print(Path.split("C:/mixed/seps\\here"))
+    print(Path.base("C:\\a\\b.txt"))
+    print(Path.dir("C:\\a\\b.txt"))
+    print(Path.dir("C:\\a"))
+    print(Path.dir("b.txt"))
+    print(Path.ext("C:\\a\\b.tar.gz"))
+    print(Path.stem("C:\\a\\b.tar.gz"))
+    print(Path.isAbsolute("C:\\a"))
+    print(Path.isAbsolute("\\\\srv\\share\\x"))
+    print(Path.isAbsolute("\\a"))
+    print(Path.isAbsolute("C:a"))
+    print(Path.isAbsolute("a\\b"))
+    print(Path.normalize("C:\\a\\.\\b\\..\\c"))
+    print(Path.normalize("C:\\..\\a"))
+    print(Path.normalize("a/../../b"))
+    print(Path.normalize("C:/x//y/"))
+    print(Path.relative("C:\\a\\b", "C:\\a\\c\\d"))
+    print(Path.relative("C:\\A\\B", "c:\\a\\b\\x"))
+    print(Path.relative("C:\\a", "D:\\b"))
+end

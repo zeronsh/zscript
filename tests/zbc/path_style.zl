@@ -1,0 +1,7 @@
+-- A value that depends on the running system (here the path style) is not computed by
+-- `zl build`: the image computes it where it runs (register 168).
+logs = Path.join("var", "log")
+
+fn main()
+    print(logs)
+end

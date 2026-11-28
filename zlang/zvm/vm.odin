@@ -204,7 +204,9 @@ VM :: struct {
 	programs:  [dynamic]^Program, // every generation loaded (old code may still be running)
 	slots:     map[string]int,    // fn key → slot
 	slot_latest: [dynamic]^Proto, // slot → newest code
-	slot_current: [dynamic]bool, // slot → its function is in the current program (a collection root)
+	slot_current: [dynamic]bool,
+	build_time:   bool, // `zl build` computing values: what depends on the running system stays lazy
+ // slot → its function is in the current program (a collection root)
 	snapshot_gen: int,            // code from generations before this one never upgrades
 	lambda_latest: map[string]^Proto, // the newest generation's lambda at each site
 	reload_hook: proc(vm: ^VM),  // called between fibers and periodically (hot reload)
@@ -2032,6 +2034,14 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		v, ok := native_map_get(vm, args[0], args[1])
 		if !ok do fail(vm, "Z0906", "internal: `Map` is not the prelude's")
 		return v, ok
+	case "path_windows":
+		// the system the program runs on, not the one that builds it: a value that asks
+		// stays lazy in an image (preeval.odin keeps a value lazy when it defects)
+		if vm.build_time {
+			fail(vm, "Z0906", "the path style is the running system's")
+			return UNIT, false
+		}
+		return vbool(native.path_windows()), true
 	case "map_set":
 		v, ok := native_map_set(vm, args[0], args[1], args[2])
 		if !ok do fail(vm, "Z0906", "internal: `Map` is not the prelude's")

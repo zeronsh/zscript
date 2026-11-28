@@ -1,0 +1,26 @@
+C:\a\b
+C:\a\b\c
+D:\x
+C:\x
+a/b\c
+["C:\\", "Users", "ada", "file.txt"]
+["\\\\server\\share\\", "dir", "f"]
+["C:\\", "mixed", "seps", "here"]
+b.txt
+C:\a
+C:\
+.
+.gz
+b.tar
+true
+true
+false
+false
+false
+C:\a\c
+C:\a
+..\b
+C:\x\y
+..\c\d
+x
+D:\b

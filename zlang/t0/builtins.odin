@@ -102,6 +102,8 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 			if o == 0 do return ctor("Option.Some", c.args[2]), true
 			cur = o < 0 ? c.args[0] : c.args[3]
 		}
+	case "path_windows":
+		return native.path_windows(), true
 	case "map_set":
 		return t0_map_set(args[0], args[1], args[2]), true
 	case "ref_swap":

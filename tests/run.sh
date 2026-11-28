@@ -14,9 +14,10 @@ for f in tests/run/*.zl; do
   want_defect=$(grep -oP '^-- expect-defect: \K\S+' "$f" || true)
   want_stderr=$(grep -oP '^-- expect-stderr: \K.*' "$f" || true)
   run_args=$(grep -oP '^-- run-args: \K.*' "$f" || true)
+  run_env=$(grep -oP '^-- env: \K.*' "$f" || true) # `K=V ...` for this test only
   engines=$(grep -oP '^-- engines: \K.*' "$f" || echo "vm t0")
   for eng in $engines; do
-    out=$($ZL run "$f" --engine $eng $run_args 2>/tmp/zl_stderr); code=$?
+    out=$(env $run_env $ZL run "$f" --engine $eng $run_args 2>/tmp/zl_stderr); code=$?
     ok=1
     [[ "$code" == "$want_exit" ]] || ok=0
     [[ "$out" == "$(cat "${f%.zl}.out")" ]] || ok=0
@@ -405,9 +406,10 @@ for f in tests/run/*.zl; do
   zbctmp="$zbcdir/$(basename "${f%.zl}").zbc" # the image's name is the program's (usage lines)
   grep -q "reload-with" "$f" && continue # a reload needs source
   run_args=$(grep -oP '^-- run-args: \K.*' "$f" || true)
+  run_env=$(grep -oP '^-- env: \K.*' "$f" || true)
   want_exit=$(grep -oP '^-- expect-exit: \K\d+' "$f" || echo 0)
   zcode=-1
-  if $ZL build "$f" -o "$zbctmp" >/dev/null 2>&1; then zout=$($ZL run "$zbctmp" $run_args 2>/dev/null); zcode=$?; fi
+  if $ZL build "$f" -o "$zbctmp" >/dev/null 2>&1; then zout=$(env $run_env $ZL run "$zbctmp" $run_args 2>/dev/null); zcode=$?; fi
   if [[ $zcode == "$want_exit" && "$zout" == "$(cat "${f%.zl}.out")" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $f (zbc)"; fi
 done
 rm -rf "$zbcdir"
@@ -419,6 +421,8 @@ rm -rf "$rdir"
 # that computing it from source exceeds
 pdir=$(mktemp -d)
 if $ZL build tests/zbc/preset.zl -o "$pdir/p.zbc" >/dev/null && [[ "$($ZL run "$pdir/p.zbc" --fuel 50000)" == "17711" ]] && ! $ZL run tests/zbc/preset.zl --fuel 50000 >/dev/null 2>&1; then pass=$((pass+1)); echo "PASS build-time top-level values"; else fail=$((fail+1)); echo "FAIL build-time top-level values"; fi
+# ...but not one that depends on the running system: an image built here follows the path rules where it runs (register 168)
+if $ZL build tests/zbc/path_style.zl -o "$pdir/ps.zbc" >/dev/null && [[ "$($ZL run "$pdir/ps.zbc")" == "var/log" ]] && [[ "$(ZL_PATH_STYLE=windows $ZL run "$pdir/ps.zbc")" == 'var\log' ]]; then pass=$((pass+1)); echo "PASS build leaves the path style to the running system"; else fail=$((fail+1)); echo "FAIL build-time path style"; fi
 rm -rf "$pdir"
 if python3 tests/zbc_fuzz.py 40 >/dev/null; then pass=$((pass+1)); echo "PASS zbc corruption fuzz"; else fail=$((fail+1)); echo "FAIL zbc corruption fuzz"; fi
 

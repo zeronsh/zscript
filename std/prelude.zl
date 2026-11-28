@@ -4976,15 +4976,19 @@ end
 
 -- ------------------------------------------------------------------ paths (spec §20.2)
 
---- Joins two paths with `/`. An absolute `b` replaces `a`: `Path.join("a", "/b")` is `"/b"`.
+-- Paths follow the rules of the system the program runs on (register 168): POSIX, or Windows,
+-- where `\` and `/` both separate components, `\` is written, a drive (`C:\`) or a share
+-- (`\\server\share\`) is a root, and names compare without case. `ZL_PATH_STYLE=windows`
+-- applies the Windows rules anywhere, which is how they are tested.
+
+--- Joins two paths. An absolute `b` replaces `a`: `Path.join("a", "/b")` is `"/b"`.
 fn Path.join(a: String, b: String) -> String
-    if a == "" or b.startsWith("/") then b else if a.endsWith("/") then a ++ b else a ++ "/" ++ b end
+    if path_windows() then winJoin(a, b) else posixJoin(a, b) end
 end
 
---- The non-empty components; an absolute path starts with `"/"`: `["/", "usr", "bin"]`.
+--- The non-empty components; an absolute path starts with its root: `["/", "usr", "bin"]`.
 fn Path.split(p: String) -> List<String>
-    parts = p.split("/").filter(s => s != "")
-    if p.startsWith("/") then ["/"] ++ parts else parts end
+    if path_windows() then winSplit(p) else posixSplit(p) end
 end
 
 --- The last component: `Path.base("/a/b.txt")` is `"b.txt"`.
@@ -4998,19 +5002,7 @@ end
 
 --- Everything before the last component: `Path.dir("/a/b.txt")` is `"/a"`, `Path.dir("x")` is `"."`.
 fn Path.dir(p: String) -> String
-    parts = Path.split(p)
-    if parts.len() <= 1 then
-        if p.startsWith("/") then "/" else "." end
-    else
-        rebuild(parts.take(parts.len() - 1))
-    end
-end
-
-fn rebuild(parts: List<String>) -> String
-    match parts with
-        ["/", ...rest] then "/" ++ rest.join("/")
-        _ then parts.join("/")
-    end
+    if path_windows() then winDir(p) else posixDir(p) end
 end
 
 --- The extension of the last component, with its dot: `".txt"`, or `""`. A leading dot is a
@@ -5031,12 +5023,51 @@ fn Path.stem(p: String) -> String
     b.slice(0, b.len() - Path.ext(p).len())
 end
 
+--- Whether a path names the same place from anywhere: `/x`; on Windows `C:\x` or a share.
 fn Path.isAbsolute(p: String) -> Bool
-    p.startsWith("/")
+    if path_windows() then winAbsolute(winRoot(p).0) else p.startsWith("/") end
 end
 
---- Resolves `.` and `..` and repeated slashes, without touching the filesystem.
+--- Resolves `.` and `..` and repeated separators, without touching the filesystem.
 fn Path.normalize(p: String) -> String
+    if path_windows() then winNormalize(p) else posixNormalize(p) end
+end
+
+--- The path that leads from directory `from` to `to`, both normalized:
+--- `Path.relative("/a/b", "/a/c/d")` is `"../c/d"`. On Windows, paths on different drives
+--- have none, and `to` comes back normalized.
+fn Path.relative(from: String, to: String) -> String
+    if path_windows() then winRelative(from, to) else posixRelative(from, to) end
+end
+
+-- POSIX
+
+fn posixJoin(a: String, b: String) -> String
+    if a == "" or b.startsWith("/") then b else if a.endsWith("/") then a ++ b else a ++ "/" ++ b end
+end
+
+fn posixSplit(p: String) -> List<String>
+    parts = p.split("/").filter(s => s != "")
+    if p.startsWith("/") then ["/"] ++ parts else parts end
+end
+
+fn posixDir(p: String) -> String
+    parts = posixSplit(p)
+    if parts.len() <= 1 then
+        if p.startsWith("/") then "/" else "." end
+    else
+        rebuild(parts.take(parts.len() - 1))
+    end
+end
+
+fn rebuild(parts: List<String>) -> String
+    match parts with
+        ["/", ...rest] then "/" ++ rest.join("/")
+        _ then parts.join("/")
+    end
+end
+
+fn posixNormalize(p: String) -> String
     abs = p.startsWith("/")
     parts = p.split("/").fold([], (acc, s) => normStep(acc, s, abs))
     body = parts.join("/")
@@ -5056,19 +5087,107 @@ fn normStep(acc: List<String>, s: String, abs: Bool) -> List<String>
     end
 end
 
---- The path that leads from directory `from` to `to`, both normalized:
---- `Path.relative("/a/b", "/a/c/d")` is `"../c/d"`.
-fn Path.relative(from: String, to: String) -> String
-    f = Path.split(Path.normalize(from))
-    t = Path.split(Path.normalize(to))
-    n = commonPrefix(f, t, 0)
+fn posixRelative(from: String, to: String) -> String
+    f = posixSplit(posixNormalize(from))
+    t = posixSplit(posixNormalize(to))
+    n = commonPrefix(f, t, 0, false)
     ups = f.drop(n).map(_ => "..")
     rest = ups ++ t.drop(n)
     if rest.isEmpty() then "." else rest.join("/") end
 end
 
-fn commonPrefix(a: List<String>, b: List<String>, i: Int) -> Int
-    if i < a.len() and i < b.len() and a[i] == b[i] then commonPrefix(a, b, i + 1) else i end
+fn commonPrefix(a: List<String>, b: List<String>, i: Int, fold: Bool) -> Int
+    same = i < a.len() and i < b.len() and (if fold then a[i].lower() == b[i].lower() else a[i] == b[i] end)
+    if same then commonPrefix(a, b, i + 1, fold) else i end
+end
+
+-- Windows
+
+fn winSep(c: String) -> Bool
+    c == "\\" or c == "/"
+end
+
+--- A path's root, as Windows writes it, and the rest: `("C:\", "a\b")`, `("\\srv\share\", "x")`,
+--- `("\", "x")` (the current drive's root), `("C:", "x")` (relative to drive C's current
+--- directory) or `("", "a")`.
+fn winRoot(p: String) -> (String, String)
+    n = p.len()
+    if n >= 2 and p.slice(1, 2) == ":" and p.slice(0, 1).lower() != p.slice(0, 1).upper() then
+        if n >= 3 and winSep(p.slice(2, 3)) then (p.slice(0, 2) ++ "\\", p.slice(3, n)) else (p.slice(0, 2), p.slice(2, n)) end
+    else if n >= 2 and winSep(p.slice(0, 1)) and winSep(p.slice(1, 2)) then
+        parts = winParts(p.slice(2, n))
+        match parts with
+            [server, share, ...rest] then ("\\\\" ++ server ++ "\\" ++ share ++ "\\", rest.join("\\"))
+            [server] then ("\\\\" ++ server ++ "\\", "")
+            _ then ("\\", "")
+        end
+    else if n >= 1 and winSep(p.slice(0, 1)) then
+        ("\\", p.slice(1, n))
+    else
+        ("", p)
+    end
+end
+
+fn winParts(rest: String) -> List<String>
+    rest.replace("/", "\\").split("\\").filter(s => s != "")
+end
+
+fn winAbsolute(root: String) -> Bool
+    root.startsWith("\\\\") or (root.len() == 3 and root.endsWith("\\"))
+end
+
+fn winJoin(a: String, b: String) -> String
+    rb = winRoot(b).0
+    if a == "" or winAbsolute(rb) or (rb.len() == 2 and rb.lower() != winRoot(a).0.slice(0, 2).lower()) then
+        b
+    else if rb == "\\" then
+        -- the root of `a`'s drive
+        ra = winRoot(a).0
+        if ra.len() >= 2 and ra.slice(1, 2) == ":" then ra.slice(0, 2) ++ b else b end
+    else
+        rest = if rb.len() == 2 then winRoot(b).1 else b end
+        if winSep(a.slice(a.len() - 1, a.len())) then a ++ rest else a ++ "\\" ++ rest end
+    end
+end
+
+fn winSplit(p: String) -> List<String>
+    r = winRoot(p)
+    parts = winParts(r.1)
+    if r.0 == "" then parts else [r.0.replace("/", "\\")] ++ parts end
+end
+
+fn winDir(p: String) -> String
+    r = winRoot(p)
+    parts = winParts(r.1)
+    if parts.len() <= 1 then
+        if r.0 == "" then "." else r.0 end
+    else
+        r.0 ++ parts.take(parts.len() - 1).join("\\")
+    end
+end
+
+fn winNormalize(p: String) -> String
+    r = winRoot(p)
+    root = r.0
+    -- `..` stops at a root, but not after a bare drive (`C:..` is the drive's current directory's parent)
+    rooted = root != "" and root.len() != 2
+    parts = winParts(r.1).fold([], (acc, s) => normStep(acc, s, rooted))
+    body = parts.join("\\")
+    if root != "" then root ++ body else if body == "" then "." else body end
+end
+
+fn winRelative(from: String, to: String) -> String
+    fr = winRoot(winNormalize(from))
+    tr = winRoot(winNormalize(to))
+    if fr.0.lower() != tr.0.lower() then
+        winNormalize(to)
+    else
+        f = winParts(fr.1)
+        t = winParts(tr.1)
+        n = commonPrefix(f, t, 0, true)
+        rest = f.drop(n).map(_ => "..") ++ t.drop(n)
+        if rest.isEmpty() then "." else rest.join("\\") end
+    end
 end
 
 -- ------------------------------------------------------------------ time (spec §20.2)

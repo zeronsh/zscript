@@ -15,6 +15,7 @@ preevaluate :: proc(p: ^Program) -> int {
 	if len(p.vals) == 0 do return 0
 	vm := new(VM)
 	vm_init(vm, p)
+	vm.build_time = true
 	defer vm_destroy(vm)
 	n := 0
 	for pr, id in p.vals {

@@ -162,3 +162,20 @@ fs_glob :: proc(pattern: string, allocator := context.allocator) -> (out: [dynam
 		return err == nil && fi.type == .Directory
 	}
 }
+
+// Whether `Path` follows Windows rules (register 168): on Windows, and elsewhere with
+// `ZL_PATH_STYLE=windows`, which is how the rules are tested on other systems. Read once.
+@(private = "file")
+path_style: int // 0 unknown, 1 POSIX, 2 Windows
+
+path_windows :: proc() -> bool {
+	if path_style == 0 {
+		when ODIN_OS == .Windows {
+			path_style = 2
+		} else {
+			v, ok := os.lookup_env("ZL_PATH_STYLE", context.temp_allocator)
+			path_style = ok && v == "windows" ? 2 : 1
+		}
+	}
+	return path_style == 2
+}
