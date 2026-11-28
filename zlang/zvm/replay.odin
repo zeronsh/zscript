@@ -6,6 +6,8 @@ import "core:os"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
+import "core:unicode/utf8"
+import "../native"
 
 // Record and replay (spec §6.6, §13.6). Every nondeterministic input enters through an
 // effect at the host boundary, so `--trace` records each one's result as well, and
@@ -97,7 +99,8 @@ quoted :: proc(args: []string) -> string {
 }
 
 // A value as tagged JSON: {"i":1} {"f":1.5} {"b":true} {"s":"…"} {"u":0} {"l":[…]}
-// {"c":"Option.Some","a":[…]} {"r":{"name":…}}.
+// {"c":"Option.Some","a":[…]} {"r":{"name":…}}. A string that isn't UTF-8 (the bytes of a
+// file, a socket, a zone) is {"x":"<hex>"}, since JSON text can't carry it byte for byte.
 encode_val :: proc(b: ^strings.Builder, v: Val) {
 	switch v.tag {
 	case .Unit:  strings.write_string(b, `{"u":0}`)
@@ -105,6 +108,12 @@ encode_val :: proc(b: ^strings.Builder, v: Val) {
 	case .Float: fmt.sbprintf(b, `{{"f":%v}}`, v.f)
 	case .Bool:  fmt.sbprintf(b, `{{"b":%v}}`, v.b)
 	case .Str:
+		if !utf8.valid_string(as_str(v)) {
+			strings.write_string(b, `{"x":"`)
+			strings.write_string(b, native.bytes_hex(as_str(v), context.temp_allocator))
+			strings.write_string(b, `"}`)
+			return
+		}
 		strings.write_string(b, `{"s":`)
 		json_quote(b, as_str(v))
 		strings.write_byte(b, '}')
@@ -176,6 +185,13 @@ decode_val :: proc(vm: ^VM, j: json.Value) -> (Val, bool) {
 	}
 	if x, has := o["b"]; has do if bv, isb := x.(json.Boolean); isb do return vbool(bool(bv)), true
 	if x, has := o["s"]; has do if sv, iss := x.(json.String); iss do return vstr(string(sv)), true
+	if x, has := o["x"]; has {
+		if sv, iss := x.(json.String); iss {
+			raw, okh := native.bytes_unhex(string(sv), context.temp_allocator)
+			if okh do return vstr(raw), true
+		}
+		return UNIT, false
+	}
 	if _, has := o["u"]; has do return UNIT, true
 	if x, has := o["l"]; has {
 		arr, isa := x.(json.Array)

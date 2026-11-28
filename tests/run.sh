@@ -5,6 +5,8 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 ZL=./bin/zl
 pass=0; fail=0
+# zones come from fixtures (tests/zoneinfo), not the host's database, so outputs are stable
+export ZONEINFO="$PWD/tests/zoneinfo"
 # Differential: every program runs on the bytecode VM and on the T0 reference evaluator,
 # and both must produce the golden output (spec §15: T0 is the oracle).
 for f in tests/run/*.zl; do
@@ -154,6 +156,10 @@ if $ZL run tests/io/profile.zl --profile "$prof" --profile-alloc 64K >/dev/null 
 # the same on the reference evaluator, whose stacks come from its continuation
 if $ZL run --engine t0 tests/io/profile.zl --profile "$prof" --profile-alloc 64K >/dev/null 2>&1 && grep -q '^main;fib;fib' "$prof" && grep -q '^\[alloc\];main' "$prof" && awk '{ if ($NF !~ /^[0-9]+$/) exit 1 }' "$prof"; then pass=$((pass+1)); echo "PASS profile (t0)"; else fail=$((fail+1)); echo "FAIL profile (t0)"; head -3 "$prof"; fi
 rm -f "$prof"
+# a zone is a traced input (binary bytes, hex in the trace): replay needs no zone database
+tzt=$(mktemp --suffix=.jsonl)
+if $ZL run --trace "$tzt" tests/run/time_zones.zl >/dev/null 2>&1 && [[ "$(ZONEINFO=/nonexistent $ZL run --replay "$tzt" tests/run/time_zones.zl 2>&1)" == "$(cat tests/run/time_zones.out)" ]]; then pass=$((pass+1)); echo "PASS zone replay"; else fail=$((fail+1)); echo "FAIL zone replay"; fi
+rm -f "$tzt"
 # zl repl (spec §20.4): a session that grows one input at a time, published through reload
 if [[ "$($ZL repl < tests/io/repl.in 2>&1)" == "$(cat tests/io/repl.out)" ]]; then pass=$((pass+1)); echo "PASS zl repl"; else fail=$((fail+1)); echo "FAIL zl repl"; diff <($ZL repl < tests/io/repl.in 2>&1) tests/io/repl.out | head; fi
 if [[ "$($ZL repl --json < tests/io/repl_json.in)" == "$(cat tests/io/repl_json.out)" ]]; then pass=$((pass+1)); echo "PASS zl repl --json"; else fail=$((fail+1)); echo "FAIL zl repl --json"; fi

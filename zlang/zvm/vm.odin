@@ -1496,7 +1496,7 @@ builtin_arity :: proc(name: string) -> int {
 		return 3
 	case "json_parse", "json_encode", "json_quote", "json_num", "pretty_value", "regex_validate":
 		return 1
-	case "regex_split", "json_decode_as", "regex_matches":
+	case "regex_split", "json_decode_as", "regex_matches", "tz_offset":
 		return 2
 	case "args_parse":
 		return 4
@@ -1898,6 +1898,9 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		_, msg, at := native.regex_get(as_str(args[0]))
 		if msg != "" do return ctor_val(vm, "Result.Err", ctor_val(vm, "RegexError.InvalidPattern", vstr(msg), vint(i64(at)))), true
 		return ctor_val(vm, "Result.Ok", UNIT), true
+	case "tz_offset":
+		off, abbr, dst := native.tz_offset(as_str(args[0]), args[1].i)
+		return ctor_val(vm, "ZoneOffset.ZoneOffset", vint(off), vstr(abbr), vbool(dst)), true
 	case "regex_matches":
 		prog, msg, _ := native.regex_get(as_str(args[0]))
 		if msg != "" {fail(vm, "Z0928", "invalid regular expression: %s", msg); return UNIT, false}

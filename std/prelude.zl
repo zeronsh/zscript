@@ -984,27 +984,111 @@ effect Clock
     now() -> Time
     monotonic() -> Instant
     utcOffset(at: Time) -> Int
+    --- The IANA database's data for a zone (`Europe/Paris`), or for the host's zone when the
+    --- name is empty (`TZ`, `/etc/localtime`); `None` when there is no such zone.
+    zoneData(name: String) -> Option<Bytes>
 end
 
---- A time on the host's wall clock: `time` reads as local (its calendar fields and `format`
---- show local time), `offset` is the host's offset from UTC then. From `t.toLocal()`.
-type LocalTime = { time: Time, offset: Duration }
+--- A time on a wall clock: `time` reads as local (its calendar fields and `format` show the
+--- wall clock), `offset` is the zone's offset from UTC then, `zone` the zone's name, and
+--- `abbreviation` what the zone calls that offset (`CEST`). From `t.inZone(z)` or `t.toLocal()`.
+type LocalTime = { time: Time, offset: Duration, zone: String, abbreviation: String, dst: Bool }
 
---- The host's wall clock at `t`, with its offset from UTC (spec §20.2: the host's offsets only;
---- a full time-zone database is a package): `Clock.now().toLocal().format("%H:%M %z")`.
+--- A time zone of the IANA database (spec §20.2), read from the host's zoneinfo by
+--- `Zone.load("Europe/Paris")`; `Zone.utc()` needs nothing. Converting with it is pure.
+type Zone = { name: String, data: Bytes }
+
+--- What `tz_offset` finds: seconds east of UTC, the abbreviation, daylight saving.
+type ZoneOffset
+    ZoneOffset(Int, String, Bool)
+end
+
+--- Coordinated Universal Time.
+fn Zone.utc() -> Zone
+    { name: "UTC", data: BytesData("TZ:UTC0") }
+end
+
+--- A zone of the IANA database by name: `Zone.load("America/New_York")`.
+fn Zone.load(name: String) -> Zone ! {Clock, Fail<TimeError[UnknownZone]>}
+    match Clock.zoneData(name) with
+        Some(data) then { name: name, data: data }
+        None then fail(UnknownZone(name))
+    end
+end
+
+--- The host's zone (`TZ`, or `/etc/localtime`), or UTC where the host has no zone data.
+fn Zone.local() -> Zone ! {Clock}
+    match Clock.zoneData("") with
+        Some(data) then { name: "Local", data: data }
+        None then Zone.utc()
+    end
+end
+
+--- The offset of the zone at `t`.
+fn Zone.offsetAt(z: Zone, t: Time) -> Duration
+    match z.data with
+        BytesData(d) then
+            match tz_offset(d, _floorDiv(t.toNs(), 1000000000)) with
+                ZoneOffset(secs, _, _) then Duration.seconds(secs)
+            end
+    end
+end
+
+--- The wall clock in zone `z` at `t`: `t.inZone(paris).format("%H:%M %Z")`.
+fn Time.inZone(t: Time, z: Zone) -> LocalTime
+    match z.data with
+        BytesData(d) then
+            match tz_offset(d, _floorDiv(t.toNs(), 1000000000)) with
+                ZoneOffset(secs, abbr, dst) then
+                    offset = Duration.seconds(secs)
+                    { time: t.add(offset), offset: offset, zone: z.name, abbreviation: abbr, dst: dst }
+            end
+    end
+end
+
+--- The instant a wall-clock time names in zone `z`. A time that happens twice (the hour
+--- clocks go back) is the earlier one; a time that never happens (the hour they go forward)
+--- is read with the offset before the change, so 02:30 becomes 03:30: Java's
+--- `ZonedDateTime.of` rules.
+fn Zone.at(z: Zone, year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Time
+    wall = Time.utc(year, month, day, hour, minute, second)
+    before = z.offsetAt(wall.add(Duration.hours(-26)))
+    after = z.offsetAt(wall.add(Duration.hours(26)))
+    t1 = wall.add(Duration(0 - before.toNs()))
+    t2 = wall.add(Duration(0 - after.toNs()))
+    ok1 = z.offsetAt(t1) == before
+    ok2 = z.offsetAt(t2) == after
+    if ok1 and ok2 then
+        if t1 < t2 then t1 else t2 end
+    else if ok1 then
+        t1
+    else if ok2 then
+        t2
+    else
+        t1
+    end
+end
+
+--- The host's wall clock at `t`: `Clock.now().toLocal().format("%H:%M %z")`. Uses the host's
+--- zone data (`Zone.local()`), or the C library's offset where there is none.
 fn Time.toLocal(t) -> LocalTime ! {Clock}
-    secs = Clock.utcOffset(t)
-    offset = Duration.seconds(secs)
-    { time: t.add(offset), offset: offset }
+    match Clock.zoneData("") with
+        Some(data) then t.inZone({ name: "Local", data: data })
+        None then
+            offset = Duration.seconds(Clock.utcOffset(t))
+            { time: t.add(offset), offset: offset, zone: "Local", abbreviation: "", dst: false }
+    end
 end
 
---- Formats like `Time.format`, and `%z` is the offset (`+0200`).
+--- Formats like `Time.format`; `%z` is the offset (`+0200`, with seconds when it has them, as
+--- local mean times before 1900 do: `+000921`) and `%Z` the abbreviation (`CEST`).
 fn LocalTime.format(lt, pattern: String) -> String
-    total = lt.offset.toSeconds().trunc().toInt() / 60
+    total = lt.offset.toNs() / 1000000000
     sign = if total < 0 then "-" else "+" end
-    mins = if total < 0 then 0 - total else total end
-    z = "{sign}{mins / 60:02}{mins % 60:02}"
-    lt.time.format(pattern.replace("%z", z))
+    secs = if total < 0 then 0 - total else total end
+    z = "{sign}{secs / 3600:02}{secs / 60 % 60:02}"
+    zs = if secs % 60 == 0 then z else "{z}{secs % 60:02}" end
+    lt.time.format(pattern.replace("%z", zs).replace("%Z", lt.abbreviation))
 end
 
 --- The process environment, provided by the host (grant with `--allow Env`).
@@ -4157,6 +4241,8 @@ end
 --- Why text isn't a time.
 type TimeError
     InvalidTime(String)
+    --- `Zone.load` found no such zone in the host's database.
+    UnknownZone(String)
 end
 
 --- A UTC time from calendar parts (proleptic Gregorian): `Time.utc(2026, 11, 27, 9, 30, 0)`.

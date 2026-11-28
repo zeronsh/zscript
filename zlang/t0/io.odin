@@ -247,6 +247,10 @@ native_io :: proc(effect, op: string, args: []Value) -> (Value, bool) {
 		case "now":       return ctor("Time.Time", time.to_unix_nanoseconds(time.now())), true
 		case "monotonic": return ctor("Instant.Instant", i64(time.tick_now()._nsec)), true
 		case "utcOffset": return native.utc_offset(args[0].(^Ctor_V).args[0].(i64)), true
+		case "zoneData":
+			data, ok := native.tz_load(args[0].(string))
+			if !ok do return ctor("Option.None"), true
+			return ctor("Option.Some", ctor("Bytes.BytesData", data)), true
 		}
 	case "Stdin":
 		switch op {

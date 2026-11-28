@@ -1,0 +1,27 @@
+-- Time zones from the IANA database (spec §20.2): `Zone.load` reads the host's zoneinfo
+-- (here `tests/zoneinfo`, through `ZONEINFO`), and converting is pure. Instants after the last
+-- transition in the file follow its POSIX rule, so far-future dates work too.
+fn main() ! {Console, Clock}
+    handle
+        paris = Zone.load("Europe/Paris")
+        ny = Zone.load("America/New_York")
+        t = Time.utc(2026, 7, 14, 10, 0, 0)
+        print(t.inZone(paris).format("%Y-%m-%d %H:%M %z %Z"))
+        print(t.inZone(ny).format("%Y-%m-%d %H:%M %z %Z"))
+        print(Time.utc(2026, 1, 14, 10, 0, 0).inZone(paris).format("%H:%M %Z"))
+        print(Time.utc(2200, 7, 1, 12, 0, 0).inZone(paris).format("%Y %H:%M %Z"))
+        print(Time.utc(1900, 1, 1, 12, 0, 0).inZone(paris).format("%H:%M:%S %z %Z"))
+        local = t.inZone(ny)
+        print("{local.zone} {local.abbreviation} dst {local.dst} offset {local.offset}")
+        -- wall-clock times: an ordinary one, one that happens twice, one that never happens
+        print(paris.at(2026, 7, 14, 12, 0, 0).toIso())
+        print(paris.at(2026, 10, 25, 2, 30, 0).toIso())
+        print(paris.at(2026, 3, 29, 2, 30, 0).inZone(paris).format("%H:%M %Z"))
+        print(Zone.utc().at(2026, 3, 29, 2, 30, 0).toIso())
+        print(t.inZone(Zone.utc()).format("%H:%M %z %Z"))
+        Zone.load("Mars/Olympus_Mons")
+        ()
+    with
+        fn Fail.raise(UnknownZone(name)) print("no zone {name}") end
+    end
+end

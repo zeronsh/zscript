@@ -899,6 +899,7 @@ register_builtins :: proc(c: ^Checker) {
 	builtin(c, "regex_validate", {S}, con(s, "Result", s.t_unit, con(s, "RegexError")))
 	builtin(c, "regex_find_all", {S, S, I}, list_of(s, con(s, "MatchData")))
 	builtin(c, "regex_matches", {S, S}, s.t_bool)
+	builtin(c, "tz_offset", {S, I}, con(s, "ZoneOffset"))
 	builtin(c, "regex_replace", {S, S, S, B}, S)
 	builtin(c, "regex_split", {S, S}, list_of(s, S))
 	// `x.pretty()` (spec §20.5)
