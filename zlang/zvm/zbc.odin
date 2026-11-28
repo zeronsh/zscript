@@ -20,7 +20,7 @@ import "core:strings"
 // in range; code cannot run off its end). The typed-register verification of §8.7, which
 // would make untrusted ZBC memory-safe, is not implemented yet: load only ZBC you built.
 
-ZBC_MAGIC :: "ZBCA" // (A = 10) 2: hand-written instances; 3: ability method table; 4: constructors keyed `Type.Ctor`; 5: `main`'s effects; 6: build grants; 7: the host boundary; 8: lambda sites; 9: constructor field types and type metadata (reloading an image migrates state like source); 10: top-level values computed at build time
+ZBC_MAGIC :: "ZBCB" // (A = 10, B = 11) 2: hand-written instances; 3: ability method table; 4: constructors keyed `Type.Ctor`; 5: `main`'s effects; 6: build grants; 7: the host boundary; 8: lambda sites; 9: constructor field types and type metadata (reloading an image migrates state like source); 10: top-level values computed at build time; 11: functions left out by tree shaking are a name and an arity
 
 Source_File :: struct {
 	path, text: string,
@@ -115,6 +115,15 @@ w_val :: proc(w: ^Writer, v: Val) {
 
 @(private)
 w_proto :: proc(w: ^Writer, p: ^Program, pr: ^Proto) {
+	if is_stub(pr) {
+		// a function tree shaking left out: it keeps its index, its name (the defect if it is
+		// ever reached names it) and its arity; everything else is rebuilt on load
+		append(&w.buf, 1)
+		w_str(w, pr.name)
+		w_u32(w, u32(pr.nparams))
+		return
+	}
+	append(&w.buf, 0)
 	w_str(w, pr.name)
 	w_u32(w, u32(pr.nparams))
 	w_u32(w, u32(pr.nregs))
@@ -564,6 +573,17 @@ r_val :: proc(r: ^Reader) -> Val {
 r_proto :: proc(r: ^Reader, p: ^Program) -> ^Proto {
 	pr := new(Proto)
 	pr.prog = p
+	kind := r_u8(r)
+	if kind > 1 do r.bad = true
+	if kind == 1 {
+		pr.name = r_str(r)
+		pr.nparams = int(r_u32(r))
+		if pr.nparams > 255 do r.bad = true
+		pr.nregs = pr.nparams + 1
+		append(&pr.code, Instr{op = .Hole}, Instr{op = .Ret})
+		append(&pr.spans, diag.Span{}, diag.Span{})
+		return pr
+	}
 	pr.name = r_str(r)
 	pr.nparams = int(r_u32(r))
 	pr.nregs = int(r_u32(r))
@@ -987,4 +1007,10 @@ scramble_for_tests :: proc(p: ^Program) {
 			if !swapped && next(&state) % 4 == 0 do ins.op = Op(next(&state) % u64(len(Op)))
 		}
 	}
+}
+
+// The shape `stub_proto` (shake.odin) leaves.
+@(private)
+is_stub :: proc(pr: ^Proto) -> bool {
+	return len(pr.code) == 2 && pr.code[0].op == .Hole && len(pr.consts) == 0 && len(pr.caps) == 0
 }
