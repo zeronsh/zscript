@@ -37,6 +37,11 @@ void        zl_destroy(zl_vm *vm);
 /* Before zl_load: operations of `effect` (declared in the script) call `fn`. */
 int32_t     zl_register_effect(zl_vm *vm, const char *effect, zl_host_fn fn, void *ctx);
 void        zl_set_print(zl_vm *vm, void (*print)(void *ctx, const char *text), void *ctx);
+/* Loads a compiled image (`zl build app.zl -o app.zbc`) instead of source: no compiler runs,
+   the image is verified as it loads, and the typed boundary comes from the image. 0 = loaded;
+   otherwise zl_diagnostics holds Z0950. zl_reload_image publishes a new image (hot reload). */
+int32_t     zl_load_image(zl_vm *vm, const uint8_t *data, int64_t n);
+int32_t     zl_reload_image(zl_vm *vm, const uint8_t *data, int64_t n);
 /* Returns the number of errors (0 = loaded). Diagnostics are JSON (see `zl check --json`). */
 int32_t     zl_load(zl_vm *vm, const char *name, const char *source);
 const char *zl_diagnostics(zl_vm *vm);
@@ -48,13 +53,18 @@ const char *zl_last_defect(zl_vm *vm);
 const char *zl_output(zl_vm *vm);
 /* Host-driven scheduling: the VM never blocks and starts no threads (spec §12.3).
    zl_spawn starts a function as a fiber; zl_step runs until nothing is runnable and returns
-   0 = done, 1 = idle (call again within zl_next_deadline ms), 3 = defect. */
+   0 = done, 1 = idle (call again within zl_next_deadline ms), 2 = budget spent (zl_step_budget
+   only), 3 = defect. */
 int32_t     zl_spawn(zl_vm *vm, const char *fn, const zl_value *args, int32_t nargs);
 /* Budgets for untrusted code (spec §12.4): fuel = instructions per run (-1 unlimited),
    max_bytes = memory that may stay live after a collection (0 unlimited). Exceeding either
    is a defect (Z0908, Z0920) and the VM stays usable. */
 void        zl_set_limits(zl_vm *vm, int64_t fuel, int64_t max_bytes);
 int32_t     zl_step(zl_vm *vm);
+/* zl_step for about `instructions` VM instructions: also returns 2 when the budget ran out with
+   work left (the running fiber is preempted between two instructions and continues first on
+   the next call), so a host can bound each frame's script time. */
+int32_t     zl_step_budget(zl_vm *vm, int64_t instructions);
 int64_t     zl_next_deadline(zl_vm *vm);
 /* A descriptor that becomes readable when a fiber waiting on I/O (a socket, a child process)
    can go on: wait on it next to the host's own, with zl_next_deadline as the timeout, then

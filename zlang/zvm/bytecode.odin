@@ -173,6 +173,21 @@ Program :: struct {
 	instances: map[string]Instance_Fns, // hand-written show/compare/eq of variant types (§3.8)
 	ability_methods: [dynamic]Ability_Method, // CallA's table
 	ability_ids:     map[string]int,
+	// what a host may pass each top-level fn (zl_call's typed boundary, spec §12.3): kept in
+	// images too, so a host loads a `.zbc` and still gets Z0940 instead of a crash
+	boundary: map[string][]Boundary_Param,
+}
+
+Boundary_Kind :: enum u8 {
+	Any,    // a type variable: anything
+	Con,    // a named type: `name` (Int, List, Option…)
+	Record, // a record: `name` holds its fields, comma-separated and sorted
+}
+
+Boundary_Param :: struct {
+	kind: Boundary_Kind,
+	name: string,
+	text: string, // the parameter's type as `zl sig` prints it, for messages
 }
 
 Ability_Method :: struct {

@@ -1,0 +1,8 @@
+greet: hello, Ada
+area: 42
+a string for the record: 2 {"code":"Z0940","message":"argument 1 of area must be { w: Int, h: Int } (the host passed String)"}
+a defect: 1 {"code":"Z0903","message":"index 7 out of bounds for a list of length 3","file":"examples/embed/image/plugin.zl","line":12,"col":5}
+reload: 0
+greet: welcome back, Ada
+a truncated image is refused: 1
+greet: welcome back, Ada

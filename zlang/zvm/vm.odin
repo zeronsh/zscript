@@ -168,6 +168,7 @@ Cont_O :: struct {
 	regs:   []Val,
 	serial: u64,
 	resumed: bool, // resumed at least once, or finalized (its cleanups ran): see cont_finalize
+	preempted: bool, // stopped between instructions (zl_step_budget): resuming delivers no value
 }
 
 Defect :: struct {
@@ -213,6 +214,8 @@ VM :: struct {
 	out:       strings.Builder,
 	defect:    Maybe(Defect),
 	fuel:      i64,
+	slice_end: i64,  // zl_step_budget: preempt the running fiber when `steps` reaches this (-1: never)
+	preempted: bool, // the last run stopped because the budget was spent
 	steps:     i64,
 	root_caps: ^Caps,
 	serial:    u64,
@@ -357,6 +360,7 @@ vm_init :: proc(vm: ^VM, p: ^Program, slots_of: ^VM = nil) {
 	vm.regs = make([]Val, vm.stack_regs > 0 ? vm.stack_regs : STACK_REGS)
 	vm.out = strings.builder_make()
 	vm.fuel = -1
+	vm.slice_end = -1
 	heap.perm_mode = true
 	console := gc_new(Inst, .Inst)
 	console^ = Inst{effect = "Console", native = true}
@@ -636,6 +640,11 @@ run :: proc(vm: ^VM) -> Val {
 					f.pc = pc + 1
 					fail(vm, "Z0908", "out of fuel after %d steps", vm.fuel)
 					return UNIT
+				}
+				if vm.slice_end >= 0 && vm.steps >= vm.slice_end && vm.run_depth == 1 {
+					// the host's budget is spent: the fiber stops before this instruction
+					f.pc = pc
+					if preempt(vm) do return UNIT
 				}
 			}
 			when ODIN_DEBUG {
@@ -1448,7 +1457,7 @@ resume :: proc(vm: ^VM, k: ^Cont_O, v: Val, dest: int) -> bool {
 		append(&vm.frames, nf)
 	}
 	top := &vm.frames[len(vm.frames) - 1]
-	vm.regs[top.base + top.wait] = v
+	if !k.preempted do vm.regs[top.base + top.wait] = v
 	return true
 }
 

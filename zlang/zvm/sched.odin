@@ -845,7 +845,47 @@ host_spawn :: proc(vm: ^VM, key: string, args: []Val) -> (int, bool) {
 Step_Status :: enum i32 {
 	Done   = 0, // no fibers left
 	Idle   = 1, // fibers wait on timers: call again by the deadline
+	Budget = 2, // the instruction budget ran out with work left: call again when convenient
 	Defect = 3,
+}
+
+// Stops the running fiber between two instructions (the host's budget is spent): it goes back
+// to the front of the queue, so the next step continues it before anything else, and the
+// schedule is the one an unbudgeted run would have had.
+preempt :: proc(vm: ^VM) -> bool {
+	s := &vm.sched
+	fb := s.current
+	r := root_index(vm)
+	if fb == nil || r < 0 do return false
+	k := capture(vm, r)
+	k.serial = max(u64) // one-shot: environments are shared, never copied
+	k.preempted = true
+	fb.cont = k
+	resize(&vm.frames, r)
+	fb.state = .Ready
+	fb.resume_val = UNIT
+	inject_at(&s.queue, 0, fb)
+	s.current = nil
+	vm.preempted = true
+	return true
+}
+
+// Runs fibers for about `budget` instructions (zl_step_budget): like host_step, but returns
+// .Budget when the budget is spent with work left. `budget` < 0 runs until idle.
+host_step_budget :: proc(vm: ^VM, budget: i64) -> Step_Status {
+	if budget < 0 do return host_step(vm)
+	saved_fuel := vm.fuel
+	if vm.fuel < 0 do vm.fuel = max(i64) // the counter runs only when fuel is set
+	vm.slice_end = vm.steps + max(budget, 1)
+	vm.preempted = false
+	st := host_step(vm)
+	vm.slice_end = -1
+	vm.fuel = saved_fuel
+	if vm.preempted && st != .Defect {
+		vm.preempted = false
+		return .Budget
+	}
+	return st
 }
 
 // Runs fibers until none is runnable (embedding: zl_step). Never blocks.

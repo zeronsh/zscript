@@ -4,6 +4,7 @@ import "../diag"
 import "../syntax"
 import "core:fmt"
 import "core:mem"
+import "core:slice"
 import "core:strings"
 
 // ZBC: the serialized program (spec §8.7) and its verifier.
@@ -17,7 +18,7 @@ import "core:strings"
 // in range; code cannot run off its end). The typed-register verification of §8.7, which
 // would make untrusted ZBC memory-safe, is not implemented yet: load only ZBC you built.
 
-ZBC_MAGIC :: "ZBC6" // 2: hand-written instances; 3: ability method table; 4: constructors keyed `Type.Ctor`; 5: `main`'s effects; 6: build grants
+ZBC_MAGIC :: "ZBC7" // 2: hand-written instances; 3: ability method table; 4: constructors keyed `Type.Ctor`; 5: `main`'s effects; 6: build grants; 7: the host boundary
 
 Source_File :: struct {
 	path, text: string,
@@ -242,6 +243,20 @@ serialize :: proc(p: ^Program, sources: []Source_File) -> []u8 {
 	for l in p.main_effects do w_str(&w, l)
 	w_u32(&w, u32(len(p.grants)))
 	for g in p.grants do w_str(&w, g)
+	keys := make([dynamic]string, context.temp_allocator)
+	for k in p.boundary do append(&keys, k)
+	slice.sort(keys[:])
+	w_u32(&w, u32(len(keys)))
+	for k in keys {
+		w_str(&w, k)
+		ps := p.boundary[k]
+		w_u32(&w, u32(len(ps)))
+		for bp in ps {
+			append(&w.buf, u8(bp.kind))
+			w_str(&w, bp.name)
+			w_str(&w, bp.text)
+		}
+	}
 	return w.buf[:]
 }
 
@@ -570,6 +585,18 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 	for _ in 0 ..< n_eff do append(&p.main_effects, r_str(&r))
 	n_gr := r_count(&r)
 	for _ in 0 ..< n_gr do append(&p.grants, r_str(&r))
+	n_b := r_count(&r)
+	for _ in 0 ..< n_b {
+		k := r_str(&r)
+		n := r_count(&r)
+		ps := make([]Boundary_Param, n)
+		for i in 0 ..< n {
+			kind := r_u8(&r)
+			if kind > u8(max(Boundary_Kind)) do r.bad = true
+			ps[i] = Boundary_Param{kind = Boundary_Kind(min(kind, u8(max(Boundary_Kind)))), name = r_str(&r), text = r_str(&r)}
+		}
+		p.boundary[k] = ps
+	}
 	if r.bad do return nil, nil, fmt.aprintf("malformed ZBC (truncated or corrupt at byte %d)", r.pos)
 	if r.pos != len(data) do return nil, nil, "malformed ZBC (trailing bytes)"
 	p.val_cache = make([]Val, len(p.vals))

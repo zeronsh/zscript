@@ -77,6 +77,15 @@ fi
 if [[ -x bin/embed_sampler ]]; then
   if [[ "$(bin/embed_sampler)" == "$(cat examples/embed/sampler.out)" ]]; then pass=$((pass+1)); echo "PASS embed sampler (per-VM profiling)"; else fail=$((fail+1)); echo "FAIL embed sampler"; diff <(bin/embed_sampler) examples/embed/sampler.out | head; fi
 fi
+if [[ -x bin/embed_budget ]]; then
+  if [[ "$(bin/embed_budget)" == "$(cat examples/embed/budget.out)" ]] && [[ "$(ZVM_GC_STRESS=1 bin/embed_budget)" == "$(cat examples/embed/budget.out)" ]]; then pass=$((pass+1)); echo "PASS embed step budgets (preemption)"; else fail=$((fail+1)); echo "FAIL embed step budgets"; diff <(bin/embed_budget) examples/embed/budget.out | head; fi
+fi
+if [[ -x bin/embed_image ]]; then
+  idir=$(mktemp -d)
+  $ZL build examples/embed/image/plugin.zl -o "$idir/v1.zbc" >/dev/null && $ZL build examples/embed/image/plugin_v2.zl -o "$idir/v2.zbc" >/dev/null
+  if [[ "$(bin/embed_image "$idir/v1.zbc" "$idir/v2.zbc")" == "$(cat examples/embed/image.out)" ]]; then pass=$((pass+1)); echo "PASS embed images (zl_load_image)"; else fail=$((fail+1)); echo "FAIL embed images"; diff <(bin/embed_image "$idir/v1.zbc" "$idir/v2.zbc") examples/embed/image.out | head; fi
+  rm -rf "$idir"
+fi
 if [[ -x bin/embed_loop ]]; then
   if [[ "$(bin/embed_loop)" == "$(cat examples/embed/loop.out)" ]]; then pass=$((pass+1)); echo "PASS embed host-driven loop"; else fail=$((fail+1)); echo "FAIL embed host-driven loop"; fi
 fi

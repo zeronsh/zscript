@@ -1,0 +1,13 @@
+-- A plugin compiled ahead of time (`zl build plugin.zl -o plugin.zbc`) and loaded by
+-- examples/embed/image.c with zl_load_image: no compiler in the host's path.
+fn greet(name: String) -> String
+    "hello, {name}"
+end
+
+fn area(r: { w: Int, h: Int }) -> Int
+    r.w * r.h
+end
+
+fn fail(n: Int) -> Int
+    [1, 2, 3][n]
+end

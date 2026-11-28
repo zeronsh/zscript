@@ -1132,7 +1132,8 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 			break // value call below
 		}
 		if name == "fail" {
-			if _, _, user := resolve_global(c, name); !user {
+			// a program may name its own function `fail`; the prelude's code still raises
+			if _, _, user := resolve_global(c, name); !user || c.cur_file == 0 {
 				// `fail(e)` is `Fail.raise(e)`, resolved here so the error's type is known
 				v.kind = .Op
 				v.effect = UNION_EFFECT

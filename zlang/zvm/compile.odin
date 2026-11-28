@@ -103,6 +103,29 @@ compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_pre
 		p.ctor_ids[name] = len(p.ctors)
 		append(&p.ctors, info)
 	}
+	// the typed boundary of every top-level fn (zl_call)
+	for key, g in chk.globals {
+		if g.kind != .Fn || g.file == 0 do continue // the program's own functions (file 0 is the prelude)
+		fnode := check.node(&chk.s, g.ty)
+		if fnode.kind != .Fun do continue
+		params := make([]Boundary_Param, len(fnode.args))
+		for a, i in fnode.args {
+			an := check.node(&chk.s, a)
+			bp := Boundary_Param{text = check.type_string(&chk.s, a)}
+			#partial switch an.kind {
+			case .Con:
+				bp.kind = .Con
+				bp.name = check.display_type_name(an.name)
+			case .Record:
+				labels := check.row_labels(&chk.s, an.a)
+				slice.sort(labels[:])
+				bp.kind = .Record
+				bp.name = strings.join(labels[:], ",")
+			}
+			params[i] = bp
+		}
+		p.boundary[strings.clone(key)] = params
+	}
 	// assign ids to every top-level fn and value first (calls may be forward)
 	Pending :: struct {
 		key:  string,

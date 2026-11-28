@@ -31,10 +31,18 @@ ZL :: struct {
 	name:     string,
 	fuel:       i64, // -1: unlimited
 	max_memory: int,
+	image_sources: [dynamic]diag.Source, // the sources a loaded image carries (zl_load_image)
 	sampler:     zvm.Sampler_Fn, // zl_set_sampler (spec §20.5)
 	sampler_ctx: rawptr,
 	sample_ns:   i64,
 	sample_alloc: int,
+}
+
+// The sources defects and samples point into: the loaded program's, from its session or its image.
+@(private)
+sources_of :: proc(z: ^ZL) -> ^[dynamic]diag.Source {
+	if z.session != nil do return &z.session.sink.sources
+	return &z.image_sources
 }
 
 // Installs (or, with no sampler, removes) the VM's profiler for the host's sampler.
@@ -54,7 +62,7 @@ apply_sampler :: proc(z: ^ZL) {
 	p.alloc_every = z.sample_alloc
 	p.alloc_left = z.sample_alloc
 	p.host, p.host_ctx = z.sampler, z.sampler_ctx
-	if z.session != nil do p.sources = &z.session.sink.sources
+	p.sources = sources_of(z)
 }
 
 // Sampling profiler for hosts (spec §20.5): every `period_ns` of run time (1 ms if 0) the
@@ -142,6 +150,70 @@ zl_load :: proc "c" (z: ^ZL, name: cstring, source: cstring) -> i32 {
 	return 0
 }
 
+// Loads a compiled image (`zl build app.zl -o app.zbc`, spec §12.1) instead of source: no
+// parser or checker runs, the image is verified as it loads, and the typed boundary comes from
+// the image. 0 = loaded; otherwise zl_diagnostics says why (Z0950).
+@(export, link_name = "zl_load_image")
+zl_load_image :: proc "c" (z: ^ZL, data: [^]u8, n: i64) -> i32 {
+	context = runtime.default_context()
+	p, ok := load_image(z, data, n)
+	if !ok do return 1
+	z.vm = new(zvm.VM)
+	zvm.vm_init(z.vm, p)
+	z.vm.fuel = z.fuel
+	z.vm.max_memory = z.max_memory
+	for h in z.hosts do zvm.register_host_effect(z.vm, h.name, h.fn, h.ctx)
+	apply_sampler(z)
+	return 0
+}
+
+// Publishes a new image to the running VM (hot reload, spec §11), as zl_reload does source.
+@(export, link_name = "zl_reload_image")
+zl_reload_image :: proc "c" (z: ^ZL, data: [^]u8, n: i64) -> i32 {
+	context = runtime.default_context()
+	if z.vm == nil do return zl_load_image(z, data, n)
+	np, ok := load_image(z, data, n)
+	if !ok do return 1
+	r := zvm.reload(z.vm, np)
+	if r.refused {
+		b := strings.builder_make()
+		strings.write_string(&b, `{"diagnostics":[`)
+		for msg, i in r.blockers {
+			if i > 0 do strings.write_byte(&b, ',')
+			strings.write_string(&b, `{"code":"Z0960","severity":"error","message":`)
+			diag.json_string(&b, msg)
+			strings.write_byte(&b, '}')
+		}
+		strings.write_string(&b, "]}")
+		z.diags = strings.clone_to_cstring(strings.to_string(b))
+		return i32(len(r.blockers))
+	}
+	apply_sampler(z)
+	return 0
+}
+
+@(private)
+load_image :: proc(z: ^ZL, data: [^]u8, n: i64) -> (^zvm.Program, bool) {
+	bytes := make([]u8, int(max(n, 0)))
+	if n > 0 do copy(bytes, data[:n])
+	p, srcs, msg := zvm.deserialize(bytes)
+	if p == nil {
+		b := strings.builder_make()
+		strings.write_string(&b, `{"diagnostics":[{"code":"Z0950","severity":"error","message":`)
+		diag.json_string(&b, msg)
+		strings.write_string(&b, `}],"errors":1}`)
+		z.diags = strings.clone_to_cstring(strings.to_string(b))
+		return nil, false
+	}
+	z.session = nil
+	clear(&z.image_sources)
+	sink: diag.Sink
+	for sf in srcs do diag.add_source(&sink, sf.path, sf.text)
+	for src in sink.sources do append(&z.image_sources, src)
+	z.diags = `{"diagnostics":[],"errors":0}`
+	return p, true
+}
+
 // Budgets for untrusted code (spec §12.4): `fuel` steps per call (-1: unlimited) and the
 // bytes that may stay live after a collection (0: unlimited). Exceeding either is a defect.
 @(export, link_name = "zl_set_limits")
@@ -190,23 +262,23 @@ zl_reload :: proc "c" (z: ^ZL, source: cstring) -> i32 {
 zl_call :: proc "c" (z: ^ZL, name: cstring, args: [^]zvm.Host_Value, nargs: i32, result: ^zvm.Host_Value) -> i32 {
 	context = runtime.default_context()
 	if z.vm == nil do return 1
-	// the boundary is typed: arguments must match the function's inferred parameter types
+	// the boundary is typed: arguments must match the function's inferred parameter types,
+	// which the program carries (from its checker, or from its image)
 	fname := strings.clone_from_cstring(name, context.temp_allocator)
-	g, found := z.session.checker.globals[fname]
-	if !found || g.kind != .Fn {
+	params, found := z.vm.p.boundary[fname]
+	if !found {
 		z.defect = strings.clone_to_cstring(fmt.tprintf(`{{"code":"Z0910","message":"no function %q"}}`, fname))
 		return 2
 	}
-	fnode := check.node(&z.session.checker.s, g.ty)
-	if len(fnode.args) != int(nargs) {
-		z.defect = strings.clone_to_cstring(fmt.tprintf(`{{"code":"Z0940","message":"%s takes %d argument(s), %d given"}}`, fname, len(fnode.args), nargs))
+	if len(params) != int(nargs) {
+		z.defect = strings.clone_to_cstring(fmt.tprintf(`{{"code":"Z0940","message":"%s takes %d argument(s), %d given"}}`, fname, len(params), nargs))
 		return 2
 	}
 	vals := make([]zvm.Val, nargs, context.temp_allocator)
 	for i in 0 ..< int(nargs) {
 		vals[i] = zvm.from_host_vm(z.vm, args[i])
-		if msg := boundary_mismatch(z, fnode.args[i], args[i], vals[i]); msg != "" {
-			z.defect = strings.clone_to_cstring(fmt.tprintf(`{{"code":"Z0940","message":"argument %d of %s must be %s (the host passed %s)"}}`, i + 1, fname, check.type_string(&z.session.checker.s, fnode.args[i]), msg))
+		if msg := boundary_mismatch(params[i], args[i], vals[i]); msg != "" {
+			z.defect = strings.clone_to_cstring(fmt.tprintf(`{{"code":"Z0940","message":"argument %d of %s must be %s (the host passed %s)"}}`, i + 1, fname, params[i].text, msg))
 			return 2
 		}
 	}
@@ -220,7 +292,12 @@ zl_call :: proc "c" (z: ^ZL, name: cstring, args: [^]zvm.Host_Value, nargs: i32,
 	z.output = strings.clone_to_cstring(out)
 	if !ok {
 		d := z.vm.defect.?
-		src := &z.session.sink.sources[d.file]
+		srcs := sources_of(z)
+		if d.file < 0 || d.file >= len(srcs) {
+			z.defect = strings.clone_to_cstring(fmt.tprintf(`{{"code":%q,"message":%q}}`, d.code, d.message))
+			return 1
+		}
+		src := &srcs[d.file]
 		lc := diag.line_col(src, d.span.lo)
 		z.defect = strings.clone_to_cstring(fmt.tprintf(`{{"code":%q,"message":%q,"file":%q,"line":%d,"col":%d}}`, d.code, d.message, src.path, lc.line, lc.col))
 		return 1
@@ -274,6 +351,25 @@ zl_step :: proc "c" (z: ^ZL) -> i32 {
 	return i32(st)
 }
 
+// Runs fibers for about `instructions` VM instructions: 0 = done, 1 = idle, 2 = the budget
+// ran out with work left (call again; the running fiber continues first), 3 = defect. For
+// hosts that interleave scripts with their own frame or event loop (spec §12.3).
+@(export, link_name = "zl_step_budget")
+zl_step_budget :: proc "c" (z: ^ZL, instructions: i64) -> i32 {
+	context = runtime.default_context()
+	if z.vm == nil do return 3
+	strings.builder_reset(&z.vm.out)
+	st := zvm.host_step_budget(z.vm, instructions)
+	out := strings.to_string(z.vm.out)
+	if z.print_fn != nil && len(out) > 0 do z.print_fn(z.print_ctx, strings.clone_to_cstring(out, context.temp_allocator))
+	if st == .Defect {
+		if d, has := z.vm.defect.?; has {
+			z.defect = strings.clone_to_cstring(fmt.tprintf(`{{"code":%q,"message":%q}}`, d.code, d.message))
+		}
+	}
+	return i32(st)
+}
+
 // Milliseconds until the scheduler needs to run again: 0 = now, -1 = nothing pending.
 @(export, link_name = "zl_next_deadline")
 zl_next_deadline :: proc "c" (z: ^ZL) -> i64 {
@@ -289,10 +385,8 @@ zl_next_deadline :: proc "c" (z: ^ZL) -> i64 {
 // variant by its type, a record by its field names; what is inside is the program's to trust
 // no less than its own values.
 @(private)
-boundary_mismatch :: proc(z: ^ZL, want: check.Type_Id, h: zvm.Host_Value, v: zvm.Val) -> string {
-	s := &z.session.checker.s
-	pn := check.node(s, want)
-	if pn.kind == .Var do return ""
+boundary_mismatch :: proc(want: zvm.Boundary_Param, h: zvm.Host_Value, v: zvm.Val) -> string {
+	if want.kind == .Any do return ""
 	got := ""
 	#partial switch h.tag {
 	case .Int: got = "Int"
@@ -306,16 +400,17 @@ boundary_mismatch :: proc(z: ^ZL, want: check.Type_Id, h: zvm.Host_Value, v: zvm
 	case .HostRef: got = "HostRef"
 	case .Variant: if v.tag == .Ctor do got = check.display_type_name(zvm.as_ctor(v).ctor.type_name)
 	case .Record:
-		if pn.kind != .Record do return "a record"
-		want_fields := check.row_labels(s, pn.a)
+		if want.kind != .Record do return "a record"
 		r := zvm.as_rec(v)
-		if len(want_fields) != len(r.shape.names) do return fmt.tprintf("a record with fields %v", r.shape.names)
-		for f in want_fields do if !slice.contains(r.shape.names, f) do return fmt.tprintf("a record with fields %v", r.shape.names)
+		names := make([]string, len(r.shape.names), context.temp_allocator)
+		copy(names, r.shape.names)
+		slice.sort(names)
+		if strings.join(names, ",", context.temp_allocator) != want.name do return fmt.tprintf("a record with fields %v", r.shape.names)
 		return ""
 	case: return "a value that is no longer valid (a handle from an earlier call, not retained)"
 	}
-	if pn.kind == .Record do return got
-	if pn.kind == .Con && check.display_type_name(pn.name) != got do return got
+	if want.kind == .Record do return got
+	if want.name != got do return got
 	return ""
 }
 
