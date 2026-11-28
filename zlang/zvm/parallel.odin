@@ -121,6 +121,7 @@ worker_main :: proc(t: ^thread.Thread) {
 	heap = Heap{id = sync.atomic_add(&next_heap_id, 1)}
 	vm := new(VM)
 	vm.stack_regs = 1 << 16
+	vm.worker = true
 	vm_init(vm, job.p, job.main)
 	vm.fuel = job.fuel
 	job.vm = vm

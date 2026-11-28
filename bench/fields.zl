@@ -1,0 +1,26 @@
+type Particle
+    x: Float
+    y: Float
+    vx: Float
+    vy: Float
+    mass: Float
+    charge: Float
+end
+
+fn step(ps: List<Particle>) -> List<Particle>
+    ps.map(p => { ...p, x: p.x + p.vx, y: p.y + p.vy, vy: p.vy - 0.01 * p.mass })
+end
+
+fn energy(ps: List<Particle>) -> Float
+    ps.fold(0.0, (acc, p) => acc + 0.5 * p.mass * (p.vx * p.vx + p.vy * p.vy) + p.charge)
+end
+
+fn main()
+    ps = Ref.new((0..1000).toList().map(i => Particle({ x: 0.0, y: 0.0, vx: i.toFloat(), vy: 1.0, mass: 2.0, charge: 0.1 })))
+    total = 0.0
+    for(0..300) do |_i|
+        ps.set(step(ps.get()))
+        total = total + energy(ps.get())
+    end
+    print(total.round())
+end

@@ -208,6 +208,7 @@ VM :: struct {
 	lambda_latest: map[string]^Proto, // the newest generation's lambda at each site
 	reload_hook: proc(vm: ^VM),  // called between fibers and periodically (hot reload)
 	upgrade:     bool,           // reload policy Upgrade (§11.5): move suspended fibers' frames
+	worker:      bool,           // a Parallel.map worker: shares the main VM's code, read-only
 	rec_plans:   [dynamic]Rec_Plan, // record migrations so far, for values built by draining code
 	run_depth:   int,               // nested runs (instances, migrations) inside an outer run
 	pinned:      [dynamic]Val,      // extra roots (a parallel worker's results)
@@ -1030,6 +1031,30 @@ run :: proc(vm: ^VM) -> Val {
 				regs[a] = update_record(p, as_rec(regs[base + int(ins.b)]), &p.recs[ins.c], regs[base + int(ins.b) + 1:])
 			case .GetField:
 				r := as_rec(regs[base + int(ins.b)])
+				// an inline cache per instruction: the last shape seen and its field's index, so a
+				// field read is a compare and a load (Deutsch & Schiffman's inline caches). Parallel
+				// workers share the code, so they skip it rather than race on it.
+				if !vm.worker {
+					ics := f.proto.field_ic
+					if ics == nil {
+						ics = make([]Field_IC, len(f.proto.code))
+						f.proto.field_ic = ics
+					}
+					ic := &ics[pc - 1]
+					if ic.shape == r.shape && ic.shape != nil {
+						regs[a] = r.vals[ic.idx]
+						continue
+					}
+					name := as_str(f.proto.consts[ins.c])
+					for nm, i in r.shape.names {
+						if nm == name {
+							ic^ = Field_IC{shape = r.shape, idx = i}
+							regs[a] = r.vals[i]
+							break
+						}
+					}
+					if ic.shape == r.shape do continue
+				}
 				name := as_str(f.proto.consts[ins.c])
 				v, ok := rec_get(r, name)
 				if !ok && migrate_lazily(vm, r) do v, ok = rec_get(r, name)

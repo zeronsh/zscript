@@ -104,6 +104,12 @@ Proto :: struct {
 	up_gen:    int,
 	// the program's code (spec §11.5): where its frames can be suspended, for Upgrade
 	call_sites: [dynamic]Call_Site,
+	field_ic:   []Field_IC, // GetField's inline caches, by instruction (allocated on first use)
+}
+
+Field_IC :: struct {
+	shape: ^Shape,
+	idx:   int,
 }
 
 // A call or operation a frame can be waiting on (register 151). Its identity is the callee and

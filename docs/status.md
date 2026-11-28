@@ -60,6 +60,8 @@ The spec (`spec/zlang-design.md`) describes the design. This file describes the 
 - **Inline call/return fast paths.** Calls and returns stay in the dispatch loop, which took `fib` from 0.10 s to about 0.065 s.
 - **Frontier-append lists.** `push` onto a list whose view ends at the block's used frontier appends in place, with amortised doubling; otherwise it copies. Building a list is now linear, and the higher-order benchmark went from about 0.2 s to 0.09 s.
 
+- **Inline caches for field reads.** Each `GetField` remembers the last record shape it saw and the field's index there, so a read is a compare and a load instead of a scan of the field names; parallel workers, which share the code, skip it. `bench/fields.zl` (300 steps over 1,000 six-field records) went from 0.20 s to 0.18 s.
+
 These are bootstrap numbers for the portable switch-dispatch interpreter, not the targets in §14.
 
 ## The scripting surface (spec §20)
