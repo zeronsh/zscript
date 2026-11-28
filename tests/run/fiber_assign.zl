@@ -1,0 +1,25 @@
+-- A block that suspends (spec §6.3) and assigns a variable of its enclosing scope: the fiber
+-- resumes once, so the assignments before and after the wait reach the same variable. (T0
+-- copied the block's environment when the fiber suspended, so it lost them.)
+fn main()
+    n = 0
+    [1, 2, 3].each do |x|
+        Async.sleep(1.ms())
+        n = n + x
+    end
+    print("n {n}")
+    ch = Channel.bounded(1)
+    Async.scope do
+        Async.spawn do
+            for(0..4) do |i|
+                ch.send(i * i)
+            end
+            ch.close()
+        end
+        total = 0
+        ch.each do |v|
+            total = total + v
+        end
+        print("total {total}")
+    end
+end

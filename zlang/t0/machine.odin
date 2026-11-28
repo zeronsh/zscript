@@ -1277,16 +1277,18 @@ perform_caps :: proc(m: ^Machine, st: ^State, e: ^syntax.Expr, effect, op: strin
 	go(st, cl.body, cenv, prompt.next)
 }
 
-// Freezes frames from `k` down to and including `prompt`.
+// Freezes frames from `k` down to and including `prompt`. A one-shot capture (a suspended
+// fiber) shares its environments: it resumes exactly once, so assignments made before and
+// after the suspension must reach the same variables, as the VM's fibers do (sched.odin).
 @(private)
-capture :: proc(m: ^Machine, k: ^Frame, prompt: ^Frame) -> ^Cont_V {
+capture :: proc(m: ^Machine, k: ^Frame, prompt: ^Frame, one_shot := false) -> ^Cont_V {
 	frames: [dynamic]Frame
 	for f := k; f != nil; f = f.next {
 		append(&frames, f^)
 		if f == prompt do break
 	}
 	c := new(Cont_V)
-	c.serial = u64(prompt.idx)
+	c.serial = one_shot ? max(u64) : u64(prompt.idx)
 	// snapshot young environments so later mutation by the running clause can't leak in
 	memo := make(map[^Env]^Env)
 	for &f in frames {

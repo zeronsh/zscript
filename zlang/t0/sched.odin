@@ -439,8 +439,7 @@ suspend :: proc(m: ^Machine, st: ^State, k: ^Frame, state: Fiber_State, span: di
 		fail(m, "Z0911", span, "internal: suspension outside a fiber")
 		return
 	}
-	cont := capture(m, k, root)
-	cont.serial = max(u64) // one-shot: share environments, never copy them
+	cont := capture(m, k, root, one_shot = true) // one-shot: share environments, never copy them
 	fb.cont = cont
 	fb.state = state
 	fb.blocked_at = span
