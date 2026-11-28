@@ -6,7 +6,9 @@ import "../check"
 import "../diag"
 import "../syntax"
 import "../zvm"
+import "base:runtime"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
@@ -24,12 +26,37 @@ Session :: struct {
 	modules: [dynamic]^syntax.Module,
 	user:    int,
 	json:    bool,
+	// everything parsing and checking allocate (register 165): one arena, freed whole by
+	// free_session when nothing compiled from the session outlives it (a language server's
+	// previous check of a document)
+	arena:      virtual.Arena,
+	owns_arena: bool,
+}
+
+new_session :: proc() -> ^Session {
+	s := new(Session, runtime.heap_allocator())
+	s.owns_arena = virtual.arena_init_growing(&s.arena) == nil
+	return s
+}
+
+// The session's arena, for more work whose results go when the session does.
+session_allocator :: proc(s: ^Session) -> runtime.Allocator {
+	return s.owns_arena ? virtual.arena_allocator(&s.arena) : context.allocator
+}
+
+// Frees a session and everything its load allocated. Only for a session nothing refers to any
+// more: no program compiled from it runs, no type or syntax from it is kept.
+free_session :: proc(s: ^Session) {
+	if s == nil do return
+	if check.printer_types == &s.checker.types do check.printer_types = nil
+	if s.owns_arena do virtual.arena_destroy(&s.arena)
+	free(s, runtime.heap_allocator())
 }
 
 load :: proc(path: string, json: bool) -> (^Session, bool) {
 	data, err := os.read_entire_file(path, context.allocator)
 	if err != nil {
-		s := new(Session)
+		s := new_session()
 		s.json = json
 		if json {
 			fmt.printf(`{{"error":"cannot read file","file":%q}}` + "\n", path)
@@ -48,7 +75,10 @@ load_text :: proc(path, text: string, json: bool, host_effects: []string) -> ^Se
 }
 
 load_text_extra :: proc(path, text: string, json: bool, host_effects: []string, natives: []Native_Ext) -> ^Session {
-	s := new(Session)
+	s := new_session()
+	// assigned at this procedure's scope, unconditionally: a `context` change lasts until the
+	// end of the block it is made in, and `if … do` is a block
+	context.allocator = s.owns_arena ? virtual.arena_allocator(&s.arena) : context.allocator
 	s.json = json
 	pf := diag.add_source(&s.sink, "<prelude>", PRELUDE)
 	s.sink.current = pf
@@ -93,7 +123,9 @@ load_text_extra :: proc(path, text: string, json: bool, host_effects: []string, 
 		if v, ok := os.lookup_env("ZL_DEBUG_LAZY", context.temp_allocator); ok && v == "1" do fmt.eprintf("[zl] %s: inference reached prelude code left out; checking again with all of it\n", path)
 		check.infer_everything = true
 		defer check.infer_everything = false
-		return load_text_extra(path, text, json, host_effects, natives)
+		again := load_text_extra(path, text, json, host_effects, natives)
+		free_session(s)
+		return again
 	}
 	return s
 }

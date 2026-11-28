@@ -995,6 +995,13 @@ Program :: struct {
 }
 
 check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
+	// the type store grows to about one node per 10 bytes of source checked; reserving it
+	// saves the copies (and, in a session's arena, the abandoned blocks) of doubling
+	{
+		src_bytes := 0
+		for src in c.sink.sources do src_bytes += len(src.text)
+		reserve(&c.s.nodes, 4096 + src_bytes / 10)
+	}
 	store_init(&c.s)
 	c.level = 0
 	c.user_file = user_file
@@ -1100,14 +1107,16 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 		slice.sort(ref_list[:])
 		// what a reference depends on is the same for every node of a file that mentions it
 		// (a method name reaches each of its owners), so it is computed once per file and name
-		for r in ref_list {
-			re := ref_edges_cached(c, &edge_cache, index, n.file, r)
-			if re.close >= 0 && re.close != n_index(index, n.key) do append(&n.edges, re.close)
+		found := make([]Ref_Edges, len(ref_list), context.temp_allocator)
+		self := -1
+		for r, i in ref_list {
+			found[i] = ref_edges_cached(c, &edge_cache, index, n.file, r)
+			if found[i].close >= 0 {
+				if self == -1 do self = n_index(index, n.key)
+				if found[i].close != self do append(&n.edges, found[i].close)
+			}
 		}
-		for r in ref_list {
-			re := ref_edges_cached(c, &edge_cache, index, n.file, r)
-			append(&n.edges, ..re.edges)
-		}
+		for re in found do append(&n.edges, ..re.edges)
 	}
 	key_ui_cells(c)
 	diag.phase("check: dependency graph")
@@ -1156,7 +1165,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 		if nodes[scc[0]].key in c.skipped do continue // a component is reached whole or not at all
 		infer_scc(c, nodes[:], scc[:])
 	}
-	diag.phase("check: inference")
+	diag.phasef("check: inference (%d passes, %d components)", scc_passes, len(sccs))
 	// what inference resolved must all have been inferred: otherwise the roots missed a way in
 	// (a rewrite into a prelude function, say), and the driver checks again with everything
 	if len(c.skipped) > 0 && !c.lazy_miss {
@@ -1571,7 +1580,7 @@ collect_expr :: proc(e: ^syntax.Expr, refs: ^map[string]bool, bound: ^map[string
 		// references that method exactly
 		if id, ok := v.object.v.(syntax.Ident_E); ok && !(id.name in b^) {
 			refs[v.name] = true
-			if len(id.name) > 0 && id.name[0] >= 'A' && id.name[0] <= 'Z' do refs[fmt.tprintf("%s.%s", id.name, v.name)] = true
+			if len(id.name) > 0 && id.name[0] >= 'A' && id.name[0] <= 'Z' do refs[strings.concatenate({id.name, ".", v.name}, context.temp_allocator)] = true
 		}
 	case syntax.Index_E:
 		collect_expr(v.object, refs, b)
@@ -1582,7 +1591,7 @@ collect_expr :: proc(e: ^syntax.Expr, refs: ^map[string]bool, bound: ^map[string
 			collect_expr(f.object, refs, b)
 			// a method call may resolve to any `T.name` (or to the global `name`, UFCS); a
 			// plain call `name(x)` never reaches a method, so it gets no such edges
-			refs[fmt.tprintf(".%s", f.name)] = true
+			refs[strings.concatenate({".", f.name}, context.temp_allocator)] = true
 			// and to whatever the checker rewrites it into (`append` → `push`,
 			// `strings.Split(s, ",")` → `s.split(",")`, `Response.json(…)` → `ofJson`): those
 			// targets must be inferred first like any other callee
@@ -1610,7 +1619,7 @@ collect_expr :: proc(e: ^syntax.Expr, refs: ^map[string]bool, bound: ^map[string
 		collect_expr(v.lhs, refs, b)
 		collect_expr(v.rhs, refs, b)
 		// arithmetic may call a type's operator method (`T.add`, spec §3.8)
-		if m := operator_method(v.op, false); m != "" do refs[fmt.tprintf(".%s", m)] = true
+		if m := operator_method_ref(v.op); m != "" do refs[m] = true
 	case syntax.Unary_E:
 		collect_expr(v.operand, refs, b)
 		if v.op == .Minus do refs[".neg"] = true
@@ -1696,6 +1705,7 @@ infer_scc :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int, refining := false)
 		clear(&c.ambiguous)
 		c.cast_waiting = false
 		infer_scc_pass(c, nodes, scc)
+		scc_passes += 1
 		learned := false
 		for a in c.ambiguous {
 			n := node(&c.s, a.receiver)
@@ -2143,6 +2153,10 @@ last_expr_span :: proc(e: ^syntax.Expr) -> Span {
 // Set by `zl internal prelude-graph`: infer every declaration, reachable or not (register 161).
 infer_everything: bool
 
+// Passes over components (ZL_TIMINGS): one each, plus the reruns after a method hint or a rewrite.
+@(private)
+scc_passes: int
+
 // ---------------------------------------------------------------- holes
 
 @(private)
@@ -2435,6 +2449,18 @@ has_label :: proc(c: ^Checker, fty: Type_Id, label: string) -> bool {
 }
 
 // ---------------------------------------------------------------- operators as abilities (spec §3.8)
+
+// operator_method's name as a method reference (`.add`), without building the string.
+operator_method_ref :: proc(op: syntax.Tok) -> string {
+	#partial switch op {
+	case .Plus:    return ".add"
+	case .Minus:   return ".sub"
+	case .Star:    return ".mul"
+	case .Slash:   return ".div"
+	case .Percent: return ".rem"
+	}
+	return ""
+}
 
 // The method an arithmetic operator calls on a type other than `Int` and `Float`.
 operator_method :: proc(op: syntax.Tok, unary: bool) -> string {

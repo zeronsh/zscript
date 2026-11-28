@@ -11,7 +11,6 @@ import "../syntax"
 import "../t0"
 import "../zvm"
 import "core:fmt"
-import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
@@ -221,25 +220,31 @@ execute :: proc(s: ^Session, body: ^syntax.Expr, fuel: i64) -> Run_Result {
 
 Session :: driver.Session
 
+// Every exit of the CLI: a profile being taken (ZL_PROF) is written first, since the process
+// ends with the exit system call directly.
+zl_exit :: proc(code: int) -> ! {
+	selfprof_stop()
+	os.exit(code)
+}
+
 main :: proc() {
-	// One growing arena for the whole process: the compiler and the T0 evaluator allocate
-	// freely and release everything at exit (spec §7.6: bulk release, no per-object frees).
-	arena: virtual.Arena
-	if virtual.arena_init_growing(&arena) == nil {
-		context.allocator = virtual.arena_allocator(&arena)
-	}
+	selfprof_start() // `ZL_PROF=out.txt`: a flat profile of zl itself (selfprof_linux.odin)
+	// Memory: what the compiler allocates for a program belongs to its session, one arena
+	// freed whole (driver.free_session, register 165); the VM's values belong to its collector,
+	// and the rest uses the heap. (An arena for the whole process was set here, inside an `if`,
+	// so it lasted only until that block's end and was never in effect.)
 	driver.install_eval_hooks() // `Eval.compile` needs the compiler (spec §20.4)
 	// an executable built with `zl build --exe` carries its program
-	if image, ok := embedded_image(); ok do os.exit(run_embedded(image))
+	if image, ok := embedded_image(); ok do zl_exit(run_embedded(image))
 	args := os.args[1:]
 	if len(args) == 0 {
 		fmt.print(USAGE)
-		os.exit(2)
+		zl_exit(2)
 	}
 	// `#!/usr/bin/env zl` at the top of a `.zbc` image: `zl app.zbc args…` runs it
 	if strings.has_suffix(args[0], ".zbc") {
 		zvm.program_args = args[1:]
-		os.exit(run_zbc(args[0], false, -1))
+		zl_exit(run_zbc(args[0], false, -1))
 	}
 	// zl's own flags end at `--`: what follows belongs to the program (its own `--json`, …)
 	own := args
@@ -361,47 +366,47 @@ main :: proc() {
 	}
 	switch args[0] {
 	case "run":
-		os.exit(cmd_run(positional[:], json, fuel))
+		zl_exit(cmd_run(positional[:], json, fuel))
 	case "dev":
 		// run with live reload: edit the file while it runs; state is preserved
 		if len(positional) > 0 do dev_path = positional[0]
-		os.exit(cmd_run(positional[:], json, fuel))
+		zl_exit(cmd_run(positional[:], json, fuel))
 	case "check":
-		os.exit(cmd_check(positional[:], json))
+		zl_exit(cmd_check(positional[:], json))
 	case "sig":
-		os.exit(cmd_sig(positional[:], json))
+		zl_exit(cmd_sig(positional[:], json))
 	case "test":
-		os.exit(cmd_test(positional[:], json))
+		zl_exit(cmd_test(positional[:], json))
 	case "type":
-		os.exit(cmd_type(positional[:], json))
+		zl_exit(cmd_type(positional[:], json))
 	case "explain":
-		os.exit(cmd_explain(positional[:]))
+		zl_exit(cmd_explain(positional[:]))
 	case "codes":
-		os.exit(cmd_codes(json))
+		zl_exit(cmd_codes(json))
 	case "diff":
-		os.exit(cmd_diff(positional[:], json))
+		zl_exit(cmd_diff(positional[:], json))
 	case "mcp":
-		os.exit(cmd_mcp())
+		zl_exit(cmd_mcp())
 	case "repl":
-		os.exit(cmd_repl(json))
+		zl_exit(cmd_repl(json))
 	case "add":
-		os.exit(cmd_add(positional[:]))
+		zl_exit(cmd_add(positional[:]))
 	case "fetch":
-		os.exit(cmd_fetch())
+		zl_exit(cmd_fetch())
 	case "key":
-		os.exit(cmd_key(positional[:]))
+		zl_exit(cmd_key(positional[:]))
 	case "sign":
-		os.exit(cmd_sign(positional[:]))
+		zl_exit(cmd_sign(positional[:]))
 	case "lsp":
-		os.exit(cmd_lsp())
+		zl_exit(cmd_lsp())
 	case "fix":
-		os.exit(cmd_fix(positional[:], json))
+		zl_exit(cmd_fix(positional[:], json))
 	case "build":
-		os.exit(cmd_build(positional[:], out_path))
+		zl_exit(cmd_build(positional[:], out_path))
 	case "dis":
-		os.exit(cmd_dis(positional[:]))
+		zl_exit(cmd_dis(positional[:]))
 	case "fmt":
-		os.exit(cmd_fmt(positional[:], slice.contains(args, "--check"), slice.contains(args, "--stdout")))
+		zl_exit(cmd_fmt(positional[:], slice.contains(args, "--check"), slice.contains(args, "--stdout")))
 	case "idioms":
 		fmt.print(IDIOMS)
 	case "internal":
@@ -409,28 +414,28 @@ main :: proc() {
 		if len(positional) >= 1 && positional[0] == "prelude-graph" {
 			check.infer_everything = true
 			s := driver.load_text("<graph>", "fn main()\n    ()\nend\n", false, nil)
-			if s.sink.error_count > 0 {print_diags(s); os.exit(1)}
+			if s.sink.error_count > 0 {print_diags(s); zl_exit(1)}
 			fmt.print(check.prelude_graph_source(&s.checker))
-			os.exit(0)
+			zl_exit(0)
 		}
 		if len(positional) >= 1 && positional[0] == "prelude-graph-current" {
 			ok := check.PRELUDE_GRAPH_HASH == check.prelude_text_hash(driver.PRELUDE)
 			fmt.println(ok ? "current" : "stale: run tools/gen_prelude_graph.sh")
-			os.exit(ok ? 0 : 1)
+			zl_exit(ok ? 0 : 1)
 		}
 		if len(positional) >= 1 && positional[0] == "prelude-bodies" {
 			// every deferred prelude body (register 163) parses to what an eager parse gives
-			os.exit(check_prelude_bodies())
+			zl_exit(check_prelude_bodies())
 		}
 		fmt.eprintln("usage: zl internal prelude-graph | prelude-graph-current | prelude-bodies")
-		os.exit(2)
+		zl_exit(2)
 	case "version", "--version":
 		fmt.println("zl", VERSION)
 	case "help", "--help", "-h":
 		fmt.print(USAGE)
 	case:
 		fmt.eprintf("unknown command `%s`\n\n%s", args[0], USAGE)
-		os.exit(2)
+		zl_exit(2)
 	}
 }
 

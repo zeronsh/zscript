@@ -86,24 +86,31 @@ lsp_handle :: proc(ls: ^Lsp, body: string) -> bool {
 		return false
 	case "textDocument/didOpen":
 		td, _ := params["textDocument"].(json.Object)
-		uri := strings.clone(get_str(td, "uri"))
-		ls.docs[uri] = strings.clone(get_str(td, "text"))
+		uri := get_str(td, "uri")
+		lsp_set_text(ls, uri, get_str(td, "text"))
 		lsp_check(ls, uri)
 	case "textDocument/didChange":
 		td, _ := params["textDocument"].(json.Object)
 		uri := get_str(td, "uri")
 		if changes, isa := params["contentChanges"].(json.Array); isa && len(changes) > 0 {
 			if last, iso := changes[len(changes) - 1].(json.Object); iso {
-				key := strings.clone(uri)
-				ls.docs[key] = strings.clone(get_str(last, "text"))
-				lsp_check(ls, key)
+				lsp_set_text(ls, uri, get_str(last, "text"))
+				lsp_check(ls, uri)
 			}
 		}
 	case "textDocument/didSave":
 	case "textDocument/didClose":
 		td, _ := params["textDocument"].(json.Object)
-		delete_key(&ls.docs, get_str(td, "uri"))
-		delete_key(&ls.sessions, get_str(td, "uri"))
+		uri := get_str(td, "uri")
+		if old, had := ls.sessions[uri]; had {
+			driver.free_session(old)
+			delete_key(&ls.sessions, uri)
+		}
+		if key, text, had := lsp_doc(ls, uri); had {
+			delete_key(&ls.docs, uri)
+			delete(text)
+			delete(key)
+		}
 	case "textDocument/hover":
 		lsp_reply(ls, id, lsp_hover(ls, params))
 	case "textDocument/definition":
@@ -122,6 +129,23 @@ lsp_handle :: proc(ls: ^Lsp, body: string) -> bool {
 	return true
 }
 
+// A document's stored key (owned by the server) and text.
+@(private)
+lsp_doc :: proc(ls: ^Lsp, uri: string) -> (key: string, text: string, ok: bool) {
+	for k, t in ls.docs do if k == uri do return k, t, true
+	return "", "", false
+}
+
+// Replaces a document's text; the key is cloned once, when the document opens, and the old
+// text is freed (the session that read it is replaced right after, by lsp_check).
+@(private)
+lsp_set_text :: proc(ls: ^Lsp, uri: string, text: string) {
+	key, old, had := lsp_doc(ls, uri)
+	if !had do key = strings.clone(uri)
+	ls.docs[key] = strings.clone(text)
+	if had do delete(old)
+}
+
 @(private)
 uri_path :: proc(uri: string) -> string {
 	return strings.has_prefix(uri, "file://") ? uri[len("file://"):] : uri
@@ -131,7 +155,11 @@ uri_path :: proc(uri: string) -> string {
 @(private)
 lsp_check :: proc(ls: ^Lsp, uri: string) {
 	s := driver.load_text(uri_path(uri), ls.docs[uri], true, nil)
-	ls.sessions[uri] = s
+	// the previous check of this document goes, whole (register 165): nothing compiled from
+	// it runs, and requests only ever read the latest
+	if old, had := ls.sessions[uri]; had do driver.free_session(old)
+	key, _, _ := lsp_doc(ls, uri)
+	ls.sessions[key] = s
 	src := &s.sink.sources[s.user]
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":`)

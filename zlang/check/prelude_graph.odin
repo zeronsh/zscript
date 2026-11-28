@@ -1,5 +1,6 @@
 package check
 
+import "base:runtime"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
@@ -33,11 +34,13 @@ prelude_graph_edges :: proc(c: ^Checker, key: string) -> (edges: []string, ok: b
 	if !graph_loaded {
 		graph_loaded = true
 		if len(c.sink.sources) > 0 && PRELUDE_GRAPH_HASH != 0 && prelude_text_hash(c.sink.sources[0].text) == PRELUDE_GRAPH_HASH {
-			graph_edges = make(map[string][]string, 1024)
-			for line in strings.split_lines(PRELUDE_GRAPH) {
+			// the process's, not the session's: sessions are freed (register 165)
+			heap := runtime.heap_allocator()
+			graph_edges = make(map[string][]string, 1024, heap)
+			for line in strings.split_lines(PRELUDE_GRAPH, heap) {
 				bar := strings.index_byte(line, '|')
 				if bar < 0 do continue
-				deps := strings.fields(line[bar + 1:])
+				deps := strings.fields(line[bar + 1:], heap)
 				graph_edges[line[:bar]] = deps
 			}
 		}

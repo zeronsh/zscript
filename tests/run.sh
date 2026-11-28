@@ -49,6 +49,8 @@ for f in examples/*.zl; do
 done
 # the language server answers a scripted session (spec §13.7)
 if python3 tests/lsp_session.py >/dev/null 2>&1; then pass=$((pass+1)); echo "PASS zl lsp session"; else fail=$((fail+1)); echo "FAIL zl lsp session"; fi
+# a language server's memory stays flat while a document is edited (register 165)
+if out=$(python3 tests/lsp_memory.py 2>&1); then pass=$((pass+1)); echo "PASS zl lsp memory flat"; else fail=$((fail+1)); echo "FAIL zl lsp memory: $out"; fi
 # record/replay (spec §6.6): a run's host inputs are recorded with --trace and fed back with
 # --replay, which must reproduce the output exactly
 # (child processes too: their output, and when each fiber waited and resumed)
