@@ -79,3 +79,20 @@ prelude_graph_source :: proc(c: ^Checker) -> string {
 	strings.write_string(&b, "`\n")
 	return strings.to_string(b)
 }
+
+// The program's declarations that refer to `key` (calls, values, methods as resolved), for
+// `zl diff`: what an interface change asks to review (spec §13.7).
+dependents :: proc(c: ^Checker, key: string) -> [dynamic]string {
+	out := make([dynamic]string)
+	keys := make([dynamic]string, context.temp_allocator)
+	for k, g in c.globals do if g.file != 0 && (g.kind == .Fn || g.kind == .Val) && k != key do append(&keys, k)
+	slice.sort(keys[:])
+	for k in keys {
+		g := c.globals[k]
+		targets := make(map[string]bool, 8, context.temp_allocator)
+		if g.kind == .Fn && g.fn_decl != nil do resolved_refs(g.fn_decl.body, &targets)
+		if g.kind == .Val && g.val != nil do resolved_refs(g.val.value, &targets)
+		if key in targets do append(&out, k)
+	}
+	return out
+}

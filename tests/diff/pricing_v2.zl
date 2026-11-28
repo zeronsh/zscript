@@ -1,0 +1,16 @@
+fn price(n: Int) -> Float
+    n.toFloat() * 2.5
+end
+
+fn total(xs: List<Int>) -> Int
+    xs.map(price).sum().round()
+end
+
+fn report(xs: List<Int>) -> String
+    Stderr.print("reporting")
+    "total {total(xs)}"
+end
+
+fn main()
+    print(report([1, 2]))
+end

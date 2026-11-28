@@ -322,6 +322,9 @@ if grep -q '"replace":"u.name"' <<<"$hf" && ! grep -q 'describe :' <<<"$hf"; the
 # the prelude's precomputed call graph (register 160) matches the prelude: after editing
 # std/prelude.zl, run tools/gen_prelude_graph.sh (a stale one is ignored, and checks are slower)
 if $ZL internal prelude-graph-current >/dev/null 2>&1; then pass=$((pass+1)); echo "PASS prelude graph current"; else fail=$((fail+1)); echo "FAIL prelude graph stale: run tools/gen_prelude_graph.sh"; fi
+# `zl diff` (spec §13.7): interface and authority changes between versions, with the users of
+# each changed declaration to review
+if [[ "$($ZL diff tests/diff/pricing_v1.zl tests/diff/pricing_v2.zl)" == "$(cat tests/diff/pricing.expected)" ]] && $ZL diff tests/diff/pricing_v1.zl tests/diff/pricing_v2.zl --json | grep -q '"dependents":\["total"\]'; then pass=$((pass+1)); echo "PASS zl diff"; else fail=$((fail+1)); echo "FAIL zl diff"; diff <($ZL diff tests/diff/pricing_v1.zl tests/diff/pricing_v2.zl) tests/diff/pricing.expected | head; fi
 # signatures (spec §13): `zl sig` against golden files, what agents read to learn a program
 for f in tests/sig/*.zl; do
   if [[ "$($ZL sig "$f")" == "$(cat "${f%.zl}.sig")" ]]; then pass=$((pass+1)); echo "PASS $f (sig)"; else fail=$((fail+1)); echo "FAIL $f (sig)"; diff <($ZL sig "$f") "${f%.zl}.sig" | head; fi

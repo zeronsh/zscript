@@ -1,0 +1,15 @@
+fn price(n: Int) -> Int
+    n * 2
+end
+
+fn total(xs: List<Int>) -> Int
+    xs.map(price).sum()
+end
+
+fn report(xs: List<Int>) -> String
+    "total {total(xs)}"
+end
+
+fn main()
+    print(report([1, 2]))
+end

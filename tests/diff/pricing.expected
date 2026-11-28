@@ -1,0 +1,15 @@
+~ fn price
+    before: (Int) -> Int
+    after:  (Int) -> Float
+    review its users: total
+~ fn report
+    before: (List<Int>) -> String
+    after:  (List<Int>) -> String ! {Stderr}
+    AUTHORITY GAINED: Stderr
+    review its users: main
+~ fn main
+    before: () -> Unit ! {Console}
+    after:  () -> Unit ! {Console, Stderr}
+    AUTHORITY GAINED: Stderr
+
+2 effect(s) gained: review what new authority this change grants

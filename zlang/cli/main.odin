@@ -1219,6 +1219,7 @@ cmd_diff :: proc(args: []string, json: bool) -> int {
 	Change :: struct {
 		kind, name, what, before, after: string,
 		gained, lost: [dynamic]string,
+		users:        [dynamic]string, // declarations that refer to it: what to review (§13.7)
 	}
 	changes: [dynamic]Change
 	for n in news {
@@ -1238,6 +1239,13 @@ cmd_diff :: proc(args: []string, json: bool) -> int {
 	for o in olds {
 		if _, still := find(news[:], o.kind, o.name); !still {
 			append(&changes, Change{kind = o.kind, name = o.name, what = "removed", before = o.type_s})
+		}
+	}
+	for &ch in changes {
+		if ch.kind != "fn" && ch.kind != "val" do continue
+		switch ch.what {
+		case "changed": ch.users = check.dependents(&sn.checker, ch.name)
+		case "removed": ch.users = check.dependents(&so.checker, ch.name)
 		}
 	}
 	gained_total := 0
@@ -1264,6 +1272,11 @@ cmd_diff :: proc(args: []string, json: bool) -> int {
 				if j > 0 do strings.write_byte(&b, ',')
 				diag.json_string(&b, e)
 			}
+			strings.write_string(&b, `],"dependents":[`)
+			for u, j in ch.users {
+				if j > 0 do strings.write_byte(&b, ',')
+				diag.json_string(&b, u)
+			}
 			strings.write_string(&b, "]}")
 		}
 		fmt.sbprintf(&b, `],"authority_gained":%d,"new_errors":%d}}`, gained_total, sn.sink.error_count)
@@ -1282,6 +1295,7 @@ cmd_diff :: proc(args: []string, json: bool) -> int {
 		}
 		if len(ch.gained) > 0 do fmt.printf("    AUTHORITY GAINED: %s\n", strings.join(ch.gained[:], ", ", context.temp_allocator))
 		if len(ch.lost) > 0 do fmt.printf("    authority dropped: %s\n", strings.join(ch.lost[:], ", ", context.temp_allocator))
+		if len(ch.users) > 0 do fmt.printf("    review its users: %s\n", strings.join(ch.users[:], ", ", context.temp_allocator))
 	}
 	if gained_total > 0 do fmt.printf("\n%d effect(s) gained: review what new authority this change grants\n", gained_total)
 	return 0
