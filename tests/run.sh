@@ -94,6 +94,10 @@ if [[ -x bin/embed_image ]]; then
   idir=$(mktemp -d)
   $ZL build examples/embed/image/plugin.zl -o "$idir/v1.zbc" >/dev/null && $ZL build examples/embed/image/plugin_v2.zl -o "$idir/v2.zbc" >/dev/null
   if [[ "$(bin/embed_image "$idir/v1.zbc" "$idir/v2.zbc")" == "$(cat examples/embed/image.out)" ]]; then pass=$((pass+1)); echo "PASS embed images (zl_load_image)"; else fail=$((fail+1)); echo "FAIL embed images"; diff <(bin/embed_image "$idir/v1.zbc" "$idir/v2.zbc") examples/embed/image.out | head; fi
+  # the same host linked against libzlrt, the runtime without the compiler (register 150)
+  if [[ -x bin/embed_image_rt ]]; then
+    if [[ "$(bin/embed_image_rt "$idir/v1.zbc" "$idir/v2.zbc")" == "$(cat examples/embed/image.out)" ]] && [[ "$(bin/embed_rt_only)" == "$(cat examples/embed/rt_only.out)" ]]; then pass=$((pass+1)); echo "PASS embed images on libzlrt"; else fail=$((fail+1)); echo "FAIL embed images on libzlrt"; fi
+  fi
   rm -rf "$idir"
 fi
 if [[ -x bin/embed_isolates ]]; then

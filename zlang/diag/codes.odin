@@ -552,6 +552,10 @@ checks the kind at every access, so nothing was read as the wrong kind, and the
 program stopped. Rebuild the image from source with zl build:
 
     zl build app.zl -o app.zbc`},
+	{"Z0952", "this library loads images only", `libzlrt is the runtime without the compiler: it loads programs compiled ahead
+of time, not source. Build an image and load that, or link libzl, which compiles:
+
+    zl build app.zl -o app.zbc      -- then zl_load_image(vm, data, n)`},
 	{"Z0960", "reload refused: live state", `A reload changed a type in a way that would silently destroy or misread values
 the running program still holds (spec §11.4). Nothing was published; the running
 version continues. Automatic: fields added with a default or an Option type, and new
