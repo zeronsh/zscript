@@ -147,7 +147,7 @@ class Gen:
         pad = '    ' * indent
         out = []
         for _ in range(r.randint(2, 6)):
-            c = r.randint(0, 6)
+            c = r.randint(0, 8)
             if c <= 1:
                 name = self.fresh()
                 ty = r.choice(['Int', 'Int', 'Bool', 'List'])
@@ -189,6 +189,38 @@ class Gen:
                 self.scope.pop()
                 out.append(f'{pad}fn {fname}({p}) {indent_expr(body, pad)} end')
                 out.append(f'{pad}print({fname}({self.int_e(1)}))')
+            elif c == 7:
+                # a loop whose block suspends between reading and assigning an outer variable
+                lst = self.var('List') or '[1, 2, 3]'
+                s_ = self.fresh('w')
+                wait = r.choice(['Async.yield()', 'Async.sleep(0.ms())', 'Async.sleep(1.ms())'])
+                out.append(f'{pad}{s_} = {self.small()}')
+                out.append(f'{pad}{lst}.each do |e|')
+                out.append(f'{pad}    {s_} = {s_} + e')
+                out.append(f'{pad}    {wait}')
+                out.append(f'{pad}    {s_} = {s_} * 2 % 1000')
+                out.append(f'{pad}end')
+                out.append(f'{pad}print({s_})')
+                self.scope.append((s_, 'Int'))
+            elif c == 8:
+                # fibers interleaving updates of a shared Ref under the deterministic scheduler
+                ref, a, b = self.fresh('r'), self.fresh('fa'), self.fresh('fb')
+                out.append(f'{pad}{ref} = Ref.new({self.small()})')
+                out.append(f'{pad}Async.scope do')
+                out.append(f'{pad}    {a} = Async.spawn do')
+                out.append(f'{pad}        for(0..{r.randint(1, 4)}) do |i|')
+                out.append(f'{pad}            {ref}.set({ref}.get() + i)')
+                out.append(f'{pad}            Async.yield()')
+                out.append(f'{pad}        end')
+                out.append(f'{pad}    end')
+                out.append(f'{pad}    {b} = Async.spawn do')
+                out.append(f'{pad}        Async.sleep({r.randint(0, 2)}.ms())')
+                out.append(f'{pad}        {ref}.set({ref}.get() * 3)')
+                out.append(f'{pad}    end')
+                out.append(f'{pad}    Async.join({a})')
+                out.append(f'{pad}    Async.join({b})')
+                out.append(f'{pad}end')
+                out.append(f'{pad}print({ref}.get())')
             else:
                 out.append(f'{pad}print({indent_expr(self.int_e(d), pad)})')
         return out
