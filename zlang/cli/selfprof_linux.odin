@@ -137,3 +137,4 @@ when ODIN_ARCH == .amd64 {
 	selfprof_start :: proc() {}
 	selfprof_stop :: proc() {}
 }
+

@@ -170,6 +170,14 @@ execute :: proc(s: ^Session, body: ^syntax.Expr, fuel: i64) -> Run_Result {
 		if n, isi := v.(i64); isi && body == nil do status = int(n)
 		return Run_Result{out = strings.to_string(m.out), steps = m.steps, defect = m.defect, ok = ok, status = status}
 	}
+	if s.program == nil && body == nil {
+		// a program run: detached from its session, which shrinks to its sources and
+		// diagnostics, so a long run doesn't hold the parsed and typed program (register 165)
+		if p, _, _ := driver.compile_detached(s, nil); p != nil {
+			s.program = p
+			driver.shrink_session(s)
+		}
+	}
 	if s.program == nil do s.program = zvm.compile_program(&s.checker, s.modules[:], s.checker.file_prefix)
 	vm := new(zvm.VM)
 	zvm.vm_init(vm, s.program)

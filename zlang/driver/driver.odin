@@ -57,6 +57,56 @@ compile_detached :: proc(s: ^Session, prev: ^zvm.Program) -> (p: ^zvm.Program, f
 	return zvm.deserialize(image)
 }
 
+// Keeps only what a running program still needs from its session, its sink (sources, for
+// defect locations, and diagnostics), copied to the heap, and frees the rest (register 165):
+// a long VM run doesn't hold the parsed and typed program. Call it once the program is
+// detached (compile_detached); afterwards only `s.sink`, `s.user`, `s.json` and `s.program`
+// may be used.
+shrink_session :: proc(s: ^Session) {
+	if !s.owns_arena do return
+	h := runtime.heap_allocator()
+	kept := diag.Sink{error_count = s.sink.error_count, current = s.sink.current}
+	kept.sources = make([dynamic]diag.Source, 0, len(s.sink.sources), h)
+	for src in s.sink.sources {
+		c := diag.Source{path = strings.clone(src.path, h)}
+		// the prelude's text is the binary's own
+		c.text = raw_data(src.text) == raw_data(PRELUDE) ? src.text : strings.clone(src.text, h)
+		c.line_starts = make([dynamic]u32, len(src.line_starts), h)
+		copy(c.line_starts[:], src.line_starts[:])
+		append(&kept.sources, c)
+	}
+	kept.diags = make([dynamic]diag.Diagnostic, 0, len(s.sink.diags), h)
+	for d in s.sink.diags {
+		c := d
+		c.code = strings.clone(d.code, h)
+		c.message = strings.clone(d.message, h)
+		c.help = strings.clone(d.help, h)
+		c.labels = make([dynamic]diag.Label, 0, len(d.labels), h)
+		for l in d.labels {
+			cl := l
+			cl.message = strings.clone(l.message, h)
+			append(&c.labels, cl)
+		}
+		c.notes = make([dynamic]string, 0, len(d.notes), h)
+		for n in d.notes do append(&c.notes, strings.clone(n, h))
+		c.fixes = make([dynamic]diag.Fix, 0, len(d.fixes), h)
+		for f in d.fixes {
+			cf := diag.Fix{title = strings.clone(f.title, h), applicability = f.applicability}
+			cf.edits = make([dynamic]diag.Edit, 0, len(f.edits), h)
+			for e in f.edits do append(&cf.edits, diag.Edit{span = e.span, replace = strings.clone(e.replace, h)})
+			append(&c.fixes, cf)
+		}
+		append(&kept.diags, c)
+	}
+	if check.printer_types == &s.checker.types do check.printer_types = nil
+	virtual.arena_destroy(&s.arena)
+	s.owns_arena = false
+	s.sink = kept
+	s.checker = {}
+	s.modules = nil
+	s.user_module = nil
+}
+
 // The session's arena, for more work whose results go when the session does.
 session_allocator :: proc(s: ^Session) -> runtime.Allocator {
 	return s.owns_arena ? virtual.arena_allocator(&s.arena) : context.allocator
