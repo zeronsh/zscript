@@ -1,0 +1,19 @@
+-- Unwrapping a `distinct` type (spec §3.7): `value()` is synthesized for each one; a match on
+-- its constructor works too. (`x.0`, `x.value`, `x.raw` are diagnosed with this fix.)
+type Meters = distinct Float
+
+type UserId = distinct String
+
+fn label(u: UserId) -> String
+    "user {u.value()}"
+end
+
+fn main()
+    m = Meters(2.5) + Meters(1.0)
+    print(m.value() * 2.0)
+    print(label(UserId("u-42")))
+    raw = match m with
+        Meters(x) then x
+    end
+    print(raw)
+end

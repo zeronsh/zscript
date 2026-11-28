@@ -2325,19 +2325,35 @@ operator_call :: proc(c: ^Checker, nc: Num_C, t: Type_Id, name: string) -> bool 
 // `type Meters = distinct Float` keeps its base type's arithmetic (spec §3.7): `Meters.add`
 // and the other operator methods are written for it, unless the program wrote its own.
 synthesize_distinct_ops :: proc(c: ^Checker, m: ^syntax.Module) {
+	has :: proc(m: ^syntax.Module, owner, name: string) -> bool {
+		for it in m.items {
+			if fd, isf := it.(^syntax.Fn_Decl); isf && fd.owner == owner && fd.name == name do return true
+		}
+		return false
+	}
+	add_synth :: proc(c: ^Checker, m: ^syntax.Module, td: ^syntax.Type_Decl, src: string) {
+		// spans of synthesized code point at the type declaration
+		sub := syntax.parse_module(strings.clone(src), c.sink, m.file)
+		for it in sub.items {
+			if fd, isf := it.(^syntax.Fn_Decl); isf {
+				fd.span = td.span
+				fd.name_span = td.span
+				reset_spans(fd.body, td.span)
+				append(&m.items, fd)
+			}
+		}
+	}
 	n := len(m.items)
 	for i in 0 ..< n {
 		td, ok := m.items[i].(^syntax.Type_Decl)
 		if !ok || len(td.ctors) != 1 || td.ctors[0].name != td.name || len(td.ctors[0].fields) != 1 || len(td.params) > 0 do continue
+		T := td.name
+		if td.is_distinct && m.file != 0 && !has(m, T, "value") {
+			// `m.value()`: the wrapped value, the one unwrapping every distinct type has
+			add_synth(c, m, td, fmt.tprintf("fn %s.value(a: %s)\n    match a with\n        %s(x) then x\n    end\nend\n", T, T, T))
+		}
 		base, isn := td.ctors[0].fields[0].v.(syntax.Named_T)
 		if !isn || (base.name != "Int" && base.name != "Float") do continue
-		has :: proc(m: ^syntax.Module, owner, name: string) -> bool {
-			for it in m.items {
-				if fd, isf := it.(^syntax.Fn_Decl); isf && fd.owner == owner && fd.name == name do return true
-			}
-			return false
-		}
-		T := td.name
 		// `Time` and `Instant` are points, not quantities: their difference is a `Duration`
 		// (`b.since(a)`) and a point moves by one (`t.add(d)`); adding two of them means nothing
 		if m.file == 0 && (T == "Time" || T == "Instant") do continue
@@ -2350,17 +2366,7 @@ synthesize_distinct_ops :: proc(c: ^Checker, m: ^syntax.Module) {
 		if !has(m, T, "neg") {
 			src = fmt.tprintf("%sfn %s.neg(a: %s) -> %s\n    match a with\n        %s(x) then %s(-x)\n    end\nend\n", src, T, T, T, T, T)
 		}
-		if src == "" do continue
-		// spans of synthesized code point at the type declaration
-		sub := syntax.parse_module(strings.clone(src), c.sink, m.file)
-		for it in sub.items {
-			if fd, isf := it.(^syntax.Fn_Decl); isf {
-				fd.span = td.span
-				fd.name_span = td.span
-				reset_spans(fd.body, td.span)
-				append(&m.items, fd)
-			}
-		}
+		if src != "" do add_synth(c, m, td, src)
 	}
 }
 

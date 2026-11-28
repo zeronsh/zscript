@@ -439,7 +439,15 @@ field_type :: proc(c: ^Checker, obj: Type_Id, name: string, span: Span) -> Type_
 	}
 	if on.kind == .Con {
 		n: Namer
-		d := err(c, "Z0208", span, "type `%s` has no field `%s`", type_string(s, obj, &n), name)
+		shown := is_tuple_field(name) ? name[1:] : name // `.0`, as written
+		d := err(c, "Z0208", span, "type `%s` has no field `%s`", type_string(s, obj, &n), shown)
+		if ti, isd := c.types[on.name]; isd && ti.decl != nil && ti.decl.is_distinct {
+			// `m.value`, `m.0`, `m.raw` (Swift, Rust, Python): a distinct value is unwrapped
+			// with `value()`
+			diag.with_help(d, "a `distinct` value is unwrapped with `value()`: `x.value()`")
+			diag.with_fix(d, "use `.value()`", span, "value()", .Machine)
+			return s.t_error
+		}
 		if zl, ok := foreign_method(c, on.name, name); ok {
 			// `xs.length`: a property elsewhere, a method here
 			diag.with_fix(d, fmt.tprintf("use `.%s()`", zl), span, fmt.tprintf("%s()", zl), .Machine)

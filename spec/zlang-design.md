@@ -605,7 +605,7 @@ A constructor's identity is `Type.Ctor`, so two modules may each declare `Timeou
 type UserId = distinct Int
 ```
 
-A `distinct` type has a zero-cost representation, no implicit conversion, and its own ability instances.
+A `distinct` type has a zero-cost representation, no implicit conversion, and its own ability instances. `UserId(5)` builds one; `id.value()` (synthesized for every distinct type) or a match on `UserId(n)` unwraps it, and `id.0`, `id.value`, `id.raw` are diagnosed with that fix. A distinct number keeps its base type's arithmetic.
 
 ## 3.8 Abilities
 

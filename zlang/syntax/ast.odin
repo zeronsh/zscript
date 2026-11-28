@@ -377,6 +377,7 @@ Type_Decl :: struct {
 	is_record: bool,
 	sigs:      [dynamic]Ability_Sig, // an ability (§3.8): a type whose body is only signatures
 	alias:     ^Type_Expr,       // `type X = T`
+	is_distinct: bool,           // `type X = distinct T`: one constructor `X(T)`, and `x.value()`
 	doc:       string,
 }
 

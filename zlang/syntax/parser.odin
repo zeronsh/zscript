@@ -691,6 +691,7 @@ parse_type_decl :: proc(p: ^Parser) -> ^Type_Decl {
 		if at(p, .Ident) && text(p, peek(p)) == "distinct" {
 			// `type UserId = distinct Int`: a nominal wrapper, built with UserId(5), unwrapped by matching
 			advance(p)
+			td.is_distinct = true
 			cd := Ctor_Decl{name = td.name, span = name.span}
 			append(&cd.fields, parse_type(p))
 			append(&cd.names, "")
