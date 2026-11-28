@@ -191,6 +191,7 @@ Every load-bearing assumption in Draft 0.1, with a verdict. **Kept** means it su
 | 142 | General `Row.map` was staged, with Rose's typing restricted to a fixed set of type functions | **Changed (§5.6)** | `Row.map` and `Row.fold` are elaborated where the record's fields are known: one copy of the block per field, each checked at its field's type. That needs no higher-rank inference and accepts any block, at the price of requiring closed rows at the call (Z0242); generic code over open rows is the case Rose covers and this doesn't. Fallback criterion: a library that must map over a row it receives generically triggers Rose-style row types. |
 | 143 | Resources could not be stored in a `Ref` or sent over a channel (both were copies), and a field could not be moved out | **Changed (§6.5)** | Containers that own one slot or a queue take ownership: `Ref.new`/`Channel.send` consume, `Ref.swap` is the only way out of a `Ref` (as `std::mem::replace` in Rust and `swap` in Linear Haskell), `receive` transfers to the receiver, and dropping the container closes its contents. `get`/`set` stay copying and are refused for resources at instantiation (Z0449). Moving a single field out is not added: destructuring already moves each named part to its own name (and refuses to leave a resource field out, Z0450), so partial-move tracking (Rust's per-field drop state) would add a second mechanism for the same thing. Fallback criterion: a program where destructuring forces a needless rebuild of a large record (measured as a copy in a profile) adds per-field moves. |
 | 144 | A type's second resolution rule ("the one the expected type determines") had no place to apply, and an imported type's constructors could not be named once two modules shared the type's name | **Changed (§3.4, §20.6)** | `alias.Type.Ctor` and `alias.Type.method` name a member through the import alias, in expressions and patterns. A bare `Type.Ctor` resolves like a bare constructor (unique, expected type, current file, else Z0212 with a fix per alias); that is where the expected-type rule applies. A type name in an annotation has no expected type, and `Type.method(x)` resolved by `x`'s type would be overloading, so both stay ambiguous. Prior art: OCaml's type-directed disambiguation of constructors and record fields, Swift's implicit member expressions. Fallback criterion: none needed; the remaining ambiguities have a one-token fix. |
+| 145 | Live values of a removed or changed constructor could only be refused; constructor identity across reloads was its name, type and arity | **Changed (§11.4)** | `Reload.migrate(T.Ctor) do |fields…| … end` migrates them, its block taking the old constructor's fields (no old declaration needed, as for records' structural `old`), checked against live values and run under coherence. Identity now also requires unchanged field types: with arity alone, `Circle(Float)` → `Circle(Int)` kept identity and new code would have read a `Float` as an `Int`. Images carry constructor field types and type metadata (ZBC9), so an image reload checks and migrates as a source reload does; before, it relinked nothing and live variants stopped matching. Prior art: Erlang's `code_change/3` (one callback per state shape); here one block per changed constructor. Fallback criterion: a migration that must see several constructors together (merging two into one with shared state) adds a whole-type `Reload.migrate(T)` over the old variant. |
 
 ---
 
@@ -1239,7 +1240,7 @@ Explicit keys (`ui.signal(0, key: "counter")`) settle the rare cases the matcher
 
 - UI state cells, handler instances, fibers and `Ref`s are all values held by the runtime. Code holds no state. There is no global mutable state (§12.1), so nothing is lost when code changes.
 - **Closures** created in generation *g* hold a slot ID and an *environment layout hash*. When they are invoked after a reload: if the new code's environment layout matches, they run the new code. If it doesn't, they keep running *g*'s code (draining) and are reported in the reload panel.
-- **When a state type changes**, the runtime compares the old declaration with the new one *and the live values*. It runs a full collection first, so every object it counts is reachable, and the census is exact. A record value belongs to a named record type by its exact field set (records are structural). A variant value carries its constructor's identity, which is stable across generations while the constructor's fields are unchanged.
+- **When a state type changes**, the runtime compares the old declaration with the new one *and the live values*. It runs a full collection first, so every object it counts is reachable, and the census is exact. A record value belongs to a named record type by its exact field set (records are structural). A variant value carries its constructor's identity, which is stable across generations while the constructor's type, arity and field types are unchanged.
 
 | Change | Behaviour |
 |---|---|
@@ -1248,7 +1249,7 @@ Explicit keys (`ui.signal(0, key: "counter")`) settle the rare cases the matcher
 | Variant constructor added | automatic |
 | Field removed | **destructive**: refused while live values hold the field; otherwise a `Reload.migrate` |
 | Field retyped or renamed | **ambiguous**: refused while live values are affected; otherwise a `Reload.migrate` |
-| Variant constructor removed or changed | automatic *if no live value uses it* (the census is precise); otherwise refused |
+| Variant constructor removed or changed | automatic *if no live value uses it* (the census is precise); otherwise a `Reload.migrate(T.Ctor)`, or refused |
 | Two changed record types with the same old fields | refused: their live values can't be told apart |
 | Any change with no live values of the type | automatic: there is nothing to migrate |
 
@@ -1259,6 +1260,16 @@ end
 ```
 
 `old` gets a structural type inferred from what the block reads, so the new code never needs the old declaration. Before anything is published, the runtime checks that the old values have every field the block reads, with the same types.
+
+A variant's migration names the old constructor, and its block takes that constructor's fields:
+
+```
+Reload.migrate(Shape.Square) do |side|
+    Rect(side, side)
+end
+```
+
+The parameter types are inferred from the block (or annotated, `|r: Float|`) and checked against the live values' field types before publishing; a parameter the block never constrains accepts any type. Only a constructor that was removed or changed is migrated, so a block left in the source after its reload never runs again.
 
 **Coherence decides when a migration may run.** An automatic migration only *adds* fields. Code of the running version ignores fields it does not know, so it runs in place at once: live records are rebuilt where they are, and a record that still-draining old code builds later is migrated lazily the first time new code reads it. An explicit migration rewrites values that old code may still read in their old shape, so it runs only when no code of the running version is active: no user frame on a stack, in a suspended fiber or in a continuation, and no block created by old code still alive. Between the events of an embedding host (UI state in runtime cells), that is the normal state. A long-running loop on the old version blocks the migration, and the reload is refused with the reason.
 

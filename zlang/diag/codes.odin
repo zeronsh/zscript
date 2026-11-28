@@ -104,7 +104,12 @@ argument to a call:
         { theme: old.theme, fontSize: old.size, animations: true }
     end
 
-old has the shape the running program holds; the block returns the new type.`},
+old has the shape the running program holds; the block returns the new type.
+For a variant, name the old constructor; the block takes its fields:
+
+    Reload.migrate(Shape.Square) do |side|
+        Rect(side, side)
+    end`},
 	{"Z0201", "unknown name", `The name is not a local variable, parameter, or top-level function/value.
 Check spelling; locals must be assigned before use. Printing is print(x).`},
 	{"Z0202", "unknown or misused capitalized name", `Capitalized names are types, constructors, effects and handlers.

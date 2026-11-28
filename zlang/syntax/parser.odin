@@ -967,19 +967,34 @@ migration_decl :: proc(p: ^Parser, e: ^Expr) -> (^Fn_Decl, bool) {
 	obj, iso := fe.object.v.(Ident_E)
 	if !iso || obj.name != "Reload" do return nil, false
 	bad :: proc(p: ^Parser, e: ^Expr) -> (^Fn_Decl, bool) {
-		d := diag.error(p.sink, "Z0125", e.span, "a migration names a record type and takes a block with the old value")
-		diag.with_help(d, "write `Reload.migrate(Settings) do |old| { ...old, animations: true } end`")
+		d := diag.error(p.sink, "Z0125", e.span, "a migration names a record type and takes a block with the old value, or names an old constructor and takes its fields")
+		diag.with_help(d, "write `Reload.migrate(Settings) do |old| { ...old, animations: true } end`, or `Reload.migrate(Shape.Square) do |side| Rect(side, side) end`")
 		return nil, true
 	}
 	if len(call.args) != 2 do return bad(p, e)
-	ty, ist := call.args[0].v.(Ident_E)
 	lam, isl := call.args[1].v.(Lambda_E)
-	if !ist || !isl || len(lam.params) != 1 || len(ty.name) == 0 || ty.name[0] < 'A' || ty.name[0] > 'Z' do return bad(p, e)
+	if !isl do return bad(p, e)
+	type_name, ctor := "", ""
+	#partial switch t in call.args[0].v {
+	case Ident_E:
+		type_name = t.name
+		if dot := strings.index_byte(t.name, '.'); dot > 0 do type_name, ctor = t.name[:dot], t.name[dot + 1:]
+	case Field_E:
+		if o, iso2 := t.object.v.(Ident_E); iso2 do type_name, ctor = o.name, t.name
+	}
+	upper :: proc(s: string) -> bool {return len(s) > 0 && s[0] >= 'A' && s[0] <= 'Z'}
+	if !upper(type_name) || (ctor != "" && !upper(ctor)) || (ctor == "" && len(lam.params) != 1) {
+		return bad(p, e)
+	}
 	fd := new(Fn_Decl)
-	fd^ = Fn_Decl{name = "$migrate", owner = ty.name, span = e.span, name_span = call.args[0].span, body = lam.body}
-	append(&fd.params, Param{name = lam.params[0].name, span = lam.params[0].span})
+	// `Reload.migrate(Shape.Square) do |side| Rect(side, side) end`: live values of an older
+	// constructor (removed, or with other fields) become new ones; the block takes the old
+	// constructor's fields, so the new code never needs its declaration (register 145)
+	name := ctor == "" ? "$migrate" : fmt.aprintf("$migrate$%s", ctor)
+	fd^ = Fn_Decl{name = name, owner = type_name, span = e.span, name_span = call.args[0].span, body = lam.body}
+	for lp in lam.params do append(&fd.params, Param{name = lp.name, span = lp.span, ann = lp.ann})
 	ret := new(Type_Expr)
-	ret^ = Type_Expr{span = call.args[0].span, v = Named_T{name = ty.name}}
+	ret^ = Type_Expr{span = call.args[0].span, v = Named_T{name = type_name}}
 	fd.ret_ann = ret
 	fd.eff_ann = new(Row_T) // migrations are pure
 	return fd, true

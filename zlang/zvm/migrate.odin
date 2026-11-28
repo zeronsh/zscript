@@ -31,6 +31,14 @@ Type_Meta :: struct {
 	key:         string,       // records: the sorted field names, joined (the runtime shape)
 	migrate_key: string,       // `Settings.$migrate`, from `Reload.migrate(Settings) do |old| … end`
 	needs:       []Field_Meta, // the fields (and types) that migration reads from `old`
+	ctor_migs:   []Ctor_Mig,   // variants: `Reload.migrate(T.Ctor) do |fields…| … end`
+}
+
+// How live values of one old constructor become values of the new type (register 145).
+Ctor_Mig :: struct {
+	ctor:   string,   // the old constructor's key, `Shape.Square`
+	key:    string,   // the function, `Shape.$migrate$Square`
+	params: []string, // the field types the block takes (a lone variable accepts any)
 }
 
 // How records of one old shape become the new one.
@@ -48,6 +56,8 @@ Pending_Rec :: struct {
 	old_key:   string,
 	new_meta:  Type_Meta,
 	explicit:  bool, // run the type's `Reload.migrate` block on each live value
+	old_ctor:  ^Ctor_Info, // a variant migration: the live values of this old constructor
+	mig_key:   string,     // are rebuilt by this function (`Shape.$migrate$Square`)
 }
 
 // Type metadata for a program, from the checker's declarations.
@@ -89,6 +99,23 @@ type_metas :: proc(chk: ^check.Checker) -> map[string]Type_Meta {
 				}
 				tm.needs = needs[:]
 			}
+		}
+		if !ti.is_record {
+			migs := make([dynamic]Ctor_Mig)
+			prefix := fmt.tprintf("%s.$migrate$", name)
+			for key, g in chk.globals {
+				if g.kind != .Fn || !strings.has_prefix(key, prefix) do continue
+				m := Ctor_Mig{ctor = fmt.aprintf("%s.%s", name, key[len(prefix):]), key = strings.clone(key)}
+				if fnode := check.node(&chk.s, g.ty); fnode.kind == .Fun {
+					n: check.Namer
+					ps := make([]string, len(fnode.args))
+					for a, i in fnode.args do ps[i] = strings.clone(check.type_string(&chk.s, a, &n))
+					m.params = ps
+				}
+				append(&migs, m)
+			}
+			slice.sort_by(migs[:], proc(a, b: Ctor_Mig) -> bool {return a.ctor < b.ctor})
+			tm.ctor_migs = migs[:]
 		}
 		out[name] = tm
 	}
@@ -211,17 +238,45 @@ plan_migrations :: proc(vm: ^VM, np: ^Program) -> (pending: [dynamic]Pending_Rec
 			n := live.ctors[oci]
 			if n == 0 do continue
 			id, ok := np.ctor_ids[oci.name]
-			if !ok {
-				append(&blockers, fmt.aprintf("constructor `%s.%s` was removed, but %s it (supply a migration or restart)", name, oci.name, uses(n)))
-			} else if np.ctors[id] != oci {
-				append(&blockers, fmt.aprintf("constructor `%s.%s` changed its fields, but %s it (ambiguous: supply a migration or restart)", name, oci.name, uses(n)))
+			if ok && ctor_same(np.ctors[id], oci) do continue
+			short := oci.name[len(name) + 1:] if strings.has_prefix(oci.name, name) && len(oci.name) > len(name) else oci.name
+			mig: ^Ctor_Mig
+			for &m in nt.ctor_migs do if m.ctor == oci.name do mig = &m
+			if mig == nil {
+				if !ok {
+					append(&blockers, fmt.aprintf("constructor `%s.%s` was removed, but %s it: supply `Reload.migrate(%s.%s) do |...| ... end` or restart", name, short, uses(n), name, short))
+				} else {
+					append(&blockers, fmt.aprintf("constructor `%s.%s` changed its fields, but %s it (ambiguous): supply `Reload.migrate(%s.%s) do |...| ... end` or restart", name, short, uses(n), name, short))
+				}
+				continue
 			}
+			// the block takes the old constructor's fields, so it must accept what they hold,
+			// and it rewrites values that running code may read: coherence, as for records
+			good := true
+			if len(mig.params) != oci.arity {
+				good = false
+				append(&blockers, fmt.aprintf("the migration of `%s.%s` takes %d field(s), but the %s have %d", name, short, len(mig.params), plural(n), oci.arity))
+			} else {
+				for t, i in mig.params {
+					if t != oci.fields[i] && !is_generic_type_s(t) {
+						good = false
+						append(&blockers, fmt.aprintf("the migration of `%s.%s` takes field %d as `%s`, but the %s hold `%s`", name, short, i + 1, t, plural(n), oci.fields[i]))
+					}
+				}
+			}
+			if live.active_code > 0 {
+				good = false
+				append(&blockers, fmt.aprintf("`Reload.migrate(%s.%s)` can run only when no code of the running version is active, but %d frame(s) or block(s) of it are live (a running loop, a suspended fiber or a stored callback): restart, or keep the constructor", name, short, live.active_code))
+			}
+			if good do append(&pending, Pending_Rec{type_name = name, new_meta = nt, explicit = true, old_ctor = oci, mig_key = mig.key})
 		}
 	}
 	// a live record is attributed to a type by its field set: two changed types sharing one
 	// are ambiguous
 	for a, i in pending {
+		if a.old_ctor != nil do continue
 		for b in pending[i + 1:] {
+			if b.old_ctor != nil do continue
 			if a.old_key == b.old_key && a.new_meta.key != b.new_meta.key {
 				append(&blockers, fmt.aprintf("`%s` and `%s` had the same fields and changed differently, so their live values can't be told apart", a.type_name, b.type_name))
 			}
@@ -237,6 +292,10 @@ apply_migrations :: proc(vm: ^VM, pending: []Pending_Rec) -> [dynamic]string {
 	report: [dynamic]string
 	np := vm.p
 	for pr in pending {
+		if pr.old_ctor != nil {
+			append(&report, run_ctor_migration(vm, pr))
+			continue
+		}
 		nt := pr.new_meta
 		old_names := strings.split(pr.old_key, ",", context.temp_allocator)
 		new_names := make([dynamic]string, context.temp_allocator)
@@ -314,6 +373,32 @@ run_migration :: proc(vm: ^VM, pr: Pending_Rec) -> string {
 		n += 1
 	}
 	return fmt.aprintf("migrated %d `%s` value(s) with `Reload.migrate`", n, pr.type_name)
+}
+
+// Runs `Reload.migrate(T.Ctor)` on every live value of the old constructor, with its fields as
+// arguments; each value is replaced in place by the block's result.
+@(private)
+run_ctor_migration :: proc(vm: ^VM, pr: Pending_Rec) -> string {
+	np := vm.p
+	id, ok := np.fn_ids[pr.mig_key]
+	if !ok do return fmt.aprintf("`%s`: migration missing", pr.old_ctor.name)
+	fn := np.fns[id]
+	targets := make([dynamic]^Ctor_O, context.temp_allocator)
+	for h := heap.objects; h != nil; h = h.next {
+		if h.kind != .Ctor do continue
+		c := (^Ctor_O)(rawptr(uintptr(h) + size_of(Header)))
+		if c.ctor == pr.old_ctor do append(&targets, c)
+	}
+	n := 0
+	for c in targets {
+		v, ok2 := run_proto_args(vm, fn, c.args, vm.root_caps)
+		if !ok2 || v.tag != .Ctor do continue
+		res := as_ctor(v)
+		c.ctor = res.ctor
+		c.args = res.args
+		n += 1
+	}
+	return fmt.aprintf("migrated %d `%s` value(s) with `Reload.migrate`", n, pr.old_ctor.name)
 }
 
 @(private)

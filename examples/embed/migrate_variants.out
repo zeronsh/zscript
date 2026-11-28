@@ -1,0 +1,18 @@
+[Square(3.0), Circle(1.5), Square(0.5)] total 16.0
+reload v2: 1
+{"diagnostics":[{"code":"Z0960","severity":"error","message":"constructor `Shape.Square` was removed, but 2 live values still use it: supply `Reload.migrate(Shape.Square) do |...| ... end` or restart"}]}
+[Square(3.0), Circle(1.5), Square(0.5)] total 16.0
+reload v3: 0
+[Rect(3.0, 3.0), Circle(1.5), Rect(0.5, 0.5)] total 16.0
+reload v4: 1
+{"diagnostics":[{"code":"Z0960","severity":"error","message":"constructor `Shape.Circle` changed its fields, but 1 live value still uses it (ambiguous): supply `Reload.migrate(Shape.Circle) do |...| ... end` or restart"}]}
+[Rect(3.0, 3.0), Circle(1.5), Rect(0.5, 0.5)] total 16.0
+reload v5: 0
+[Rect(3.0, 3.0), Circle(15), Rect(0.5, 0.5)]
+reload v6: 2
+{"diagnostics":[{"code":"Z0960","severity":"error","message":"the migration of `Shape.Rect` takes field 1 as `Int`, but the 2 live values hold `Float`"},{"code":"Z0960","severity":"error","message":"the migration of `Shape.Rect` takes field 2 as `Int`, but the 2 live values hold `Float`"}]}
+[Rect(3.0, 3.0), Circle(15), Rect(0.5, 0.5)]
+image v1:
+[Square(3.0), Circle(1.5), Square(0.5)] total 16.0
+reload image v2: 0
+[Rect(3.0, 3.0), Circle(1.5), Rect(0.5, 0.5)] total 16.0

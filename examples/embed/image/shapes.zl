@@ -1,0 +1,18 @@
+-- examples/embed/migrate_variants.c: the v1 program, as an image
+type Shape
+    Circle(Float)
+    Square(Float)
+end
+fn Shape.area(s: Shape) -> Float
+    match s with
+        Circle(r) then 3.0 * r * r
+        Square(a) then a * a
+    end
+end
+fn store()
+    UiCells.begin(1)
+    UiCells.cell([Square(3.0), Circle(1.5), Square(0.5)])
+end
+fn shapes() -> String
+    "{store().get()} total {store().get().map(do |s| s.area() end).sum()}"
+end

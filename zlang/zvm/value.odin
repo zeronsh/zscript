@@ -71,6 +71,7 @@ Ctor_Info :: struct {
 	type_name: string,
 	arity:     int,
 	tag:       int, // declaration order within its type: the derived ordering (spec §3.8)
+	fields:    []string, // its field types (`ctor_fields`): identity across reloads needs them unchanged
 }
 Box_O :: struct {
 	v:      Val,

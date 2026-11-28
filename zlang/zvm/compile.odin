@@ -71,6 +71,18 @@ builtin_id :: proc(p: ^Program, name: string) -> int {
 	return id
 }
 
+// A constructor's field types, written with fresh variable names (`a`, `b`, …) so that two
+// generations' constructors compare as text: `["Float", "Int"]` for `Circle(Float, Int)`.
+ctor_fields :: proc(chk: ^check.Checker, ci: check.Ctor_Info) -> []string {
+	if ci.arity == 0 do return nil
+	fnode := check.node(&chk.s, ci.scheme)
+	if fnode.kind != .Fun do return nil
+	n: check.Namer
+	out := make([]string, len(fnode.args))
+	for a, i in fnode.args do out[i] = strings.clone(check.type_string(&chk.s, a, &n))
+	return out
+}
+
 compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_prefix: map[int]string, prev: ^Program = nil) -> ^Program {
 	heap.perm_mode = true // constants live forever
 	defer heap.perm_mode = false
@@ -93,21 +105,9 @@ compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_pre
 	slice.sort(names[:])
 	for name in names {
 		ci := chk.ctors[name]
-		// constructor identity is stable across generations, so old values match new patterns
-		info: ^Ctor_Info
-		if prev != nil {
-			if id, ok := prev.ctor_ids[name]; ok {
-				old := prev.ctors[id]
-				if old.arity == ci.arity && old.type_name == ci.type_name {
-					info = old
-					info.tag = ci.tag // declaration order may have changed: ordering follows the new code
-				}
-			}
-		}
-		if info == nil {
-			info = new(Ctor_Info)
-			info^ = Ctor_Info{name = name, type_name = ci.type_name, arity = ci.arity, tag = ci.tag}
-		}
+		// identity across generations is decided when a reload publishes (`relink_ctors`)
+		info := new(Ctor_Info)
+		info^ = Ctor_Info{name = name, type_name = ci.type_name, arity = ci.arity, tag = ci.tag, fields = ctor_fields(chk, ci)}
 		p.ctor_ids[name] = len(p.ctors)
 		append(&p.ctors, info)
 	}

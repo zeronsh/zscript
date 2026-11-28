@@ -18,7 +18,7 @@ import "core:strings"
 // in range; code cannot run off its end). The typed-register verification of §8.7, which
 // would make untrusted ZBC memory-safe, is not implemented yet: load only ZBC you built.
 
-ZBC_MAGIC :: "ZBC8" // 2: hand-written instances; 3: ability method table; 4: constructors keyed `Type.Ctor`; 5: `main`'s effects; 6: build grants; 7: the host boundary; 8: lambda sites
+ZBC_MAGIC :: "ZBC9" // 2: hand-written instances; 3: ability method table; 4: constructors keyed `Type.Ctor`; 5: `main`'s effects; 6: build grants; 7: the host boundary; 8: lambda sites; 9: constructor field types and type metadata (reloading an image migrates state like source)
 
 Source_File :: struct {
 	path, text: string,
@@ -157,6 +157,7 @@ serialize :: proc(p: ^Program, sources: []Source_File) -> []u8 {
 		w_str(&w, c.type_name)
 		w_u32(&w, u32(c.arity))
 		w_u32(&w, u32(c.tag))
+		w_strs(&w, c.fields)
 	}
 	w_u32(&w, u32(len(p.ops)))
 	for o in p.ops {
@@ -259,7 +260,52 @@ serialize :: proc(p: ^Program, sources: []Source_File) -> []u8 {
 			w_str(&w, bp.text)
 		}
 	}
+	// type metadata (§11.4): what a reload compares against live values
+	tnames := make([dynamic]string, context.temp_allocator)
+	for k in p.types do append(&tnames, k)
+	slice.sort(tnames[:])
+	w_u32(&w, u32(len(tnames)))
+	for k in tnames {
+		tm := p.types[k]
+		w_str(&w, tm.name)
+		w_bool(&w, tm.is_record)
+		w_u32(&w, u32(len(tm.fields)))
+		for f in tm.fields {
+			w_str(&w, f.name)
+			w_str(&w, f.type_s)
+			w_str(&w, f.default_key)
+			w_bool(&w, f.optional)
+		}
+		w_str(&w, tm.key)
+		w_str(&w, tm.migrate_key)
+		w_u32(&w, u32(len(tm.needs)))
+		for f in tm.needs {
+			w_str(&w, f.name)
+			w_str(&w, f.type_s)
+		}
+		w_u32(&w, u32(len(tm.ctor_migs)))
+		for m in tm.ctor_migs {
+			w_str(&w, m.ctor)
+			w_str(&w, m.key)
+			w_strs(&w, m.params)
+		}
+	}
 	return w.buf[:]
+}
+
+@(private)
+w_strs :: proc(w: ^Writer, xs: []string) {
+	w_u32(w, u32(len(xs)))
+	for x in xs do w_str(w, x)
+}
+
+@(private)
+r_strs :: proc(r: ^Reader) -> []string {
+	n := r_count(r)
+	if n == 0 do return nil
+	out := make([]string, n)
+	for i in 0 ..< n do out[i] = r_str(r)
+	return out
 }
 
 @(private)
@@ -478,6 +524,8 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 		info.type_name = r_str(&r)
 		info.arity = int(r_u32(&r))
 		info.tag = int(r_u32(&r))
+		info.fields = r_strs(&r)
+		if len(info.fields) != info.arity do r.bad = true
 		p.ctor_ids[info.name] = len(p.ctors)
 		append(&p.ctors, info)
 	}
@@ -610,6 +658,26 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 			ps[i] = Boundary_Param{kind = Boundary_Kind(min(kind, u8(max(Boundary_Kind)))), name = r_str(&r), text = r_str(&r)}
 		}
 		p.boundary[k] = ps
+	}
+	n_t := r_count(&r)
+	for _ in 0 ..< n_t {
+		if r.bad do break
+		tm := Type_Meta{name = r_str(&r), is_record = r_bool(&r)}
+		nf := r_count(&r)
+		fields := make([]Field_Meta, nf)
+		for i in 0 ..< nf do fields[i] = Field_Meta{name = r_str(&r), type_s = r_str(&r), default_key = r_str(&r), optional = r_bool(&r)}
+		tm.fields = fields
+		tm.key = r_str(&r)
+		tm.migrate_key = r_str(&r)
+		nn := r_count(&r)
+		needs := make([]Field_Meta, nn)
+		for i in 0 ..< nn do needs[i] = Field_Meta{name = r_str(&r), type_s = r_str(&r)}
+		tm.needs = needs
+		nm := r_count(&r)
+		migs := make([]Ctor_Mig, nm)
+		for i in 0 ..< nm do migs[i] = Ctor_Mig{ctor = r_str(&r), key = r_str(&r), params = r_strs(&r)}
+		tm.ctor_migs = migs
+		p.types[tm.name] = tm
 	}
 	if r.bad do return nil, nil, fmt.aprintf("malformed ZBC (truncated or corrupt at byte %d)", r.pos)
 	if r.pos != len(data) do return nil, nil, "malformed ZBC (trailing bytes)"

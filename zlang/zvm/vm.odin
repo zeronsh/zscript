@@ -299,10 +299,32 @@ reload :: proc(vm: ^VM, np: ^Program) -> Reload_Report {
 	// (a snapshot), and only new entries (host calls, main, new fibers) run the new code.
 	r.immediate = r.updated <= 1
 	if !r.immediate do vm.snapshot_gen = np.gen
+	relink_ctors(vm.p, np)
 	load_slots(vm, np)
 	vm.p = np
 	if len(pending) > 0 do r.migrated = apply_migrations(vm, pending[:])
 	return r
+}
+
+// Constructor identity is stable across generations while a constructor keeps its type, arity
+// and field types, so live values match the new code's patterns: the new program takes the
+// old `Ctor_Info` (with the new declaration order, which the derived ordering follows). Runs
+// only once a reload is accepted, so a refused one leaves the running version untouched.
+relink_ctors :: proc(prev, np: ^Program) {
+	for info, i in np.ctors {
+		id, ok := prev.ctor_ids[info.name]
+		if !ok do continue
+		old := prev.ctors[id]
+		if old == info || !ctor_same(old, info) do continue
+		old.tag = info.tag
+		np.ctors[i] = old
+	}
+}
+
+ctor_same :: proc(a, b: ^Ctor_Info) -> bool {
+	if a.type_name != b.type_name || a.arity != b.arity || len(a.fields) != len(b.fields) do return false
+	for f, i in a.fields do if f != b.fields[i] do return false
+	return true
 }
 
 // The code a closure of lambda `pr`, made by older code, runs now (spec §11.4): its site's

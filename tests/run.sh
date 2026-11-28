@@ -74,6 +74,13 @@ fi
 if [[ -x bin/embed_migrate ]]; then
   if [[ "$(bin/embed_migrate)" == "$(cat examples/embed/migrate.out)" ]]; then pass=$((pass+1)); echo "PASS embed state migration"; else fail=$((fail+1)); echo "FAIL embed state migration"; diff <(bin/embed_migrate) examples/embed/migrate.out | head; fi
 fi
+if [[ -x bin/embed_migrate_variants ]]; then
+  # variants (register 145): source reloads, then the same migration between two images
+  vdir=$(mktemp -d)
+  $ZL build examples/embed/image/shapes.zl -o "$vdir/s1.zbc" >/dev/null && $ZL build examples/embed/image/shapes_v2.zl -o "$vdir/s2.zbc" >/dev/null
+  if [[ "$(bin/embed_migrate_variants "$vdir/s1.zbc" "$vdir/s2.zbc")" == "$(cat examples/embed/migrate_variants.out)" ]] && [[ "$(ZVM_GC_STRESS=1 bin/embed_migrate_variants "$vdir/s1.zbc" "$vdir/s2.zbc")" == "$(cat examples/embed/migrate_variants.out)" ]]; then pass=$((pass+1)); echo "PASS embed variant migration"; else fail=$((fail+1)); echo "FAIL embed variant migration"; diff <(bin/embed_migrate_variants "$vdir/s1.zbc" "$vdir/s2.zbc") examples/embed/migrate_variants.out | head; fi
+  rm -rf "$vdir"
+fi
 if [[ -x bin/embed_sampler ]]; then
   if [[ "$(bin/embed_sampler)" == "$(cat examples/embed/sampler.out)" ]]; then pass=$((pass+1)); echo "PASS embed sampler (per-VM profiling)"; else fail=$((fail+1)); echo "FAIL embed sampler"; diff <(bin/embed_sampler) examples/embed/sampler.out | head; fi
 fi
