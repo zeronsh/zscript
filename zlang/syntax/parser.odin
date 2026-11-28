@@ -3933,7 +3933,27 @@ parse_handle :: proc(p: ^Parser) -> ^Expr {
 		skip_line(p)
 	}
 	e := expect(p, .End, "to close the `handle`")
-	return new_expr(diag.span_join(start.span, e.span), h)
+	span := diag.span_join(start.span, e.span)
+	// `with FileLog(File.create(path))`: an argument computed here is bound to a hidden name
+	// in a block around the `handle`, so the `handle` owns it: a resource closes when the
+	// handle ends, on every exit path, while the instance borrows it (spec §6.5, register 148).
+	// Arguments are evaluated before the body either way.
+	block := Block_E{}
+	for &item in h.items {
+		r, isr := &item.(Handler_Ref)
+		if !isr do continue
+		for &a in r.args {
+			if _, isc := a.v.(Call_E); !isc do continue
+			l := new(Let_S)
+			name := fmt.aprintf("$harg%d", a.span.lo)
+			l^ = Let_S{name = name, name_span = a.span, value = a, span = a.span}
+			append(&block.stmts, l)
+			a = new_expr(a.span, Ident_E{name = name})
+		}
+	}
+	if len(block.stmts) == 0 do return new_expr(span, h)
+	append(&block.stmts, new_expr(span, h))
+	return new_expr(span, block)
 }
 
 // ---------------------------------------------------------------- strings

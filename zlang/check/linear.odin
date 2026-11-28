@@ -183,6 +183,7 @@ Track :: struct {
 	intro:    int, // index into Lv.intros when closing it may need code; -1 otherwise
 	consumed: bool,
 	param:    int, // parameter index, or -1
+	lent_to:  string, // a handler's parameter: the handler whose instance borrows it
 }
 
 @(private)
@@ -377,6 +378,11 @@ use_track :: proc(lv: ^Lv, e: ^syntax.Expr, t: ^Track, pos: Use) {
 			require_unrestricted(lv, t.lin.vars[:], e.span, lv.why)
 		}
 	case .Consume:
+		if t.lent_to != "" && t.lin.affine {
+			d := lerr(lv, "Z0448", e.span, "`%s` is lent to the `%s` instance while its `handle` runs, so a clause can't move or close it", t.name, t.lent_to)
+			if d != nil do diag.with_help(d, "the code that installs the handler owns it: it closes when the `handle` ends (pass `File.create(path)` in place to let the `handle` own it)")
+			return
+		}
 		if t.depth < lv.depth {
 			if t.lin.affine {
 				d := lerr(lv, "Z0448", e.span, "`%s` is captured by this block, which may run more than once, so it can't be moved out of it", t.name)
@@ -527,10 +533,9 @@ walk_lin :: proc(lv: ^Lv, e: ^syntax.Expr, pos: Use) {
 		for item in v.items {
 			switch it in item {
 			case syntax.Handler_Ref:
-				saved := lv.why
-				lv.why = fmt.tprintf("the handler `%s` would keep it (handlers can't own resources yet)", it.name)
-				for a in it.args do walk_lin(lv, a, .Copy)
-				lv.why = saved
+				// an instance lives only while its `handle` runs, so it borrows its arguments;
+				// one computed in place is owned by the `handle` (the parser binds it first)
+				for a in it.args do walk_lin(lv, a, .Borrow)
 			case ^syntax.Clause:
 				walk_fn_like(lv, it.params[:], it.body)
 			case syntax.Handler_Val:
@@ -870,7 +875,23 @@ linear_scc :: proc(c: ^Checker, nodes: []Dep_Node, scc: []int) -> bool {
 			h := c.handlers[n.key]
 			clear(&lv.vars)
 			clear(&lv.intros)
+			// the instance borrows its parameters for as long as its `handle` runs: clauses
+			// may use them but not move or close them (register 148)
+			for p in h.decl.params do if t := declare_track(&lv, p.name, p.ty, false, {}); t != nil do t.lent_to = h.decl.name
+			// state the initialization opens would have no owner: the handle owns the
+			// instance's resources through its arguments (register 148)
+			if ie := h.decl.init_expr; ie != nil && ie.ty != 0 {
+				if b, isb := ie.v.(syntax.Block_E); isb {
+					for st in b.stmts {
+						l, isl := st.(^syntax.Let_S)
+						if !isl || l.value == nil || !lin_of(c, l.value.ty).affine do continue
+						d := err(c, "Z0455", l.name_span, "`%s` is a resource opened in the `%s` handler's initialization, which nothing would close", l.name, h.decl.name)
+						diag.with_help(d, "take it as a parameter, `handler %s(%s: %s, ...)`, and open it where the handler is installed: `with %s(%s)`, which closes it when the `handle` ends", h.decl.name, l.name, type_string(&c.s, l.value.ty), h.decl.name, expr_text(c, l.value))
+					}
+				}
+			}
 			for cl in h.decl.clauses do walk_fn_like(&lv, cl.params[:], cl.body)
+			clear(&lv.vars)
 		case .Val:
 		}
 	}

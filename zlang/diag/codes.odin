@@ -239,6 +239,16 @@ handler resumes more than once, or lets its continuation escape:
     b = Choose.flip()          -- Z0454 when a handler does resume(true) ++ resume(false)
 
 Open the file inside the part that runs per choice, or close it before the operation.`},
+	{"Z0455", "resource opened in a handler's initialization", `A handler instance lives exactly as long as the handle that installs it, and
+that handle owns the instance's resources: take the resource as a parameter, and
+open it where the handler is installed. Passed in place, it closes when the handle
+ends, on every exit path:
+
+    handler FileLog(out: File): Log
+        fn Log.line(text) writeText(out, "{text}\n")
+    end
+
+    handle run() with FileLog(File.create("app.log")) end`},
 	{"Z0453", "main returns a value", `main returns Unit, or an Int that becomes the process's exit status (spec
 §20.1). It may also raise: an error that reaches the top is printed to stderr
 and the exit status is 1.

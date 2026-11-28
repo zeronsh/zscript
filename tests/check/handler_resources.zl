@@ -1,0 +1,24 @@
+-- expect-codes: Z0448 Z0455
+-- A handler instance borrows its parameters, so a clause can't close one (Z0448), and a
+-- resource opened in its initialization would have no owner (Z0455): take it as a parameter.
+effect Log
+    line(text: String) -> Unit
+end
+
+handler Closing(out: File): Log
+    fn Log.line(text)
+        out.close()
+    end
+end
+
+handler Opening(path: String): Log
+    out = File.create(path)
+    fn Log.line(text)
+        writeText(out, text)
+    end
+end
+
+fn main() ! {Fs, Async, Fail<IoError>}
+    handle Log.line("x") with Closing(File.create("a.txt")) end
+    handle Log.line("y") with Opening("b.txt") end
+end

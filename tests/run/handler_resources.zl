@@ -1,0 +1,45 @@
+-- Handlers and resources (spec §6.5, register 148): an instance lives as long as its `handle`
+-- and borrows its arguments. A resource the program owns is lent and closes with its owner;
+-- one opened in place (`FileLog(File.create(path))`) is owned by the `handle` and closes when
+-- it ends, on every exit path, here an abort through `Fail`.
+effect Log
+    line(text: String) -> Unit
+end
+
+handler FileLog(out: File): Log
+    fn Log.line(text)
+        writeText(out, "{text}\n")
+    end
+end
+
+fn work(n: Int) -> Unit ! {Log, Fail<String>}
+    Log.line("step one of {n}")
+    if n > 1 then Fail.raise("stopped at {n}") end
+    Log.line("step two of {n}")
+end
+
+fn openFds() -> Int ! {Fs, Fail<IoError>}
+    Fs.list("/proc/self/fd").len()
+end
+
+fn main() ! {Console, Fs, Async, Fail<IoError>}
+    before = openFds()
+    owned = File.create("hres_a.txt")
+    handle
+        handle work(1) with FileLog(owned) end
+    with
+        fn Fail.raise(e) print("failed: {e}")
+    end
+    print("lent, still open: {openFds() == before + 1}")
+    r = handle
+        handle work(2) with FileLog(File.create("hres_b.txt")) end
+        "finished"
+    with
+        fn Fail.raise(e) "failed: {e}"
+    end
+    print("in place, after an abort: {r}, closed: {openFds() == before + 1}")
+    print(Fs.read("hres_a.txt").trim())
+    print(Fs.read("hres_b.txt").trim())
+    Fs.remove("hres_a.txt")
+    Fs.remove("hres_b.txt")
+end
