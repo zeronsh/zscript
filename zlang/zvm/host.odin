@@ -30,25 +30,32 @@ host_handle :: proc(vm: ^VM, v: Val) -> i64 {
 		append(&h.retained, false)
 		append(&h.live, true)
 	}
-	return i64(i + 1) // 0 is "no handle"
+	return i64(vm.serial_id) << 32 | i64(i + 1) // 0 is "no handle"; the high half names the VM
+}
+
+// The table index of `ref`, or -1 when it is no handle of this VM's (another VM gave it).
+@(private)
+handle_index :: proc(vm: ^VM, ref: i64) -> int {
+	if u32(ref >> 32) != vm.serial_id do return -1
+	return int(ref & 0xffffffff) - 1
 }
 
 host_lookup :: proc(vm: ^VM, ref: i64) -> (Val, bool) {
-	i := int(ref) - 1
+	i := handle_index(vm, ref)
 	h := &vm.handles
 	if i < 0 || i >= len(h.vals) || !h.live[i] do return UNIT, false
 	return h.vals[i], true
 }
 
 host_retain :: proc(vm: ^VM, ref: i64) -> bool {
-	i := int(ref) - 1
+	i := handle_index(vm, ref)
 	if i < 0 || i >= len(vm.handles.vals) || !vm.handles.live[i] do return false
 	vm.handles.retained[i] = true
 	return true
 }
 
 host_release :: proc(vm: ^VM, ref: i64) {
-	i := int(ref) - 1
+	i := handle_index(vm, ref)
 	h := &vm.handles
 	if i < 0 || i >= len(h.vals) || !h.live[i] do return
 	h.vals[i], h.retained[i], h.live[i] = UNIT, false, false

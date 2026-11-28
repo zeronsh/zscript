@@ -10,6 +10,7 @@ import "core:math"
 import "core:os"
 import "core:strconv"
 import "core:slice"
+import "core:sync"
 import "core:strings"
 import "core:unicode/utf8"
 
@@ -139,7 +140,12 @@ vm_destroy :: proc(vm: ^VM) {
 		}
 	}
 	delete(vm.regs)
+	// an isolate takes its heap with it; a VM on a shared heap leaves its objects to the
+	// next collection there
+	if vm.isolated do isolate_free(&vm.own_heap)
 }
+
+next_vm_serial: u32 = 1 // updated atomically
 
 Frame :: struct {
 	proto:      ^Proto,
@@ -215,6 +221,10 @@ VM :: struct {
 	defect:    Maybe(Defect),
 	fuel:      i64,
 	slice_end: i64,  // zl_step_budget: preempt the running fiber when `steps` reaches this (-1: never)
+	isolated:  bool, // an embedded VM with a heap of its own (gc.odin, isolates)
+	own_heap:  Heap, // that heap, while another one is the thread's active heap
+	heap_id:   u32,  // the heap this VM's objects live in: a collection marks only its VMs
+	serial_id: u32,  // tags handles given to the host, so one VM's handle is refused by another
 	preempted: bool, // the last run stopped because the budget was spent
 	steps:     i64,
 	root_caps: ^Caps,
@@ -357,6 +367,8 @@ vm_init :: proc(vm: ^VM, p: ^Program, slots_of: ^VM = nil) {
 		load_slots(vm, p)
 	}
 	append(&live_vms, vm)
+	vm.heap_id = heap.id
+	vm.serial_id = sync.atomic_add(&next_vm_serial, 1)
 	vm.regs = make([]Val, vm.stack_regs > 0 ? vm.stack_regs : STACK_REGS)
 	vm.out = strings.builder_make()
 	vm.fuel = -1

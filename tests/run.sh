@@ -86,6 +86,9 @@ if [[ -x bin/embed_image ]]; then
   if [[ "$(bin/embed_image "$idir/v1.zbc" "$idir/v2.zbc")" == "$(cat examples/embed/image.out)" ]]; then pass=$((pass+1)); echo "PASS embed images (zl_load_image)"; else fail=$((fail+1)); echo "FAIL embed images"; diff <(bin/embed_image "$idir/v1.zbc" "$idir/v2.zbc") examples/embed/image.out | head; fi
   rm -rf "$idir"
 fi
+if [[ -x bin/embed_isolates ]]; then
+  if [[ "$(bin/embed_isolates)" == "$(cat examples/embed/isolates.out)" ]]; then pass=$((pass+1)); echo "PASS embed isolates"; else fail=$((fail+1)); echo "FAIL embed isolates"; diff <(bin/embed_isolates) examples/embed/isolates.out | head; fi
+fi
 if [[ -x bin/embed_loop ]]; then
   if [[ "$(bin/embed_loop)" == "$(cat examples/embed/loop.out)" ]]; then pass=$((pass+1)); echo "PASS embed host-driven loop"; else fail=$((fail+1)); echo "FAIL embed host-driven loop"; fi
 fi

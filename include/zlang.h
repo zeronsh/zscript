@@ -3,6 +3,8 @@
 #define ZLANG_H
 #include <stdint.h>
 
+/* Each zl_vm is an isolate: a heap of its own, collected, budgeted and freed apart from the
+   others; a value (handle) from one VM is refused by another. */
 typedef struct zl_vm zl_vm;
 
 typedef enum {

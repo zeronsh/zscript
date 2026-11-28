@@ -38,6 +38,27 @@ ZL :: struct {
 	sample_alloc: int,
 }
 
+// Each VM is an isolate (spec §12.3): a heap of its own, made the thread's active heap for the
+// length of every call from the host, so plugins collect, are budgeted and are freed apart.
+@(private)
+Iso_Guard :: struct {
+	vm:      ^zvm.VM,
+	saved:   zvm.Heap,
+	swapped: bool,
+}
+
+@(private, deferred_out = iso_leave)
+iso :: proc(z: ^ZL) -> Iso_Guard {
+	if z == nil || z.vm == nil do return {}
+	saved, swapped := zvm.isolate_enter(z.vm)
+	return {z.vm, saved, swapped}
+}
+
+@(private)
+iso_leave :: proc(g: Iso_Guard) {
+	zvm.isolate_leave(g.vm, g.saved, g.swapped)
+}
+
 // The sources defects and samples point into: the loaded program's, from its session or its image.
 @(private)
 sources_of :: proc(z: ^ZL) -> ^[dynamic]diag.Source {
@@ -71,6 +92,7 @@ apply_sampler :: proc(z: ^ZL) {
 @(export, link_name = "zl_set_sampler")
 zl_set_sampler :: proc "c" (z: ^ZL, period_ns: i64, fn: zvm.Sampler_Fn, ctx: rawptr) {
 	context = runtime.default_context()
+	iso(z)
 	z.sampler, z.sampler_ctx, z.sample_ns = fn, ctx, period_ns
 	apply_sampler(z)
 }
@@ -80,6 +102,7 @@ zl_set_sampler :: proc "c" (z: ^ZL, period_ns: i64, fn: zvm.Sampler_Fn, ctx: raw
 @(export, link_name = "zl_set_alloc_sampling")
 zl_set_alloc_sampling :: proc "c" (z: ^ZL, bytes: i64) {
 	context = runtime.default_context()
+	iso(z)
 	z.sample_alloc = int(max(bytes, 0))
 	apply_sampler(z)
 }
@@ -140,8 +163,13 @@ zl_load :: proc "c" (z: ^ZL, name: cstring, source: cstring) -> i32 {
 	z.diags = diag_json(s)
 	if s.sink.error_count > 0 do return i32(s.sink.error_count)
 	z.session = s
+	vm := new(zvm.VM)
+	vm.isolated = true
+	vm.own_heap = zvm.isolate_new()
+	saved, swapped := zvm.isolate_enter(vm)
+	defer zvm.isolate_leave(vm, saved, swapped)
 	p := zvm.compile_program(&s.checker, s.modules[:], s.checker.file_prefix)
-	z.vm = new(zvm.VM)
+	z.vm = vm
 	zvm.vm_init(z.vm, p)
 	z.vm.fuel = z.fuel
 	z.vm.max_memory = z.max_memory
@@ -156,9 +184,14 @@ zl_load :: proc "c" (z: ^ZL, name: cstring, source: cstring) -> i32 {
 @(export, link_name = "zl_load_image")
 zl_load_image :: proc "c" (z: ^ZL, data: [^]u8, n: i64) -> i32 {
 	context = runtime.default_context()
+	vm := new(zvm.VM)
+	vm.isolated = true
+	vm.own_heap = zvm.isolate_new()
+	saved, swapped := zvm.isolate_enter(vm)
+	defer zvm.isolate_leave(vm, saved, swapped)
 	p, ok := load_image(z, data, n)
 	if !ok do return 1
-	z.vm = new(zvm.VM)
+	z.vm = vm
 	zvm.vm_init(z.vm, p)
 	z.vm.fuel = z.fuel
 	z.vm.max_memory = z.max_memory
@@ -171,6 +204,7 @@ zl_load_image :: proc "c" (z: ^ZL, data: [^]u8, n: i64) -> i32 {
 @(export, link_name = "zl_reload_image")
 zl_reload_image :: proc "c" (z: ^ZL, data: [^]u8, n: i64) -> i32 {
 	context = runtime.default_context()
+	iso(z)
 	if z.vm == nil do return zl_load_image(z, data, n)
 	np, ok := load_image(z, data, n)
 	if !ok do return 1
@@ -219,6 +253,7 @@ load_image :: proc(z: ^ZL, data: [^]u8, n: i64) -> (^zvm.Program, bool) {
 @(export, link_name = "zl_set_limits")
 zl_set_limits :: proc "c" (z: ^ZL, fuel: i64, max_bytes: i64) {
 	context = runtime.default_context()
+	iso(z)
 	z.fuel = fuel
 	z.max_memory = int(max_bytes)
 	if z.vm != nil {
@@ -232,6 +267,7 @@ zl_set_limits :: proc "c" (z: ^ZL, fuel: i64, max_bytes: i64) {
 @(export, link_name = "zl_reload")
 zl_reload :: proc "c" (z: ^ZL, source: cstring) -> i32 {
 	context = runtime.default_context()
+	iso(z)
 	s := driver.load_text(z.name, strings.clone_from_cstring(source), true, host_names(z))
 	z.diags = diag_json(s)
 	if s.sink.error_count > 0 do return i32(s.sink.error_count)
@@ -261,6 +297,7 @@ zl_reload :: proc "c" (z: ^ZL, source: cstring) -> i32 {
 @(export, link_name = "zl_call")
 zl_call :: proc "c" (z: ^ZL, name: cstring, args: [^]zvm.Host_Value, nargs: i32, result: ^zvm.Host_Value) -> i32 {
 	context = runtime.default_context()
+	iso(z)
 	if z.vm == nil do return 1
 	// the boundary is typed: arguments must match the function's inferred parameter types,
 	// which the program carries (from its checker, or from its image)
@@ -325,6 +362,7 @@ zl_output :: proc "c" (z: ^ZL) -> cstring {return z.output}
 @(export, link_name = "zl_spawn")
 zl_spawn :: proc "c" (z: ^ZL, name: cstring, args: [^]zvm.Host_Value, nargs: i32) -> i32 {
 	context = runtime.default_context()
+	iso(z)
 	if z.vm == nil do return -1
 	vals := make([]zvm.Val, nargs, context.temp_allocator)
 	for i in 0 ..< int(nargs) do vals[i] = zvm.from_host_vm(z.vm, args[i])
@@ -338,6 +376,7 @@ zl_spawn :: proc "c" (z: ^ZL, name: cstring, args: [^]zvm.Host_Value, nargs: i32
 @(export, link_name = "zl_step")
 zl_step :: proc "c" (z: ^ZL) -> i32 {
 	context = runtime.default_context()
+	iso(z)
 	if z.vm == nil do return 3
 	strings.builder_reset(&z.vm.out)
 	st := zvm.host_step(z.vm)
@@ -357,6 +396,7 @@ zl_step :: proc "c" (z: ^ZL) -> i32 {
 @(export, link_name = "zl_step_budget")
 zl_step_budget :: proc "c" (z: ^ZL, instructions: i64) -> i32 {
 	context = runtime.default_context()
+	iso(z)
 	if z.vm == nil do return 3
 	strings.builder_reset(&z.vm.out)
 	st := zvm.host_step_budget(z.vm, instructions)
@@ -374,6 +414,7 @@ zl_step_budget :: proc "c" (z: ^ZL, instructions: i64) -> i32 {
 @(export, link_name = "zl_next_deadline")
 zl_next_deadline :: proc "c" (z: ^ZL) -> i64 {
 	context = runtime.default_context()
+	iso(z)
 	if z.vm == nil do return -1
 	return zvm.host_next_deadline(z.vm)
 }
@@ -386,6 +427,20 @@ zl_next_deadline :: proc "c" (z: ^ZL) -> i64 {
 // no less than its own values.
 @(private)
 boundary_mismatch :: proc(want: zvm.Boundary_Param, h: zvm.Host_Value, v: zvm.Val) -> string {
+	// the shape first (the more useful message), then that a handle names a live value of
+	// this VM (not an expired one, nor another VM's)
+	if msg := shape_mismatch(want, h, v); msg != "" do return msg
+	stale := "a value that is no longer valid (a handle from an earlier call, not retained, or from another VM)"
+	#partial switch h.tag {
+	case .List:    if v.tag != .List do return stale
+	case .Record:  if v.tag != .Rec do return stale
+	case .Variant, .Map: if v.tag != .Ctor do return stale
+	}
+	return ""
+}
+
+@(private)
+shape_mismatch :: proc(want: zvm.Boundary_Param, h: zvm.Host_Value, v: zvm.Val) -> string {
 	if want.kind == .Any do return ""
 	got := ""
 	#partial switch h.tag {
@@ -398,9 +453,12 @@ boundary_mismatch :: proc(want: zvm.Boundary_Param, h: zvm.Host_Value, v: zvm.Va
 	case .Map: got = "Map"
 	case .Bytes: got = "Bytes"
 	case .HostRef: got = "HostRef"
-	case .Variant: if v.tag == .Ctor do got = check.display_type_name(zvm.as_ctor(v).ctor.type_name)
+	case .Variant:
+		if v.tag != .Ctor do return ""
+		got = check.display_type_name(zvm.as_ctor(v).ctor.type_name)
 	case .Record:
 		if want.kind != .Record do return "a record"
+		if v.tag != .Rec do return ""
 		r := zvm.as_rec(v)
 		names := make([]string, len(r.shape.names), context.temp_allocator)
 		copy(names, r.shape.names)
@@ -422,6 +480,7 @@ hv :: proc(z: ^ZL, v: zvm.Val) -> zvm.Host_Value {
 @(export, link_name = "zl_list")
 zl_list :: proc "c" (z: ^ZL, items: [^]zvm.Host_Value, n: i32) -> zvm.Host_Value {
 	context = runtime.default_context()
+	iso(z)
 	vals := make([]zvm.Val, n, context.temp_allocator)
 	for i in 0 ..< int(n) do vals[i] = zvm.from_host_vm(z.vm, items[i])
 	return hv(z, zvm.host_list(vals))
@@ -430,6 +489,7 @@ zl_list :: proc "c" (z: ^ZL, items: [^]zvm.Host_Value, n: i32) -> zvm.Host_Value
 @(export, link_name = "zl_list_get")
 zl_list_get :: proc "c" (z: ^ZL, list: zvm.Host_Value, i: i64) -> zvm.Host_Value {
 	context = runtime.default_context()
+	iso(z)
 	v, ok := zvm.host_lookup(z.vm, list.ref)
 	if !ok || v.tag != .List do return {}
 	items := zvm.as_list(v).items
@@ -440,6 +500,7 @@ zl_list_get :: proc "c" (z: ^ZL, list: zvm.Host_Value, i: i64) -> zvm.Host_Value
 @(export, link_name = "zl_record")
 zl_record :: proc "c" (z: ^ZL, names: [^]cstring, vals: [^]zvm.Host_Value, n: i32) -> zvm.Host_Value {
 	context = runtime.default_context()
+	iso(z)
 	ns := make([]string, n, context.temp_allocator)
 	vs := make([]zvm.Val, n, context.temp_allocator)
 	for i in 0 ..< int(n) {
@@ -453,6 +514,7 @@ zl_record :: proc "c" (z: ^ZL, names: [^]cstring, vals: [^]zvm.Host_Value, n: i3
 @(export, link_name = "zl_record_get")
 zl_record_get :: proc "c" (z: ^ZL, rec: zvm.Host_Value, name: cstring, out: ^zvm.Host_Value) -> i32 {
 	context = runtime.default_context()
+	iso(z)
 	v, ok := zvm.host_lookup(z.vm, rec.ref)
 	if !ok || v.tag != .Rec do return 0
 	f, has := zvm.rec_get(zvm.as_rec(v), string(name))
@@ -465,6 +527,7 @@ zl_record_get :: proc "c" (z: ^ZL, rec: zvm.Host_Value, name: cstring, out: ^zvm
 @(export, link_name = "zl_record_name")
 zl_record_name :: proc "c" (z: ^ZL, rec: zvm.Host_Value, i: i64) -> cstring {
 	context = runtime.default_context()
+	iso(z)
 	v, ok := zvm.host_lookup(z.vm, rec.ref)
 	if !ok || v.tag != .Rec do return nil
 	names := zvm.as_rec(v).shape.names
@@ -476,6 +539,7 @@ zl_record_name :: proc "c" (z: ^ZL, rec: zvm.Host_Value, i: i64) -> cstring {
 @(export, link_name = "zl_variant")
 zl_variant :: proc "c" (z: ^ZL, ctor: cstring, args: [^]zvm.Host_Value, n: i32, out: ^zvm.Host_Value) -> i32 {
 	context = runtime.default_context()
+	iso(z)
 	vals := make([]zvm.Val, n, context.temp_allocator)
 	for i in 0 ..< int(n) do vals[i] = zvm.from_host_vm(z.vm, args[i])
 	v, ok := zvm.host_variant(z.vm, string(ctor), vals)
@@ -487,6 +551,7 @@ zl_variant :: proc "c" (z: ^ZL, ctor: cstring, args: [^]zvm.Host_Value, n: i32, 
 @(export, link_name = "zl_variant_arg")
 zl_variant_arg :: proc "c" (z: ^ZL, variant: zvm.Host_Value, i: i64) -> zvm.Host_Value {
 	context = runtime.default_context()
+	iso(z)
 	v, ok := zvm.host_lookup(z.vm, variant.ref)
 	if !ok || v.tag != .Ctor do return {}
 	args := zvm.as_ctor(v).args
@@ -497,6 +562,7 @@ zl_variant_arg :: proc "c" (z: ^ZL, variant: zvm.Host_Value, i: i64) -> zvm.Host
 @(export, link_name = "zl_some")
 zl_some :: proc "c" (z: ^ZL, v: zvm.Host_Value) -> zvm.Host_Value {
 	context = runtime.default_context()
+	iso(z)
 	x, _ := zvm.host_variant(z.vm, "Option.Some", {zvm.from_host_vm(z.vm, v)})
 	return hv(z, x)
 }
@@ -504,6 +570,7 @@ zl_some :: proc "c" (z: ^ZL, v: zvm.Host_Value) -> zvm.Host_Value {
 @(export, link_name = "zl_none")
 zl_none :: proc "c" (z: ^ZL) -> zvm.Host_Value {
 	context = runtime.default_context()
+	iso(z)
 	x, _ := zvm.host_variant(z.vm, "Option.None", {})
 	return hv(z, x)
 }
@@ -511,6 +578,7 @@ zl_none :: proc "c" (z: ^ZL) -> zvm.Host_Value {
 @(export, link_name = "zl_bytes")
 zl_bytes :: proc "c" (z: ^ZL, data: [^]u8, n: i64) -> zvm.Host_Value {
 	context = runtime.default_context()
+	iso(z)
 	return hv(z, zvm.from_host_vm(z.vm, zvm.Host_Value{tag = .Bytes, s = cstring(data), i = n}))
 }
 
@@ -518,6 +586,7 @@ zl_bytes :: proc "c" (z: ^ZL, data: [^]u8, n: i64) -> zvm.Host_Value {
 @(export, link_name = "zl_map")
 zl_map :: proc "c" (z: ^ZL, keys: [^]zvm.Host_Value, vals: [^]zvm.Host_Value, n: i32) -> zvm.Host_Value {
 	context = runtime.default_context()
+	iso(z)
 	m, ok := zvm.run_fn_args(z.vm, "Map.new", {})
 	if !ok do return {}
 	for i in 0 ..< int(n) {
@@ -531,6 +600,7 @@ zl_map :: proc "c" (z: ^ZL, keys: [^]zvm.Host_Value, vals: [^]zvm.Host_Value, n:
 @(export, link_name = "zl_map_get")
 zl_map_get :: proc "c" (z: ^ZL, m: zvm.Host_Value, key: zvm.Host_Value, out: ^zvm.Host_Value) -> i32 {
 	context = runtime.default_context()
+	iso(z)
 	mv, ok := zvm.host_lookup(z.vm, m.ref)
 	if !ok do return 0
 	r, rok := zvm.run_fn_args(z.vm, "Map.get", {mv, zvm.from_host_vm(z.vm, key)})
@@ -543,6 +613,7 @@ zl_map_get :: proc "c" (z: ^ZL, m: zvm.Host_Value, key: zvm.Host_Value, out: ^zv
 @(export, link_name = "zl_map_entries")
 zl_map_entries :: proc "c" (z: ^ZL, m: zvm.Host_Value) -> zvm.Host_Value {
 	context = runtime.default_context()
+	iso(z)
 	mv, ok := zvm.host_lookup(z.vm, m.ref)
 	if !ok do return {}
 	r, rok := zvm.run_fn_args(z.vm, "Map.entries", {mv})
@@ -554,6 +625,7 @@ zl_map_entries :: proc "c" (z: ^ZL, m: zvm.Host_Value) -> zvm.Host_Value {
 @(export, link_name = "zl_retain")
 zl_retain :: proc "c" (z: ^ZL, v: zvm.Host_Value) -> zvm.Host_Value {
 	context = runtime.default_context()
+	iso(z)
 	if v.ref != 0 do zvm.host_retain(z.vm, v.ref)
 	return v
 }
@@ -561,6 +633,7 @@ zl_retain :: proc "c" (z: ^ZL, v: zvm.Host_Value) -> zvm.Host_Value {
 @(export, link_name = "zl_release")
 zl_release :: proc "c" (z: ^ZL, v: zvm.Host_Value) {
 	context = runtime.default_context()
+	iso(z)
 	if v.ref != 0 do zvm.host_release(z.vm, v.ref)
 }
 
@@ -570,6 +643,7 @@ zl_release :: proc "c" (z: ^ZL, v: zvm.Host_Value) {
 @(export, link_name = "zl_call_value")
 zl_call_value :: proc "c" (z: ^ZL, f: zvm.Host_Value, args: [^]zvm.Host_Value, nargs: i32, result: ^zvm.Host_Value) -> i32 {
 	context = runtime.default_context()
+	iso(z)
 	if z.vm == nil do return 1
 	fv, ok := zvm.host_lookup(z.vm, f.ref)
 	if !ok || fv.tag != .Clo {
@@ -602,6 +676,7 @@ zl_call_value :: proc "c" (z: ^ZL, f: zvm.Host_Value, args: [^]zvm.Host_Value, n
 @(export, link_name = "zl_host_ref")
 zl_host_ref :: proc "c" (z: ^ZL, ptr: rawptr, kind: cstring) -> zvm.Host_Value {
 	context = runtime.default_context()
+	iso(z)
 	return zvm.Host_Value{tag = .HostRef, i = i64(uintptr(ptr)), s = kind}
 }
 
@@ -611,6 +686,7 @@ zl_host_ref :: proc "c" (z: ^ZL, ptr: rawptr, kind: cstring) -> zvm.Host_Value {
 @(export, link_name = "zl_wait_handle")
 zl_wait_handle :: proc "c" (z: ^ZL) -> i32 {
 	context = runtime.default_context()
+	iso(z)
 	if z.vm == nil do return -1
 	return i32(zvm.host_wait_handle(z.vm))
 }

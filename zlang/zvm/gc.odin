@@ -3,6 +3,7 @@ package zvm
 import "base:runtime"
 import "core:fmt"
 import "core:mem"
+import "core:sync"
 
 // Precise mark-sweep collection at instruction safepoints.
 //
@@ -47,8 +48,9 @@ Header :: struct {
 #assert(size_of(Header) % 16 == 0)
 
 Heap :: struct {
-	id:        u32, // 0 for the main thread; each parallel worker gets its own (spec §6.4)
+	id:        u32, // 0 for the main thread; each parallel worker and each isolate gets its own
 	objects:   ^Header,
+	perms:     ^Header, // an isolate's permanent objects (its program's constants), freed with it
 	allocated: int, // bytes since the last collection
 	live:      int, // bytes surviving the last collection
 	threshold: int,
@@ -77,6 +79,10 @@ gc_block :: proc(kind: Obj_Kind, size: int, count: int) -> rawptr {
 	h.heap_id = heap.id
 	h.next = nil
 	h.marked = false
+	if heap.perm_mode && heap.id != 0 {
+		h.next = heap.perms // only isolates free their constants (their program goes with them)
+		heap.perms = h
+	}
 	if !heap.perm_mode {
 		h.next = heap.objects
 		heap.objects = h
@@ -268,6 +274,7 @@ gc_safepoint :: proc(vm: ^VM) {
 
 gc_collect :: proc(current: ^VM) {
 	for vm in live_vms {
+		if vm.heap_id != heap.id do continue // another isolate's: its heap is not this one
 		top := top_of(vm)
 		// registers above the live window are dead: clear them so they can never be traced later
 		for i in top ..< vm.high_water do vm.regs[i] = UNIT
@@ -362,4 +369,52 @@ obj_size :: proc(h: ^Header) -> int {
 	case .Scope:  return size_of(Header) + size_of(Scope_O)
 	}
 	return size_of(Header)
+}
+
+// ---------------------------------------------------------------- isolates (spec §12.3)
+
+// A heap of its own for an embedded VM, so each plugin collects, is budgeted and is freed on
+// its own. The thread's active heap is swapped in by isolate_enter on every entry from the host.
+isolate_new :: proc() -> Heap {
+	return Heap{id = sync.atomic_add(&next_heap_id, 1), threshold = gc_initial_threshold()}
+}
+
+// Makes `vm`'s heap the thread's active one; returns the one to restore.
+isolate_enter :: proc(vm: ^VM) -> (saved: Heap, swapped: bool) {
+	if vm == nil || !vm.isolated || heap.id == vm.own_heap.id do return {}, false
+	saved = heap
+	heap = vm.own_heap
+	return saved, true
+}
+
+isolate_leave :: proc(vm: ^VM, saved: Heap, swapped: bool) {
+	if !swapped do return
+	vm.own_heap = heap
+	heap = saved
+}
+
+// Frees every object of an isolate's heap (its VM is being destroyed).
+isolate_free :: proc(h: ^Heap) {
+	free_list :: proc(first: ^Header) {
+		for o := first; o != nil; {
+			next := o.next
+			obj := rawptr(uintptr(o) + size_of(Header))
+			#partial switch o.kind {
+			case .Inst:  delete((^Inst)(obj).clauses)
+			case .Fiber:
+				delete((^Fiber)(obj).waiters)
+				delete((^Fiber)(obj).scopes)
+			case .Chan:
+				delete((^Chan_O)(obj).items)
+				delete((^Chan_O)(obj).waiters)
+			case .Scope: delete((^Scope_O)(obj).children)
+			}
+			mem.free(o, runtime.heap_allocator())
+			o = next
+		}
+	}
+	free_list(h.objects)
+	free_list(h.perms)
+	delete(h.marks)
+	h^ = {}
 }

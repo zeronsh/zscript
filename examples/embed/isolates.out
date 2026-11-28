@@ -1,0 +1,4 @@
+B stays within its 4 MB budget while A holds 400000 rows: 0
+A counts its own rows: 400000
+B refuses A's value: 2 (not a value of this plugin)
+after A is destroyed, B still works: 0
