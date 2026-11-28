@@ -1,6 +1,6 @@
 package zvm
 
-import "core:mem/virtual"
+import "base:runtime"
 
 import "../diag"
 import "../syntax"
@@ -222,7 +222,7 @@ Program :: struct {
 	reclaimed:    bool,
 	// a program loaded from an image: everything but its names and constructor descriptions
 	// lives here, freed when the generation is reclaimed (register 166)
-	arena:        ^virtual.Arena,
+	arena:        ^runtime.Arena, // blocks from the heap: no system call per load
 }
 
 Boundary_Kind :: enum u8 {

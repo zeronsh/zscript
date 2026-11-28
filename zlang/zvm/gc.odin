@@ -3,7 +3,6 @@ package zvm
 import "base:runtime"
 import "core:fmt"
 import "core:mem"
-import "core:mem/virtual"
 import "core:sync"
 
 // Precise mark-sweep collection at instruction safepoints.
@@ -590,7 +589,7 @@ release_program_memory :: proc(prog: ^Program) {
 	prog.protos, prog.fns, prog.vals = nil, nil, nil
 	prog.fn_ids, prog.val_ids, prog.op_ids, prog.builtin_ids, prog.strings = nil, nil, nil, nil, nil
 	prog.val_cache, prog.val_state = nil, nil
-	virtual.arena_destroy(prog.arena)
+	runtime.arena_destroy(prog.arena)
 	free(prog.arena, heap_alloc)
 	prog.arena = nil
 }

@@ -6,7 +6,6 @@ import "../diag"
 import "../syntax"
 import "core:fmt"
 import "core:mem"
-import "core:mem/virtual"
 import "core:slice"
 import "core:os"
 import "core:strconv"
@@ -523,7 +522,7 @@ r_text :: proc(r: ^Reader) -> string {
 intern_name :: proc(s: string) -> string {
 	if v, ok := heap.names[s]; ok do return v
 	heap_alloc := runtime.heap_allocator()
-	if heap.names == nil do heap.names = make(map[string]string, 1024, heap_alloc)
+	if heap.names == nil do heap.names = make(map[string]string, 2048, heap_alloc) // a program has a few thousand
 	c := strings.clone(s, heap_alloc)
 	heap.names[c] = c
 	return c
@@ -699,14 +698,14 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 	heap_alloc := runtime.heap_allocator()
 	p = new(Program, heap_alloc)
 	p.shapes = isolate_shapes()
-	arena := new(virtual.Arena, heap_alloc)
-	if virtual.arena_init_growing(arena) == nil {
+	arena := new(runtime.Arena, heap_alloc)
+	if runtime.arena_init(arena, 64 * 1024, heap_alloc) == nil {
 		p.arena = arena
 	} else {
 		free(arena, heap_alloc)
 	}
 	// at this procedure's scope, unconditionally: a `context` change ends with its block
-	context.allocator = p.arena != nil ? virtual.arena_allocator(p.arena) : context.allocator
+	context.allocator = p.arena != nil ? runtime.arena_allocator(p.arena) : context.allocator
 	ok_load := false
 	loading := p // `p` is already nil when a failed load's defers run
 	defer if !ok_load {
@@ -1175,8 +1174,20 @@ intern_ctor :: proc(read: Ctor_Info) -> ^Ctor_Info {
 
 // The interning key of a constructor description (temporary): its whole identity, tag included.
 ctor_key :: proc(info: Ctor_Info) -> string {
-	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, "%s|%s|%d|%d", info.name, info.type_name, info.arity, info.tag)
-	for f in info.fields do fmt.sbprintf(&b, "|%s", f)
+	// built by hand: formatting was most of loading an image's constructor table
+	n := len(info.name) + len(info.type_name) + 2 + 2 * 21
+	for f in info.fields do n += len(f) + 1
+	b := strings.builder_make(0, n, context.temp_allocator)
+	strings.write_string(&b, info.name)
+	strings.write_byte(&b, '|')
+	strings.write_string(&b, info.type_name)
+	strings.write_byte(&b, '|')
+	strings.write_int(&b, info.arity)
+	strings.write_byte(&b, '|')
+	strings.write_int(&b, info.tag)
+	for f in info.fields {
+		strings.write_byte(&b, '|')
+		strings.write_string(&b, f)
+	}
 	return strings.to_string(b)
 }
