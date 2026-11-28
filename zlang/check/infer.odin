@@ -235,7 +235,7 @@ unknown_name :: proc(c: ^Checker, span: Span, name: string) -> Type_Id {
 		}
 		return c.s.t_error
 	}
-	d := err(c, "Z0201", span, "unknown name `%s`", name)
+	d := err(c, "Z0201", span, "unknown name `%s`", display_type_name(name))
 	switch name {
 	case "assertEqual", "assertEquals", "assert_eq", "assert_equal", "assertEqualS", "AssertEqual":
 		diag.with_fix(d, "use `assertEq`", span, "assertEq", .Machine)

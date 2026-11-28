@@ -3,6 +3,7 @@ package check
 import "../diag"
 import "../syntax"
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 
 // Constructor namespaces (spec §3.4). A constructor belongs to its type, and its identity is
@@ -59,9 +60,9 @@ resolve_ctor :: proc(c: ^Checker, name: string, span: Span, expected: Type_Id = 
 
 @(private)
 resolve_ctor_name :: proc(c: ^Checker, name: string, span: Span, expected: Type_Id = 0) -> (key: string, found: bool) {
-	if strings.index_byte(name, '.') >= 0 {
+	if dot := strings.index_byte(name, '.'); dot >= 0 {
 		if _, ok := c.ctors[name]; ok do return name, true
-		return "", false
+		return resolve_qualified_ctor(c, name[:dot], name[dot + 1:], span, expected)
 	}
 	cands, has := c.ctor_names[name]
 	if !has || len(cands) == 0 do return "", false
@@ -86,6 +87,42 @@ resolve_ctor_name :: proc(c: ^Checker, name: string, span: Span, expected: Type_
 	d := err(c, "Z0211", span, "constructor `%s` is ambiguous: it could be %s", name, strings.join(quoted[:], " or ", context.temp_allocator))
 	for k in cands do diag.with_fix(d, fmt.tprintf("use `%s`", k), span, k, .Review)
 	diag.with_help(d, "qualify it with its type, or give the value a type the constructor can be read from")
+	return cands[0], true
+}
+
+// `Error.Timeout` where several modules declare `Error` and this file declares none: the
+// candidates are the `Timeout`s of types named `Error` in any module. Like a bare constructor,
+// it resolves to the only one, then the expected type's, then the current file's; otherwise it
+// is ambiguous (Z0212) and the fixes qualify the type through an import alias.
+@(private)
+resolve_qualified_ctor :: proc(c: ^Checker, type_name, ctor: string, span: Span, expected: Type_Id) -> (key: string, found: bool) {
+	cands := make([dynamic]string, context.temp_allocator)
+	for k in c.ctor_names[ctor] {
+		tn := c.ctors[k].type_name
+		if i := strings.index(tn, "::"); i >= 0 && tn[i + 2:] == type_name do append(&cands, k)
+	}
+	if len(cands) == 0 do return "", false
+	if len(cands) == 1 do return cands[0], true
+	if expected != 0 {
+		if tn, ok := expected_type_name(c, expected); ok {
+			for k in cands do if c.ctors[k].type_name == tn do return k, true
+		}
+	}
+	for k in cands do if c.ctors[k].file == c.cur_file do return k, true
+	quoted := make([dynamic]string, context.temp_allocator)
+	for k in cands do append(&quoted, fmt.tprintf("`%s`", display_type_name(c.ctors[k].type_name)))
+	d := err(c, "Z0212", span, "type `%s` is ambiguous: several modules declare it (%s)", type_name, strings.join(quoted[:], ", ", context.temp_allocator))
+	fixes := make([dynamic]string, context.temp_allocator)
+	if fa, has := c.aliases[c.cur_file]; has {
+		for k in cands {
+			tn := c.ctors[k].type_name
+			mod := tn[:strings.index(tn, "::")]
+			for alias, prefix in fa do if strings.trim_suffix(prefix, ".") == mod do append(&fixes, fmt.tprintf("%s.%s.%s", alias, type_name, ctor))
+		}
+	}
+	slice.sort(fixes[:])
+	for f in fixes do diag.with_fix(d, fmt.tprintf("qualify it: `%s`", f), span, f, .Review)
+	diag.with_help(d, "qualify the type through its module's import alias, or give the value a type the constructor can be read from (`x: net.Error = Error.Timeout`)")
 	return cands[0], true
 }
 

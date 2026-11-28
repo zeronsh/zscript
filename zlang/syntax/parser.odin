@@ -4158,6 +4158,20 @@ qualified_ctor :: proc(p: ^Parser, t: Token) -> (string, Span) {
 	return text(p, t), t.span
 }
 
+@(private)
+parse_ctor_args :: proc(p: ^Parser, name: string, start, name_end: Span) -> ^Pattern {
+	c := Ctor_P{name = name}
+	end_span := name_end
+	if accept(p, .LParen) {
+		for !at(p, .RParen) && !at(p, .EOF) {
+			append(&c.args, parse_pattern(p))
+			if !accept(p, .Comma) do break
+		}
+		end_span = expect(p, .RParen, "to close the constructor pattern").span
+	}
+	return new_pat(diag.span_join(start, end_span), c)
+}
+
 // A pattern, with alternatives: `Red | Green`, `Some(1 | 2)` (spec §5).
 @(private)
 parse_pattern :: proc(p: ^Parser) -> ^Pattern {
@@ -4178,6 +4192,14 @@ parse_pattern1 :: proc(p: ^Parser) -> ^Pattern {
 	t := peek(p)
 	#partial switch t.kind {
 	case .Ident:
+		// `net.Error.Timeout(ms)`: a constructor of an imported module's type, through its alias
+		if peek(p, 1).kind == .Dot && peek(p, 2).kind == .Upper && peek(p, 3).kind == .Dot && peek(p, 4).kind == .Upper {
+			advance(p)
+			advance(p)
+			ty := advance(p)
+			name, end_span := qualified_ctor(p, ty)
+			return parse_ctor_args(p, fmt.aprintf("%s.%s", text(p, t), name), t.span, end_span)
+		}
 		advance(p)
 		w := text(p, t)
 		if w == "_" do return new_pat(t.span, Wild_P{})
@@ -4185,15 +4207,7 @@ parse_pattern1 :: proc(p: ^Parser) -> ^Pattern {
 	case .Upper:
 		advance(p)
 		name, end_span := qualified_ctor(p, t)
-		c := Ctor_P{name = name}
-		if accept(p, .LParen) {
-			for !at(p, .RParen) && !at(p, .EOF) {
-				append(&c.args, parse_pattern(p))
-				if !accept(p, .Comma) do break
-			}
-			end_span = expect(p, .RParen, "to close the constructor pattern").span
-		}
-		return new_pat(diag.span_join(t.span, end_span), c)
+		return parse_ctor_args(p, name, t.span, end_span)
 	case .Int:
 		advance(p)
 		v, _ := strconv.parse_i64(text(p, t))

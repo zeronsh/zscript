@@ -1,0 +1,26 @@
+-- Constructors of imported types that share a name (spec §3.4, §20.6): `net.Error.Timeout`
+-- names one through its module's alias, in expressions and patterns, and a bare
+-- `Error.Locked` resolves by the expected type when several modules declare `Error`.
+net = import("lib/net_types")
+db = import("lib/db_types")
+
+fn netCode(e: net.Error) -> Int
+    match e with
+        net.Error.Timeout(n) then n
+    end
+end
+
+fn dbText(e: db.Error) -> String
+    match e with
+        Error.Locked then "locked (bare, by the scrutinee's type)"
+    end
+end
+
+fn main()
+    print(netCode(net.Error.Timeout(7)))
+    print(netCode(net.fetch()))
+    locked: db.Error = Error.Locked
+    print(dbText(locked))
+    print(db.Error.retryable(db.query()))
+    print(locked == db.query())
+end

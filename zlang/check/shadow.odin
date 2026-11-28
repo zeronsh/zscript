@@ -218,6 +218,19 @@ ambiguous_name :: proc(r: ^Renamer, name: string, span: Span, what: string) {
 	}
 }
 
+// `alias.T` where `alias` is an import of this file and `T` a capitalized name: the type's
+// identity in that module (renamed when several modules declare it, plain otherwise).
+@(private = "file")
+r_alias_type :: proc(r: ^Renamer, alias, t: string) -> (string, bool) {
+	if r.c == nil || len(t) == 0 || t[0] < 'A' || t[0] > 'Z' do return "", false
+	fa, has := r.c.aliases[r.file]
+	if !has do return "", false
+	prefix, isal := fa[alias]
+	if !isal do return "", false
+	if key, renamed := r.by_prefix[prefix][t]; renamed do return key, true
+	return t, true
+}
+
 // `T` or `T.member` with T renamed.
 @(private = "file")
 r_name :: proc(r: ^Renamer, name: string) -> string {
@@ -287,7 +300,15 @@ r_pat :: proc(r: ^Renamer, p: ^syntax.Pattern) {
 	if p == nil do return
 	#partial switch &v in p.v {
 	case syntax.Ctor_P:
-		v.name = r_name(r, v.name)
+		// `net.Error.Timeout(ms)` (the parser keeps the alias in the name)
+		if len(v.name) > 0 && v.name[0] >= 'a' && v.name[0] <= 'z' {
+			if d1 := strings.index_byte(v.name, '.'); d1 > 0 {
+				rest := v.name[d1 + 1:]
+				if d2 := strings.index_byte(rest, '.'); d2 > 0 {
+					if key, ok := r_alias_type(r, v.name[:d1], rest[:d2]); ok do v.name = strings.concatenate({key, rest[d2:]})
+				}
+			}
+		} else do v.name = r_name(r, v.name)
 		for a in v.args do r_pat(r, a)
 	case syntax.Record_P:
 		for f in v.fields do r_pat(r, f.pat)
@@ -316,6 +337,30 @@ r_expr :: proc(r: ^Renamer, e: ^syntax.Expr) {
 		r_expr(r, v.spread)
 		for f in v.fields do r_expr(r, f.value)
 	case syntax.Field_E:
+		// `net.Error.Timeout`, `net.Error.describe`: a member of an imported module's type,
+		// through its alias, by the type's identity (`net::Error.Timeout` when renamed)
+		if inner, isf := v.object.v.(syntax.Field_E); isf && len(v.name) > 0 {
+			if id, isid := inner.object.v.(syntax.Ident_E); isid {
+				if key, ok := r_alias_type(r, id.name, inner.name); ok {
+					if _, is_eff := r.effects[key]; is_eff {
+						v.object.v = syntax.Ident_E{name = key} // `net.Log.line(x)`: an operation
+					} else {
+						e.v = syntax.Ident_E{name = strings.concatenate({key, ".", v.name})}
+					}
+					return
+				}
+			}
+		}
+		if id, isid := v.object.v.(syntax.Ident_E); isid {
+			if dot := strings.index_byte(v.name, '.'); dot > 0 {
+				if key, ok := r_alias_type(r, id.name, v.name[:dot]); ok {
+					if _, is_eff := r.effects[key]; !is_eff {
+						e.v = syntax.Ident_E{name = strings.concatenate({key, v.name[dot:]})}
+						return
+					}
+				}
+			}
+		}
 		// `net.Log` (an import alias, then a capitalized name): that module's effect, handler or
 		// type, by its identity (`net::Log` when renamed)
 		if id, isid := v.object.v.(syntax.Ident_E); isid && r.c != nil && len(v.name) > 0 && v.name[0] >= 'A' && v.name[0] <= 'Z' {

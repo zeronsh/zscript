@@ -1,0 +1,13 @@
+-- expect-codes: Z0212
+-- `Error.Timeout` where two imported modules declare `Error` with a `Timeout`, this file
+-- declares none, and nothing gives the expected type: ambiguous, with a fix per alias
+-- (`ea.Error.Timeout`). `Error.Refused` is unique, and an annotation picks the other.
+ea = import("lib/err_a")
+eb = import("lib/err_b")
+
+fn main()
+    print(Error.Timeout)
+    print(Error.Refused)
+    x: eb.Error = Error.Timeout
+    print(x)
+end

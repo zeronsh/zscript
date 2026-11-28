@@ -12,3 +12,9 @@ fn describe(e: Error) -> String
         Locked then "the table is locked"
     end
 end
+
+fn Error.retryable(e: Error) -> Bool
+    match e with
+        Locked then true
+    end
+end
