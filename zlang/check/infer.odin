@@ -863,6 +863,14 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 	#partial switch &cv in v.callee.v {
 	case syntax.Ident_E:
 		name := cv.name
+		if (name == "Console.WriteLine" || name == "Console.Write") && lookup_local(c, "Console") == nil {
+			// `Console.WriteLine(x)` (C#, read as a qualified name): `print(x)`; `Write` has no
+			// newline, which `print` adds
+			d := rerr(c, "Z0203", v.callee.span, "Zlang prints a line with `print`")
+			diag.with_fix(d, "write `print`", v.callee.span, "print", name == "Console.WriteLine" ? .Machine : .Review)
+			cv.name = "print"
+			return infer_call(c, e, v, expected)
+		}
 		if name == "assertFailsWith" && len(v.args) == 2 && lookup_local(c, name) == nil {
 			// `assertFailsWith(=> body, expected)`: rewritten here, like `orFail`, so the error
 			// is compared at its concrete type:
