@@ -401,6 +401,21 @@ main :: proc() {
 		os.exit(cmd_fmt(positional[:], slice.contains(args, "--check"), slice.contains(args, "--stdout")))
 	case "idioms":
 		fmt.print(IDIOMS)
+	case "internal":
+		// `zl internal prelude-graph`: regenerates zlang/check/prelude_graph_gen.odin (register 160)
+		if len(positional) >= 1 && positional[0] == "prelude-graph" {
+			s := driver.load_text("<graph>", "fn main()\n    ()\nend\n", false, nil)
+			if s.sink.error_count > 0 {print_diags(s); os.exit(1)}
+			fmt.print(check.prelude_graph_source(&s.checker))
+			os.exit(0)
+		}
+		if len(positional) >= 1 && positional[0] == "prelude-graph-current" {
+			ok := check.PRELUDE_GRAPH_HASH == check.prelude_text_hash(driver.PRELUDE)
+			fmt.println(ok ? "current" : "stale: run tools/gen_prelude_graph.sh")
+			os.exit(ok ? 0 : 1)
+		}
+		fmt.eprintln("usage: zl internal prelude-graph | prelude-graph-current")
+		os.exit(2)
 	case "version", "--version":
 		fmt.println("zl", VERSION)
 	case "help", "--help", "-h":

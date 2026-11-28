@@ -319,6 +319,9 @@ fi
 # a hole offers the fields in scope that fit, as fixes, and not its own function
 hf=$($ZL check --json tests/check/hole_fields.zl 2>/dev/null)
 if grep -q '"replace":"u.name"' <<<"$hf" && ! grep -q 'describe :' <<<"$hf"; then pass=$((pass+1)); echo "PASS hole candidates"; else fail=$((fail+1)); echo "FAIL hole candidates"; fi
+# the prelude's precomputed call graph (register 160) matches the prelude: after editing
+# std/prelude.zl, run tools/gen_prelude_graph.sh (a stale one is ignored, and checks are slower)
+if $ZL internal prelude-graph-current >/dev/null 2>&1; then pass=$((pass+1)); echo "PASS prelude graph current"; else fail=$((fail+1)); echo "FAIL prelude graph stale: run tools/gen_prelude_graph.sh"; fi
 # signatures (spec §13): `zl sig` against golden files, what agents read to learn a program
 for f in tests/sig/*.zl; do
   if [[ "$($ZL sig "$f")" == "$(cat "${f%.zl}.sig")" ]]; then pass=$((pass+1)); echo "PASS $f (sig)"; else fail=$((fail+1)); echo "FAIL $f (sig)"; diff <($ZL sig "$f") "${f%.zl}.sig" | head; fi

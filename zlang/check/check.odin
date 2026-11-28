@@ -1038,7 +1038,18 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 			}
 		}
 	}
+	// the prelude's resolved call graph (register 160), unless the program renames some of it
+	use_graph := len(c.prelude_shadowed) == 0 && len(c.prelude_types) == 0
 	for &n in nodes {
+		if use_graph && n.file == 0 {
+			if deps, ok := prelude_graph_edges(c, n.key); ok {
+				for d in deps do if j, has := index[d]; has do append(&n.edges, j)
+				if n.kind == .Fn {
+					if j, has := index[prelude_key(c, "ensure")]; has do append(&n.edges, j)
+				}
+				continue
+			}
+		}
 		refs := make(map[string]bool, 16, context.temp_allocator)
 		switch n.kind {
 		case .Fn:

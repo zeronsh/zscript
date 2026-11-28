@@ -835,7 +835,11 @@ perform_op :: proc(c: ^Checker, effect, op_name: string, args: []^syntax.Expr, s
 			for a in args do infer(c, a)
 			return new_var(s, c.level)
 		}
-		t := infer(c, args[0])
+		// a constructor written out (`fail(TimedOut(url))`) is read against the error type the
+		// function may raise, when its row names exactly one (an annotation's `Fail<NetError>`)
+		expected: Type_Id
+		if written_ctor(args[0]) do expected = single_raised_type(c)
+		t := infer(c, args[0], expected)
 		require_fail(c, c.eff, t, args[0].span, raised_ctor(args[0]))
 		return new_var(s, c.level) // never returns: any type
 	}
@@ -4186,6 +4190,33 @@ is_json_encode_call :: proc(e: ^syntax.Expr) -> bool {
 		return isid && id.name == "Json" && cv.name == "encode"
 	case syntax.Ident_E:
 		return cv.name == "Json.encode"
+	}
+	return false
+}
+
+// The one error type the current row's `Fail` names, instantiated (0 when none or several).
+@(private)
+single_raised_type :: proc(c: ^Checker) -> Type_Id {
+	s := &c.s
+	payload, ok := row_find(s, c.eff, UNION_EFFECT)
+	if !ok do return 0
+	pn := node(s, payload)
+	if pn.kind != .Con || len(pn.args) != 1 do return 0
+	labels := row_labels(s, pn.args[0])
+	if len(labels) != 1 do return 0
+	if _, known := c.types[labels[0]]; !known do return 0
+	return owner_type(c, labels[0])
+}
+
+// `TimedOut(url)` or `Empty` as written, before inference (a capitalized callee or name).
+@(private)
+written_ctor :: proc(e: ^syntax.Expr) -> bool {
+	upper :: proc(n: string) -> bool {return len(n) > 0 && n[0] >= 'A' && n[0] <= 'Z'}
+	#partial switch v in e.v {
+	case syntax.Call_E:
+		if id, isid := v.callee.v.(syntax.Ident_E); isid do return upper(id.name)
+	case syntax.Ident_E:
+		return upper(v.name)
 	}
 	return false
 }

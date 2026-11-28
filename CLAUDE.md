@@ -17,7 +17,7 @@ What this means in practice:
 
 ## Working in this repo
 
-- Build: `ODIN=<path to odin> ./build.sh` produces `bin/zl` (`OPT=minimal` builds faster). Test: `tests/run.sh`. Every change must keep the suite green. New semantics get a test in `tests/run/` (golden `.out`) or `tests/check/` (`-- expect-codes:`).
+- Build: `ODIN=<path to odin> ./build.sh` produces `bin/zl` (`OPT=minimal` builds faster). Test: `tests/run.sh`. Every change must keep the suite green. After editing `std/prelude.zl`, run `tools/gen_prelude_graph.sh` to regenerate the prelude's call graph (the suite fails while it is stale). New semantics get a test in `tests/run/` (golden `.out`) or `tests/check/` (`-- expect-codes:`).
 - Layout: `zlang/syntax` (lexer, parser, AST), `zlang/check` (inference), `zlang/t0` (reference evaluator), `zlang/diag` (diagnostics and code catalog), `zlang/cli` (`zl`), `std/prelude.zl`.
 - `docs/status.md` must stay truthful about what is implemented and where the code deviates from the spec.
 - Agents are first-class users (spec §13). Every new diagnostic gets a stable code, an entry in `zlang/diag/codes.odin` with an idiomatic example, and a structured fix wherever one is possible. Codes are never reused.
