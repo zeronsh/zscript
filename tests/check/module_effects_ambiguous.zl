@@ -1,0 +1,11 @@
+-- expect-codes: Z0212 Z0401
+-- Two imported modules declare `effect Log`: a bare `Log` where this file declares none is
+-- ambiguous, and the fix qualifies it with an import alias.
+a = import("../run/lib/alog")
+b = import("../run/lib/blog")
+
+fn main()
+    handle a.work() + b.work() with
+        fn Log.line(t) print(t)
+    end
+end

@@ -884,7 +884,13 @@ parse_clause :: proc(p: ^Parser, default_effect: string) -> ^Clause {
 	start := advance(p) // fn
 	c := new(Clause)
 	c.effect = default_effect
-	if at(p, .Upper) && peek(p, 1).kind == .Dot {
+	if at(p, .Ident) && peek(p, 1).kind == .Dot && peek(p, 2).kind == .Upper && peek(p, 3).kind == .Dot {
+		// `fn net.Log.line(t)`: an effect of an imported module
+		a := advance(p)
+		advance(p)
+		c.effect = fmt.aprintf("%s.%s", text(p, a), text(p, advance(p)))
+		advance(p)
+	} else if at(p, .Upper) && peek(p, 1).kind == .Dot {
 		c.effect = text(p, advance(p))
 		advance(p)
 	}
@@ -2765,7 +2771,8 @@ parse_postfix :: proc(p: ^Parser) -> ^Expr {
 				}
 				continue
 			}
-			if at(p, .Upper) && peek(p, 1).kind != .Dot {
+			_, alias_obj := e.v.(Ident_E) // `net.Log.line(…)`: an imported module's effect
+			if at(p, .Upper) && (peek(p, 1).kind != .Dot || alias_obj) {
 				// `strings.Split(…)`, `p.Age` (Go's exported names are capitalized): read as
 				// written, so the checker can name the Zlang form
 				u := advance(p)
@@ -2918,6 +2925,23 @@ parse_handler_item :: proc(p: ^Parser, h: ^Handle_E) -> bool {
 			}
 			close := expect(p, .RParen, "")
 			r.span = diag.span_join(t.span, close.span)
+		}
+		append(&h.items, r)
+		return true
+	}
+	if at(p, .Ident) && peek(p, 1).kind == .Dot && peek(p, 2).kind == .Upper {
+		// `with net.Quiet`: a named handler of an imported module
+		a := advance(p)
+		advance(p)
+		t := advance(p)
+		r := Handler_Ref{name = fmt.aprintf("%s.%s", text(p, a), text(p, t)), span = diag.span_join(a.span, t.span)}
+		if accept(p, .LParen) {
+			for !at(p, .RParen) && !at(p, .EOF) {
+				append(&r.args, parse_expr(p))
+				if !accept(p, .Comma) do break
+			}
+			close := expect(p, .RParen, "")
+			r.span = diag.span_join(a.span, close.span)
 		}
 		append(&h.items, r)
 		return true
@@ -3875,7 +3899,10 @@ parse_handle :: proc(p: ^Parser) -> ^Expr {
 			append(&h.items, c)
 			continue
 		}
-		if parse_handler_item(p, &h) do continue
+		if parse_handler_item(p, &h) {
+			accept(p, .Comma) // `with a.Quiet, b.Quiet`
+			continue
+		}
 		d := diag.error(p.sink, "Z0110", peek(p).span, "expected a handler name or an `fn Effect.op(...) ... end` clause")
 		diag.with_help(d, "e.g. `handle run() with LiveUsers fn Fail.raise(e) default end end`")
 		skip_line(p)

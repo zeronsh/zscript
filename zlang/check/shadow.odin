@@ -3,6 +3,7 @@ package check
 import "../diag"
 import "../syntax"
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 
 // A program's own types shadow the prelude's (spec §20.3, register 90). The standard library
@@ -37,12 +38,11 @@ qualify_module_types :: proc(c: ^Checker, modules: []^syntax.Module) {
 	declared_in := make(map[string][dynamic]int, 16, context.temp_allocator) // name → module indices
 	for m, i in modules {
 		if m.file == 0 do continue
-		for item in m.items {
-			if td, ok := item.(^syntax.Type_Decl); ok {
-				list := declared_in[td.name]
-				append(&list, i)
-				declared_in[td.name] = list
-			}
+		// types, effects and handlers share one namespace per module (they are all `Name`s)
+		for name in declares_types(m) {
+			list := declared_in[name]
+			append(&list, i)
+			declared_in[name] = list
 		}
 	}
 	// per module file: its renamed types; per module prefix: the same, for `alias.T`
@@ -67,10 +67,23 @@ qualify_module_types :: proc(c: ^Checker, modules: []^syntax.Module) {
 			by_prefix[prefix] = bp
 		}
 	}
+	effects := make(map[string]bool, 8, context.temp_allocator)
+	for m in modules {
+		if m.file == 0 do continue
+		for item in m.items {
+			if ed, ok := item.(^syntax.Effect_Decl); ok {
+				key := ed.name
+				if o, has := own[m.file]; has {
+					if k, renamed := o[ed.name]; renamed do key = k
+				}
+				effects[key] = true
+			}
+		}
+	}
 	// every module may write `alias.T`, so each is visited (cheap: a walk of its syntax)
 	for m in modules {
 		if m.file == 0 do continue
-		r := Renamer{ren = own[m.file], c = c, file = m.file, by_prefix = by_prefix, collided = collided, declares = declares_types(m)}
+		r := Renamer{ren = own[m.file], c = c, file = m.file, by_prefix = by_prefix, collided = collided, declares = declares_types(m), effects = effects}
 		r_module(&r, m)
 	}
 }
@@ -78,7 +91,13 @@ qualify_module_types :: proc(c: ^Checker, modules: []^syntax.Module) {
 @(private = "file")
 declares_types :: proc(m: ^syntax.Module) -> map[string]bool {
 	out := make(map[string]bool, 8, context.temp_allocator)
-	for item in m.items do if td, ok := item.(^syntax.Type_Decl); ok do out[td.name] = true
+	for item in m.items {
+		#partial switch it in item {
+		case ^syntax.Type_Decl:    out[it.name] = true
+		case ^syntax.Effect_Decl:  out[it.name] = true
+		case ^syntax.Handler_Decl: out[it.name] = true
+		}
+	}
 	return out
 }
 
@@ -123,11 +142,13 @@ r_module :: proc(r: ^Renamer, m: ^syntax.Module) {
 		case ^syntax.Fn_Decl:
 			r_fn(r, it)
 		case ^syntax.Effect_Decl:
+			it.name = r_name(r, it.name)
 			for &op in it.ops {
 				for &p in op.params do r_type(r, p.ann)
 				r_type(r, op.ret)
 			}
 		case ^syntax.Handler_Decl:
+			it.name = r_name(r, it.name)
 			for &p in it.params do r_type(r, p.ann)
 			r_type(r, it.effect)
 			for cl in it.clauses do r_clause(r, cl)
@@ -148,6 +169,7 @@ Renamer :: struct {
 	by_prefix: map[string]map[string]string,
 	collided:  map[string]bool,
 	declares:  map[string]bool,
+	effects:   map[string]bool, // every effect's identity (renamed or plain), for `alias.Effect`
 }
 
 // A type name in an annotation: this module's own (renamed) type, `alias.T` through an import,
@@ -166,6 +188,15 @@ r_type_name :: proc(r: ^Renamer, name: string, span: Span) -> string {
 		}
 		return name // not an import alias: the checker reports the unknown type
 	}
+	ambiguous_name(r, name, span, "type")
+	return name
+}
+
+// A bare name several modules declare, used where the current file declares none: Z0212, with
+// a fix per import alias that names one.
+@(private = "file")
+ambiguous_name :: proc(r: ^Renamer, name: string, span: Span, what: string) {
+	if r.c == nil do return
 	if r.collided[name] && !r.declares[name] {
 		cands := make([dynamic]string, context.temp_allocator)
 		fixes := make([dynamic]string, context.temp_allocator)
@@ -178,11 +209,13 @@ r_type_name :: proc(r: ^Renamer, name: string, span: Span) -> string {
 		}
 		saved := r.c.sink.current
 		r.c.sink.current = r.file
-		d := err(r.c, "Z0212", span, "type `%s` is ambiguous: several modules declare it (%s)", name, strings.join(cands[:], ", ", context.temp_allocator))
+		slice.sort(cands[:])
+		slice.sort(fixes[:])
+		r.c.ambiguous_names[strings.clone(name)] = true
+		d := err(r.c, "Z0212", span, "%s `%s` is ambiguous: several modules declare it (%s)", what, name, strings.join(cands[:], ", ", context.temp_allocator))
 		for f in fixes do diag.with_fix(d, fmt.tprintf("qualify it: `%s`", f), span, f, .Review)
 		r.c.sink.current = saved
 	}
-	return name
 }
 
 // `T` or `T.member` with T renamed.
@@ -239,6 +272,11 @@ r_let :: proc(r: ^Renamer, ls: ^syntax.Let_S) {
 
 @(private = "file")
 r_clause :: proc(r: ^Renamer, cl: ^syntax.Clause) {
+	if cl.effect != "" {
+		nn := r_effect_name(r, cl.effect)
+		if nn == cl.effect do ambiguous_name(r, cl.effect, cl.span, "effect")
+		cl.effect = nn
+	}
 	for &p in cl.params do r_type(r, p.ann)
 	for p in cl.pats do r_pat(r, p)
 	r_expr(r, cl.body)
@@ -266,7 +304,9 @@ r_expr :: proc(r: ^Renamer, e: ^syntax.Expr) {
 	if e == nil do return
 	switch &v in e.v {
 	case syntax.Ident_E:
-		v.name = r_name(r, v.name) // `Response.ofText`, `NetError.TimedOut` (qualified)
+		nn := r_name(r, v.name) // `Response.ofText`, `NetError.TimedOut` (qualified)
+		if nn == v.name && len(v.name) > 0 && v.name[0] >= 'A' && v.name[0] <= 'Z' do ambiguous_name(r, v.name, e.span, "name")
+		v.name = nn
 	case syntax.Int_E, syntax.Float_E, syntax.Str_E, syntax.Bool_E, syntax.Unit_E, syntax.Hole_E:
 	case syntax.Interp_E:
 		for x in v.parts do r_expr(r, x)
@@ -276,6 +316,20 @@ r_expr :: proc(r: ^Renamer, e: ^syntax.Expr) {
 		r_expr(r, v.spread)
 		for f in v.fields do r_expr(r, f.value)
 	case syntax.Field_E:
+		// `net.Log` (an import alias, then a capitalized name): that module's effect, handler or
+		// type, by its identity (`net::Log` when renamed)
+		if id, isid := v.object.v.(syntax.Ident_E); isid && r.c != nil && len(v.name) > 0 && v.name[0] >= 'A' && v.name[0] <= 'Z' {
+			if fa, has := r.c.aliases[r.file]; has {
+				if prefix, isal := fa[id.name]; isal {
+					target := v.name
+					if key, renamed := r.by_prefix[prefix][v.name]; renamed do target = key
+					if _, is_eff := r.effects[target]; is_eff {
+						e.v = syntax.Ident_E{name = target}
+						return
+					}
+				}
+			}
+		}
 		r_expr(r, v.object) // `Response.ofText(…)`: the object is the type's name
 	case syntax.Index_E:
 		r_expr(r, v.object)
@@ -312,12 +366,32 @@ r_expr :: proc(r: ^Renamer, e: ^syntax.Expr) {
 		}
 	case syntax.Handle_E:
 		r_expr(r, v.body)
-		for item in v.items {
-			switch it in item {
+		for &item in v.items {
+			switch &it in item {
 			case ^syntax.Clause:      r_clause(r, it)
-			case syntax.Handler_Ref:  for a in it.args do r_expr(r, a)
+			case syntax.Handler_Ref:
+				it.name = r_effect_name(r, it.name)
+				for a in it.args do r_expr(r, a)
 			case syntax.Handler_Val:  r_expr(r, it.value)
 			}
 		}
 	}
+}
+
+// An effect or handler name where one is expected (a clause's `fn Log.info`, `with Quiet`):
+// this module's own renamed one, `alias.Name` through an import, else unchanged.
+@(private = "file")
+r_effect_name :: proc(r: ^Renamer, name: string) -> string {
+	if nn, ok := r.ren[name]; ok do return nn
+	if r.c == nil do return name
+	if dot := strings.index_byte(name, '.'); dot > 0 && name[0] >= 'a' && name[0] <= 'z' {
+		alias, t := name[:dot], name[dot + 1:]
+		if fa, ok := r.c.aliases[r.file]; ok {
+			if prefix, isal := fa[alias]; isal {
+				if key, renamed := r.by_prefix[prefix][t]; renamed do return key
+				return t
+			}
+		}
+	}
+	return name
 }

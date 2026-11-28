@@ -215,6 +215,7 @@ Checker :: struct {
 	owned_fns:         map[string][dynamic]string, // name → owners of every `T.name`, methods and static functions // name → key of the prelude declaration a program shadows
 	effects:      map[string]Effect_Info,
 	handlers:     map[string]Handler_Info,
+	ambiguous_names: map[string]bool, // bare names reported as ambiguous between modules (Z0212)
 	multi_effects: map[string]bool, // effects some handler may resume more than once (multishot.odin)
 	multi_done:    bool,
 	multi_reported: map[string]bool,
@@ -1228,7 +1229,7 @@ check_root_row :: proc(c: ^Checker, row: Type_Id, span: Span, who: string, body:
 			case "Escape":
 				diag.with_help(d, "use the exit function that `escape do |exit| ... end` passes to its block")
 			case:
-				diag.with_help(d, "install a handler: `handle work() with Some%sHandler end`; the runtime only provides %v", nd.name, c.root_effects)
+				diag.with_help(d, "install a handler: `handle work() with Some%sHandler end`; the runtime only provides %v", short_name(nd.name), c.root_effects)
 			}
 		}
 		r = resolve(&c.s, nd.b)
@@ -2523,4 +2524,11 @@ operator_span :: proc(c: ^Checker, lo, hi: u32, ch: u8) -> (Span, bool) {
 		if src[i] == ch do return Span{i, i + 1}, true
 	}
 	return {}, false
+}
+
+// The last part of a possibly module-qualified name: `Log` for `net::Log`.
+short_name :: proc(name: string) -> string {
+	n := display_type_name(name)
+	if i := strings.last_index_byte(n, '.'); i >= 0 do return n[i + 1:]
+	return n
 }

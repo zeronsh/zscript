@@ -1,0 +1,16 @@
+-- A module with an effect `Log` and a handler `Quiet`, for module_effects.zl (blog.zl declares
+-- the same names).
+effect Log
+    line(text: String) -> Unit
+end
+
+handler Quiet: Log
+    fn Log.line(text) ()
+end
+
+fn work() -> Int ! {Log}
+    Log.line("a works")
+    1
+end
+
+export({ work })

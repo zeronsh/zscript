@@ -1,0 +1,24 @@
+-- Effects and handlers have module identities (spec §20.6, register 140): `alog` and `blog`
+-- both declare `effect Log` and `handler Quiet`; each module's code means its own, and here
+-- they are `a.Log` and `b.Log` (rows, clauses, operation calls) and `a.Quiet`, `b.Quiet`. A
+-- bare `Log` here would be ambiguous (Z0212, tests/check/module_effects_ambiguous.zl).
+a = import("lib/alog")
+b = import("lib/blog")
+
+fn both() -> Int ! {a.Log, b.Log}
+    a.work() + b.work()
+end
+
+fn main()
+    x = handle a.work() with
+        fn a.Log.line(t) print("A: {t}")
+    end
+    y = handle b.work() with
+        fn b.Log.line(t) print("B: {t}")
+    end
+    print(x + y)
+    print(handle both() with a.Quiet, b.Quiet end)
+    handle a.Log.line("qualified") with
+        fn a.Log.line(t) print("A says {t}")
+    end
+end

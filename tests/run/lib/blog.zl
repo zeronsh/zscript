@@ -1,0 +1,15 @@
+-- The other module declaring `Log` and `Quiet` (module_effects.zl).
+effect Log
+    line(text: String) -> Unit
+end
+
+handler Quiet: Log
+    fn Log.line(text) ()
+end
+
+fn work() -> Int ! {Log}
+    Log.line("b works")
+    2
+end
+
+export({ work })

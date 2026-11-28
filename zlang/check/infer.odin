@@ -593,7 +593,10 @@ infer_field :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Field_E) -> Type_Id
 
 @(private)
 is_upper :: proc(name: string) -> bool {
-	return len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z'
+	n := name
+	// a module-qualified identity (`net::Log`, register 140) is named by its last part
+	if i := strings.last_index(n, "::"); i >= 0 do n = n[i + 2:]
+	return len(n) > 0 && n[0] >= 'A' && n[0] <= 'Z'
 }
 
 // ---------------------------------------------------------------- calls
@@ -1398,6 +1401,10 @@ infer_call :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Call_E, expected: Ty
 					}
 					cands := make([dynamic]string, context.temp_allocator)
 					for k in c.effects do append(&cands, k)
+					if id.name in c.ambiguous_names {
+						for a in v.args do infer(c, a)
+						return s.t_error
+					}
 					d := err(c, "Z0203", id.name == "" ? e.span : cv.object.span, "unknown effect or type `%s`", id.name)
 					if sug := diag.suggest(id.name, cands[:]); sug != "" do diag.with_fix(d, fmt.tprintf("did you mean `%s`?", sug), cv.object.span, sug, .Review)
 					for a in v.args do infer(c, a)
@@ -3019,6 +3026,7 @@ infer_handle :: proc(c: ^Checker, e: ^syntax.Expr, v: ^syntax.Handle_E) -> Type_
 		if _, found := c.effects[cl.effect]; !found {
 			cands := make([dynamic]string, context.temp_allocator)
 			for k in c.effects do append(&cands, k)
+			if cl.effect in c.ambiguous_names do continue // reported as ambiguous (Z0212) already
 			d := err(c, "Z0203", cl.span, "unknown effect `%s`", cl.effect)
 			if sug := diag.suggest(cl.effect, cands[:]); sug != "" do diag.with_help(d, "did you mean `%s`?", sug)
 			continue

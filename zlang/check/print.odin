@@ -53,7 +53,7 @@ write_row :: proc(b: ^strings.Builder, s: ^Store, r: Type_Id, n: ^Namer, braces:
 			}
 			if !first do strings.write_string(b, ", ")
 			first = false
-			strings.write_string(b, nd.name)
+			strings.write_string(b, display_type_name(nd.name))
 			r = resolve(s, nd.b)
 			continue
 		}
@@ -63,7 +63,7 @@ write_row :: proc(b: ^strings.Builder, s: ^Store, r: Type_Id, n: ^Namer, braces:
 			fmt.sbprintf(b, "%s: ", nd.name)
 			write_type(b, s, nd.a, n)
 		} else {
-			strings.write_string(b, nd.name)
+			strings.write_string(b, display_type_name(nd.name)) // `net::Log` shows as `net.Log`
 			p := node(s, nd.a)
 			if p.kind == .Con && len(p.args) > 0 {
 				strings.write_byte(b, '<')
