@@ -1,8 +1,12 @@
 #+build !linux
+#+build !darwin
+#+build !freebsd
+#+build !netbsd
+#+build !openbsd
 package native
 
-// Elsewhere the poller is `poll(2)` over the waiting fibers' descriptors (kqueue and IOCP are
-// the planned replacements), and there is no single descriptor for an embedding host.
+// Elsewhere (Windows is the planned IOCP port) the poller is `poll(2)` over the waiting
+// fibers' descriptors, and there is no single descriptor for an embedding host.
 
 Poller :: struct {}
 

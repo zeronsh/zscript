@@ -1,7 +1,11 @@
 #+build !linux
+#+build !darwin
+#+build !freebsd
+#+build !netbsd
+#+build !openbsd
 package native
 
-// `Fs.watch` needs kqueue (macOS, BSD) or ReadDirectoryChangesW (Windows): not yet.
+// `Fs.watch` on Windows needs ReadDirectoryChangesW (with the IOCP poller): not yet.
 
 Watch_Event :: struct {
 	name: string,

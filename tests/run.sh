@@ -302,6 +302,11 @@ if command -v go >/dev/null 2>&1; then
   fi
   rm -rf "$oracle_dir"
 fi
+# the macOS and BSD code (kqueue poller and Fs.watch) type-checks, though it can't run here
+if [[ -n "${ODIN:-}" ]] || command -v odin >/dev/null 2>&1; then
+  oc="${ODIN:-odin}"
+  if "$oc" check zlang/cli -target:darwin_arm64 >/dev/null 2>&1 && "$oc" check zlang/cli -target:freebsd_amd64 >/dev/null 2>&1; then pass=$((pass+1)); echo "PASS macOS and FreeBSD type-check"; else fail=$((fail+1)); echo "FAIL macOS/FreeBSD type-check (odin check zlang/cli -target:darwin_arm64)"; fi
+fi
 # format strings with arguments never hold a single `{`/`}` (Odin's fmt reads them)
 if python3 tests/fmt_braces.py >/dev/null; then pass=$((pass+1)); echo "PASS format braces"; else fail=$((fail+1)); echo "FAIL format braces"; python3 tests/fmt_braces.py | head -5; fi
 # zl fix never changes behaviour (spec §13.1, register 100): every run test, fixed in place
