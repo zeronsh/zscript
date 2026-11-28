@@ -108,23 +108,55 @@ tls_load :: proc() -> bool {
 	defer sync.mutex_unlock(&tls_lock)
 	if api_state != 0 do return api_state == 1
 	api_state = -1
-	ssl_names := []string{"libssl.so.3", "libssl.so.1.1", "libssl.so", "libssl.3.dylib", "libssl.dylib"}
-	crypto_names := []string{"libcrypto.so.3", "libcrypto.so.1.1", "libcrypto.so", "libcrypto.3.dylib", "libcrypto.dylib"}
 	ssl, crypto: dynlib.Library
 	ok: bool
-	for n in ssl_names {
-		if ssl, ok = dynlib.load_library(n); ok do break
-	}
-	if !ok {
-		api_error = "no TLS library on this system (libssl was not found)"
-		return false
-	}
-	for n in crypto_names {
-		if crypto, ok = dynlib.load_library(n); ok do break
-	}
-	if !ok {
-		api_error = "no TLS library on this system (libcrypto was not found)"
-		return false
+	when ODIN_OS == .Darwin {
+		// macOS aborts a process that loads the unversioned system `libssl.dylib` or
+		// `libcrypto.dylib` (they have no stable ABI), so those are never tried. OpenSSL where
+		// Homebrew (Apple silicon, Intel) or MacPorts puts it, each libssl with the libcrypto of
+		// the same installation; then the system's versioned LibreSSL, whose libcrypto symbols
+		// come through the libssl handle (dlsym searches a library's dependencies), so they are
+		// the ones it was built with.
+		pairs := [][2]string{
+			{"/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib", "/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib"},
+			{"/usr/local/opt/openssl@3/lib/libssl.3.dylib", "/usr/local/opt/openssl@3/lib/libcrypto.3.dylib"},
+			{"/opt/local/lib/libssl.3.dylib", "/opt/local/lib/libcrypto.3.dylib"},
+			{"/opt/homebrew/opt/openssl@1.1/lib/libssl.1.1.dylib", "/opt/homebrew/opt/openssl@1.1/lib/libcrypto.1.1.dylib"},
+			{"/usr/local/opt/openssl@1.1/lib/libssl.1.1.dylib", "/usr/local/opt/openssl@1.1/lib/libcrypto.1.1.dylib"},
+			{"libssl.3.dylib", "libcrypto.3.dylib"}, // DYLD_LIBRARY_PATH or /usr/local/lib
+		}
+		for pr in pairs {
+			if ssl, ok = dynlib.load_library(pr[0]); !ok do continue
+			if crypto, ok = dynlib.load_library(pr[1]); ok do break
+			dynlib.unload_library(ssl)
+		}
+		if !ok {
+			for name in ([]string{"/usr/lib/libssl.53.dylib", "/usr/lib/libssl.50.dylib", "/usr/lib/libssl.48.dylib", "/usr/lib/libssl.46.dylib", "/usr/lib/libssl.44.dylib"}) {
+				if ssl, ok = dynlib.load_library(name); ok do break
+			}
+			crypto = ssl
+		}
+		if !ok {
+			api_error = "no TLS library found: install OpenSSL (`brew install openssl@3`)"
+			return false
+		}
+	} else {
+		ssl_names := []string{"libssl.so.3", "libssl.so.1.1", "libssl.so"}
+		crypto_names := []string{"libcrypto.so.3", "libcrypto.so.1.1", "libcrypto.so"}
+		for n in ssl_names {
+			if ssl, ok = dynlib.load_library(n); ok do break
+		}
+		if !ok {
+			api_error = "no TLS library on this system (libssl was not found)"
+			return false
+		}
+		for n in crypto_names {
+			if crypto, ok = dynlib.load_library(n); ok do break
+		}
+		if !ok {
+			api_error = "no TLS library on this system (libcrypto was not found)"
+			return false
+		}
 	}
 	missing := ""
 	sym :: proc(libs: []dynlib.Library, name: string, missing: ^string) -> rawptr {
