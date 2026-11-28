@@ -54,6 +54,8 @@ Host_Tag :: enum i32 {
 	Map,     // `ref`
 	Bytes,   // `s` points at `i` bytes (copied); `ref` also given
 	HostRef, // a host object: `i` is the host's pointer, `s` its kind
+	Wait,    // returned by a host operation: not ready, call me again when descriptor `i` is
+	         // readable (`ref` = 0) or writable (`ref` = 1); the fiber waits on the poller
 }
 
 Host_Value :: struct {
@@ -1496,10 +1498,13 @@ perform :: proc(vm: ^VM, caps: ^Caps, effect, op: string, args: []Val, dest: int
 			v, ok = replay_next(vm, effect, op, args)
 			if !ok do return false
 		} else {
-			hargs := make([]Host_Value, len(args), context.temp_allocator)
-			for a, i in args do hargs[i] = to_host_vm(vm, a)
-			r := inst.host(inst.host_ctx, strings.clone_to_cstring(op, context.temp_allocator), raw_data(hargs), i32(len(args)))
-			v = from_host_vm(vm, r)
+			r := call_host_op(vm, inst, op, args)
+			if r.tag == .Wait && vm.run_depth <= 1 {
+				// not ready (register 157): this fiber waits on the descriptor, the others run,
+				// and the operation is called again with the same arguments when it is ready
+				return host_wait(vm, inst, effect, op, args, r)
+			}
+			v = r.tag == .Wait ? UNIT : from_host_vm(vm, r)
 			trace_effect(vm, effect, op, args, &v)
 		}
 		f := &vm.frames[len(vm.frames) - 1]

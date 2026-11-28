@@ -130,6 +130,8 @@ from_host_vm :: proc(vm: ^VM, h: Host_Value) -> Val {
 		return ctor_val(vm, "HostRef.HostRefData", vint(h.i), vstr(strings.clone(string(h.s))))
 	case .List, .Record, .Variant, .Map:
 		return UNIT // a handle that is no longer valid
+	case .Wait:
+		return UNIT // only an operation's answer, never a value (perform handles it)
 	}
 	return UNIT
 }

@@ -15,7 +15,10 @@ typedef enum {
     ZL_VARIANT, /* `ref`; `s` = constructor ("Option.Some"); `i` = number of arguments */
     ZL_MAP,     /* `ref` */
     ZL_BYTES,   /* `s` points at `i` bytes */
-    ZL_HOSTREF  /* a host object (zl_host_ref): `i` is its pointer, `s` its kind */
+    ZL_HOSTREF, /* a host object (zl_host_ref): `i` is its pointer, `s` its kind */
+    ZL_WAIT     /* returned by a host operation that isn't ready (zl_wait): its fiber waits
+                   until descriptor `i` is readable (`ref` 0) or writable (`ref` 1), then the
+                   operation is called again with the same arguments */
 } zl_tag;
 
 /* Scalars and strings cross the boundary by value; lists, records, variants, maps and other
@@ -125,5 +128,7 @@ static inline zl_value zl_float(double f) { zl_value v = {ZL_FLOAT, 0, f, 0, 0};
 static inline zl_value zl_bool(int b) { zl_value v = {ZL_BOOL, b ? 1 : 0, 0, 0, 0}; return v; }
 static inline zl_value zl_str(const char *s) { zl_value v = {ZL_STRING, 0, 0, s, 0}; return v; }
 static inline zl_value zl_unit(void) { zl_value v = {ZL_UNIT, 0, 0, 0, 0}; return v; }
+/* From a host operation: not ready yet; wait for `fd` (readable, or writable if `writing`). */
+static inline zl_value zl_wait(int fd, int writing) { zl_value v = {ZL_WAIT, fd, 0, 0, writing ? 1 : 0}; return v; }
 
 #endif

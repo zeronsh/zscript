@@ -1,0 +1,17 @@
+-- A native operation that waits (register 157): the reader fiber waits on the pipe while the
+-- writer runs; `read` is called once when empty and once more when the data is there.
+fn main()
+    Pipes.open()
+    Async.scope do
+        Async.spawn do
+            print("reader: got {Pipes.read()}")
+        end
+        Async.spawn do
+            print("writer: before writing")
+            Async.sleep(20.ms())
+            Pipes.write("hello through C")
+        end
+        ()
+    end
+    print("read was called {Pipes.calls()} times")
+end

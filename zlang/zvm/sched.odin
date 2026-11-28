@@ -5,6 +5,7 @@ import "../native"
 import "base:runtime"
 import "core:fmt"
 import "core:sync"
+import "core:strings"
 import "core:time"
 
 // Fibers and structured concurrency (spec §6) as the native handler of the root `Async`
@@ -1059,6 +1060,29 @@ Io_Wait :: struct {
 	op:      string,
 	args:    []Val,
 	writing: bool, // waits for fd to be writable (else readable)
+	host:    ^Inst,  // a host operation that answered `ZL_WAIT` (register 157), and its effect
+	effect:  string,
+}
+
+// One call of a host-implemented operation.
+call_host_op :: proc(vm: ^VM, inst: ^Inst, op: string, args: []Val) -> Host_Value {
+	hargs := make([]Host_Value, len(args), context.temp_allocator)
+	for a, i in args do hargs[i] = to_host_vm(vm, a)
+	return inst.host(inst.host_ctx, strings.clone_to_cstring(op, context.temp_allocator), raw_data(hargs), i32(len(args)))
+}
+
+// A host operation that is not ready: the fiber waits on its descriptor (register 157).
+host_wait :: proc(vm: ^VM, inst: ^Inst, effect, op: string, args: []Val, r: Host_Value) -> bool {
+	s := &vm.sched
+	if s.current == nil {
+		fail(vm, "Z0918", "`%s.%s` waits on a descriptor, which only a fiber can do", effect, op)
+		return false
+	}
+	kept := make([]Val, len(args), runtime.heap_allocator())
+	copy(kept, args)
+	append(&s.io_waits, Io_Wait{fiber = s.current, fd = int(r.i), op = strings.clone(op, runtime.heap_allocator()), args = kept, writing = r.ref == 1, host = inst, effect = effect})
+	s.current.wait_io = true
+	return suspend(vm, .Waiting)
 }
 
 // Called when nothing is runnable and fibers wait on I/O: blocks until some descriptor is
@@ -1094,6 +1118,22 @@ poll_io :: proc(vm: ^VM, timeout_ms: int) -> bool {
 		if w.fiber.state != .Waiting {
 			delete(w.args, runtime.heap_allocator())
 			ordered_remove(&s.io_waits, i)
+			continue
+		}
+		if is_ready && w.host != nil {
+			r := call_host_op(vm, w.host, w.op, w.args)
+			if r.tag == .Wait {
+				s.io_waits[i].fd = int(r.i)
+				s.io_waits[i].writing = r.ref == 1
+				i += 1
+				continue
+			}
+			v := from_host_vm(vm, r)
+			trace_effect(vm, w.effect, w.op, w.args, &v, fmt.tprintf(`,"resumed":true,"batch":%d`, s.poll_round))
+			delete(w.args, runtime.heap_allocator())
+			ordered_remove(&s.io_waits, i)
+			w.fiber.wait_io = false
+			make_ready(vm, w.fiber, v)
 			continue
 		}
 		if is_ready {

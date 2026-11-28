@@ -276,6 +276,8 @@ if python3 tests/mutfuzz.py 60 7 >/dev/null 2>&1; then pass=$((pass+1)); echo "P
 if command -v "${CC:-cc}" >/dev/null 2>&1; then
   nlib=$(mktemp -d)
   if "${CC:-cc}" -shared -fPIC -Iinclude tests/native/mathx.c -o "$nlib/libmathx.so" 2>/dev/null && [[ "$($ZL run --allow +Native:$nlib/libmathx.so tests/native/use_mathx.zl)" == "$(printf '27\nNATIVE!')" ]]; then pass=$((pass+1)); echo "PASS native extension"; else fail=$((fail+1)); echo "FAIL native extension"; fi
+  # a native operation that waits on a descriptor (register 157)
+  if "${CC:-cc}" -shared -fPIC -Iinclude tests/native/pipes.c -o "$nlib/libpipes.so" 2>/dev/null && [[ "$($ZL run --allow +Native:$nlib/libpipes.so tests/native/use_pipes.zl)" == "$(printf 'writer: before writing\nreader: got hello through C\nread was called 2 times')" ]]; then pass=$((pass+1)); echo "PASS native operation that waits"; else fail=$((fail+1)); echo "FAIL native operation that waits"; fi
   # native handles as resources (register 156): closed by the program's ownership checker,
   # and not forgeable outside the descriptor
   if "${CC:-cc}" -shared -fPIC -Iinclude tests/native/counters.c -o "$nlib/libcounters.so" 2>/dev/null && [[ "$($ZL run --allow +Native:$nlib/libcounters.so tests/native/use_counters.zl)" == "$(printf '12\n101, live while open: 1\nlive at the end: 0')" ]] && forged=$($ZL run --allow +Native:$nlib/libcounters.so tests/native/forge_counter.zl 2>&1; true) && grep -q Z0452 <<<"$forged"; then pass=$((pass+1)); echo "PASS native handles as resources"; else fail=$((fail+1)); echo "FAIL native handles as resources"; fi
