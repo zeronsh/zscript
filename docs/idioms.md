@@ -106,6 +106,14 @@ o.orElse(other)  o.andThen(f)  r.unwrapOr(d)  r.isOk()  r.map(f)
 r.orFail()                                   -- Result to typed Fail: ! {Fail<E>}
 min(a, b)  max(a, b)                         -- any ordered values
 "Hello, {name}! You have {n} messages."   -- text is built by interpolation
+```
+
+A list is a value: `xs[i] = v` makes a new list, copying it. For a sequence you update by index many times (a grid, a table, undo history) use a `Vector`, whose updates share all but one path:
+
+```
+v = Vector.fromList(xs)
+v[i] = v[i] + 1                              -- O(log n), not a copy
+v.push(x)  v.pop()  v.get(i)  v.toList()
 
 m = ["a": 1, "b": 2]                       -- a map literal (`[:]` is the empty one); sorted, value semantics
 m["a"]  m.get("a")  m.has("a")  m.remove("a")  m.len()  m.keys()  m.values()  m.entries()
@@ -167,7 +175,7 @@ pair = (7, "item")                     -- a tuple; type (Int, String)
 match pair with (n, s) then "{s}#{n}" end
 Order(id: 7, item: "lamp")             -- named arguments are a trailing record
 type Pair = (Int, String)              -- alias
-type UserId = distinct Int             -- nominal wrapper: UserId(5), unwrap with match
+type UserId = distinct Int             -- nominal wrapper: UserId(5); id.value() unwraps it
 ```
 
 ## Hot reload and state
@@ -181,7 +189,13 @@ type UserId = distinct Int             -- nominal wrapper: UserId(5), unwrap wit
 Reload.migrate(Settings) do |old|
     { theme: old.theme, fontSize: old.size }
 end
+
+Reload.migrate(Shape.Square) do |side|  -- a removed constructor: the block takes its old fields
+    Rect(side, side)
+end
 ```
+
+UI state cells (`UiCells.cell(init)`) are found by where they are called, not by their order, so a cell behind an `if`, or a new one, never takes another's state; `UiCells.cellAt(init, "key")` names one explicitly. With `zl dev --upgrade`, fibers suspended in a loop move into the new code at the same call, so the rest of the loop runs the new version.
 
 ## Modules
 
@@ -327,7 +341,7 @@ Async.sleep(100.ms())   Async.now()   Async.yield()   f.cancel()   f.status()
 - A fiber that **cannot** fail may be spawned anywhere. One that may fail needs a scope (Z0431): put `Async.scope do ... end` around the code that spawns it, or handle the failure inside the fiber.
 - A helper that spawns fibers shows it in its signature: `fn startAll() -> Unit ! {Spawn<HttpError>}`. Call it inside a scope.
 - Leaving a scope early (`escape`, or a failure) cancels its fibers. Nothing outlives its scope.
-- Release resources with `ensure(=> conn.close()) do ... end`: the cleanup runs on every exit (return, error, early exit, cancellation).
+- Resources close themselves: a `File`, a socket, or your own type with `fn T.close(x)` closes where its owner's scope ends, on every exit (return, error, early exit, cancellation). Don't write `f.close()` at the end. Use `ensure(=> cleanup()) do ... end` for other cleanup. A resource can move into a `Ref` (`Ref.new(f)`; `old = r.swap(next)` takes it out), a channel (`ch.send(f)`; the receiver owns it), a handler (`with FileLog(File.create(p))`: the `handle` owns it), or a record you destructure (`{ file } = job`).
 - Channels: `ch = Channel.new()`, `ch.send(x)` (never blocks), `ch.receive()` (waits).
 
 For CPU-bound work over a list, use all cores: `sizes = Parallel.map(files) do |text| analyze(text) end`. The block may not perform effects or capture a `Ref` or `Channel` (it runs on another worker); results come back in order.
