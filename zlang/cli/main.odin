@@ -22,12 +22,13 @@ import "core:time"
 IDIOMS :: #load("../../docs/idioms.md", string)
 VERSION :: "0.2.0-bootstrap"
 
-USAGE :: `zl — the Zlang toolchain (bootstrap: front end + T0 reference evaluator)
+USAGE :: `zl — the Zlang toolchain (compiler, bytecode VM with hot reload, T0 reference evaluator)
 
 usage:
   zl run   <file.zl> [--json] [--fuel N] [--engine vm|t0] [--virtual-time] [--allow Console,Async,Fs,Env] [--trace out.jsonl] [--replay trace.jsonl] [--max-memory 64M] [-- args…]
                                            type-check, then run fn main() (bytecode VM by default)
-  zl dev   <file.zl>                       run with live reload: save the file to swap code in, state kept
+  zl dev   <file.zl> [--upgrade]           run with live reload: save the file to swap code in, state kept
+                                           (--upgrade also moves suspended fibers into the new code)
   zl check <file.zl> [--json]              diagnostics only (holes are reported, not errors)
   zl sig   <file.zl> [--json]              inferred signatures of every declaration
   zl test  <file.zl> [--json]              run test("...") do ... end blocks
@@ -43,6 +44,12 @@ usage:
   zl explain <CODE>                        explanation and idiomatic fix for a diagnostic code
   zl codes [--json]                        list every diagnostic code
   zl idioms                                the canonical style guide (one way to do each thing)
+  zl repl  [--json] [--allow …]            an interactive session: declarations accumulate, expressions run
+  zl add   <url> [--name n] [--key ed25519-…] [--accept-new]
+                                           add a url dependency: download, pin its hash (and publisher key)
+  zl fetch                                 download every pinned url dependency into the cache, verified
+  zl key new <file>                        make a publisher key pair: the private key to <file>, the public printed
+  zl sign  <archive> --key <file>          sign a package archive for its publisher key (writes <archive>.sig)
   zl version
 `
 
