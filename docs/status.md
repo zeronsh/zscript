@@ -65,6 +65,8 @@ The spec (`spec/zlang-design.md`) describes the design. This file describes the 
 - **`Map.get` and `Map.set` in Odin** (register 159): the same AVL tree and balancing as the prelude's, walked and path-copied natively, in both engines; a word count of 200,000 updates on ten keys went from 0.17 s to 0.15 s. What remains there is the collector: every update allocates its path, and a sweep walks every block. That is the interim mark-sweep collector's cost, and Perceus (§10) or §10.3's paged allocator is the fix.
 - **Same-shape record updates.** `{ ...p, x: … }` that only replaces existing fields copies the record and overwrites those slots, keeping its shape, instead of merging names, sorting them and looking the shape up: `bench/fields.zl` went from 0.18 s to 0.12 s.
 
+- **Idle.** §14's target is met: a program sleeping 2 s, and one blocked in `accept` for 2 s, show 1–2 voluntary context switches in all (the sleep and the exit) and no CPU beyond startup (`/usr/bin/time`): no polling, no timer ticks.
+
 These are bootstrap numbers for the portable switch-dispatch interpreter, not the targets in §14.
 
 ## The scripting surface (spec §20)
