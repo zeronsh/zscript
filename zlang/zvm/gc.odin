@@ -3,6 +3,7 @@ package zvm
 import "base:runtime"
 import "core:fmt"
 import "core:mem"
+import "core:mem/virtual"
 import "core:sync"
 
 // Precise mark-sweep collection at instruction safepoints.
@@ -62,6 +63,11 @@ Heap :: struct {
 	// malloc again: steady allocation then costs a pop and a clear, not a malloc and a free
 	free_lists:  [SMALL_MAX / 16 + 1]^Header,
 	free_counts: [SMALL_MAX / 16 + 1]int,
+	// what loaded programs share across generations (register 166): names (traces and
+	// profiler frames keep them after their generation goes) and constructor descriptions
+	// (values made by old code point to them); each is stored once however often it reloads
+	names:      map[string]string,
+	ctor_infos: map[string]^Ctor_Info,
 }
 
 SMALL_MAX :: 256       // blocks up to this many bytes (header included) go on free lists
@@ -518,7 +524,15 @@ reclaim_program :: proc(prog: ^Program) {
 		o = next
 	}
 	prog.perm_objects = nil
+	if prog.arena != nil {
+		// a loaded program's code and tables are in its arena (register 166); its names and
+		// constructor descriptions are the isolate's
+		release_program_memory(prog)
+		return
+	}
 	free_proto :: proc(pr: ^Proto) {
+		delete(pr.field_ic, runtime.heap_allocator())
+		pr.field_ic = nil
 		if !is_shared_stub(pr) {
 			delete(pr.code)
 			delete(pr.spans)
@@ -553,6 +567,29 @@ reclaim_program :: proc(prog: ^Program) {
 	prog.val_cache, prog.val_state = nil, nil
 }
 
+// Frees the memory of a program loaded from an image: the inline caches it grew while running
+// (on the heap), then its arena, which holds everything else it had.
+release_program_memory :: proc(prog: ^Program) {
+	if prog.arena == nil do return
+	heap_alloc := runtime.heap_allocator()
+	for list in ([3][]^Proto{prog.protos[:], prog.fns[:], prog.vals[:]}) {
+		for pr in list do if pr != nil {
+			delete(pr.field_ic, heap_alloc)
+			pr.field_ic = nil
+		}
+	}
+	for _, nh in prog.named do if nh != nil {
+		for pr in nh.protos do if pr != nil {delete(pr.field_ic, heap_alloc); pr.field_ic = nil}
+		if nh.value != nil {delete(nh.value.field_ic, heap_alloc); nh.value.field_ic = nil}
+	}
+	prog.protos, prog.fns, prog.vals = nil, nil, nil
+	prog.fn_ids, prog.val_ids, prog.op_ids, prog.builtin_ids, prog.strings = nil, nil, nil, nil, nil
+	prog.val_cache, prog.val_state = nil, nil
+	virtual.arena_destroy(prog.arena)
+	free(prog.arena, heap_alloc)
+	prog.arena = nil
+}
+
 // Frees every object of an isolate's heap (its VM is being destroyed).
 isolate_free :: proc(h: ^Heap, programs: []^Program = nil) {
 	free_list :: proc(first: ^Header) {
@@ -575,9 +612,21 @@ isolate_free :: proc(h: ^Heap, programs: []^Program = nil) {
 	}
 	free_list(h.objects)
 	free_list(h.perms)
-	for prog in programs do if !prog.reclaimed do free_list(prog.perm_objects)
+	for prog in programs do if !prog.reclaimed {
+		free_list(prog.perm_objects)
+		release_program_memory(prog)
+	}
 	free_free_lists(h)
 	delete(h.marks)
+	heap_alloc := runtime.heap_allocator()
+	for k, info in h.ctor_infos {
+		delete(info.fields, heap_alloc)
+		free(info, heap_alloc)
+		delete(k, heap_alloc)
+	}
+	delete(h.ctor_infos)
+	for k in h.names do delete(k, heap_alloc)
+	delete(h.names)
 	h^ = {}
 }
 

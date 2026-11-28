@@ -6,6 +6,7 @@ import "../diag"
 import "../syntax"
 import "core:fmt"
 import "core:mem"
+import "core:mem/virtual"
 import "core:slice"
 import "core:os"
 import "core:strconv"
@@ -389,7 +390,7 @@ r_data :: proc(r: ^Reader, p: ^Program, objs: ^[dynamic]Val, depth := 0) -> Val 
 	case .Int:   return vint(r_i64(r))
 	case .Float: return vfloat(transmute(f64)r_i64(r))
 	case .Bool:  return vbool(r_bool(r))
-	case .Str:   return vstr(r_str(r))
+	case .Str:   return vstr(r_text(r))
 	case .List:
 		n := r_count(r)
 		l := gc_new(List_O, .List)
@@ -502,9 +503,30 @@ r_count :: proc(r: ^Reader) -> int {
 r_str :: proc(r: ^Reader) -> string {
 	n := r_count(r)
 	if !r_need(r, n) do return ""
+	s := intern_name(string(r.data[r.pos:r.pos + n]))
+	r.pos += n
+	return s
+}
+
+// Text that belongs to this load only (source text, string constants): in the program's arena.
+@(private)
+r_text :: proc(r: ^Reader) -> string {
+	n := r_count(r)
+	if !r_need(r, n) do return ""
 	s := strings.clone(string(r.data[r.pos:r.pos + n]))
 	r.pos += n
 	return s
+}
+
+// A name, stored once per isolate however many generations use it (register 166): traces and
+// profiler frames keep names after their generation is reclaimed.
+intern_name :: proc(s: string) -> string {
+	if v, ok := heap.names[s]; ok do return v
+	heap_alloc := runtime.heap_allocator()
+	if heap.names == nil do heap.names = make(map[string]string, 1024, heap_alloc)
+	c := strings.clone(s, heap_alloc)
+	heap.names[c] = c
+	return c
 }
 @(private)
 r_bool :: proc(r: ^Reader) -> bool {return r_u8(r) != 0}
@@ -672,7 +694,24 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 	heap.perm_mode = true
 	defer heap.perm_mode = false
 	r := Reader{data = data, pos = 4}
-	p = new(Program)
+	// the program's own memory is one arena, freed when its generation is reclaimed
+	// (register 166); the Program record stays on the heap, as reclamation marks it
+	heap_alloc := runtime.heap_allocator()
+	p = new(Program, heap_alloc)
+	arena := new(virtual.Arena, heap_alloc)
+	if virtual.arena_init_growing(arena) == nil {
+		p.arena = arena
+	} else {
+		free(arena, heap_alloc)
+	}
+	// at this procedure's scope, unconditionally: a `context` change ends with its block
+	context.allocator = p.arena != nil ? virtual.arena_allocator(p.arena) : context.allocator
+	ok_load := false
+	loading := p // `p` is already nil when a failed load's defers run
+	defer if !ok_load {
+		release_program_memory(loading)
+		free(loading, heap_alloc)
+	}
 	saved_perms := heap.perms
 	heap.perms = nil
 	defer {
@@ -684,18 +723,15 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 	n10 := r_count(&r)
 	for _ in 0 ..< n10 {
 		path := r_str(&r)
-		append(&srcs, Source_File{path = path, text = r_str(&r)})
+		append(&srcs, Source_File{path = path, text = r_text(&r)})
 	}
 	diag.phase("image: sources")
 	n11 := r_count(&r)
 	for _ in 0 ..< n11 {
-		info := new(Ctor_Info)
-		info.name = r_str(&r)
-		info.type_name = r_str(&r)
-		info.arity = int(r_u32(&r))
-		info.tag = int(r_u32(&r))
-		info.fields = r_strs(&r)
-		if len(info.fields) != info.arity do r.bad = true
+		read := Ctor_Info{name = r_str(&r), type_name = r_str(&r), arity = int(r_u32(&r)), tag = int(r_u32(&r))}
+		read.fields = r_strs(&r)
+		if len(read.fields) != read.arity do r.bad = true
+		info := intern_ctor(read)
 		p.ctor_ids[info.name] = len(p.ctors)
 		append(&p.ctors, info)
 	}
@@ -868,7 +904,8 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 		append(&presets, Preset{id, v})
 	}
 	diag.phase("image: handlers, metadata")
-	if r.bad do return nil, nil, fmt.aprintf("malformed ZBC (truncated or corrupt at byte %d)", r.pos)
+	// messages outlive the arena a failed load frees
+	if r.bad do return nil, nil, fmt.aprintf("malformed ZBC (truncated or corrupt at byte %d)", r.pos, allocator = heap_alloc)
 	if r.pos != len(data) do return nil, nil, "malformed ZBC (trailing bytes)"
 	p.val_cache = make([]Val, len(p.vals))
 	p.val_state = make([]u8, len(p.vals))
@@ -878,8 +915,9 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 	}
 	scramble_for_tests(p)
 	diag.phase("image: presets")
-	if err := verify(p); err != "" do return nil, nil, err
+	if err := verify(p); err != "" do return nil, nil, strings.clone(err, heap_alloc)
 	diag.phase("image: verify")
+	ok_load = true
 	return p, srcs[:], ""
 }
 
@@ -1115,4 +1153,24 @@ shared_dynamic :: proc(items: []$T) -> [dynamic]T {
 
 is_shared_stub :: proc(pr: ^Proto) -> bool {
 	return raw_data(pr.code) == raw_data(STUB_CODE[:])
+}
+
+// A constructor description, one per isolate for each identity (name, type, tag and field
+// types, register 166): values made by old code point to it after their generation goes, and
+// an unchanged constructor is the same description in every generation.
+@(private)
+intern_ctor :: proc(read: Ctor_Info) -> ^Ctor_Info {
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, "%s|%s|%d|%d", read.name, read.type_name, read.arity, read.tag)
+	for f in read.fields do fmt.sbprintf(&b, "|%s", f)
+	key := strings.to_string(b)
+	if info, ok := heap.ctor_infos[key]; ok do return info
+	heap_alloc := runtime.heap_allocator()
+	if heap.ctor_infos == nil do heap.ctor_infos = make(map[string]^Ctor_Info, 256, heap_alloc)
+	info := new(Ctor_Info, heap_alloc)
+	info^ = read
+	info.fields = make([]string, len(read.fields), heap_alloc)
+	copy(info.fields, read.fields) // names: interned already
+	heap.ctor_infos[strings.clone(key, heap_alloc)] = info
+	return info
 }

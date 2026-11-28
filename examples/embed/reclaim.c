@@ -62,9 +62,10 @@ int main(void) {
     printf("the closure from v0 still runs its own code: %s\n", r.s);
     printf("200 reloads held at most %lld generations (the current one, v0 for its closure)\n", most);
     printf("live memory after 20 and after 200 reloads within 10%%: %s\n", live_last <= live_first * 11 / 10 ? "yes" : "no");
-    /* the process too: each reload's compiler session is freed (register 165); what a
-       generation's tables keep is under 256 KB a reload (it was 4.4 MB) */
-    printf("resident memory grew under 256 KB a reload: %s\n", rss_last - rss_first < 180 * 256 ? "yes" : "no");
+    /* the process too: each reload's compiler session is freed (register 165), and a
+       reclaimed generation's code and tables with it (register 166); a reload kept 4.4 MB,
+       then 133 KB, and now under half a KB */
+    printf("resident memory grew under 32 KB a reload: %s\n", rss_last - rss_first < 180 * 32 ? "yes" : "no");
     zl_release(vm, k);
     zl_collect(vm);
     zl_collect(vm);

@@ -1041,7 +1041,7 @@ run :: proc(vm: ^VM) -> Val {
 				if !vm.worker {
 					ics := f.proto.field_ic
 					if ics == nil {
-						ics = make([]Field_IC, len(f.proto.code))
+						ics = make([]Field_IC, len(f.proto.code), runtime.heap_allocator()) // freed with its generation
 						f.proto.field_ic = ics
 					}
 					ic := &ics[pc - 1]
