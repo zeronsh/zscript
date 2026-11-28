@@ -747,6 +747,9 @@ deserialize :: proc(data: []u8) -> (p: ^Program, sources: []Source_File, msg: st
 		b := r_str(&r)
 		p.builtin_ids[b] = len(p.builtins)
 		append(&p.builtins, b)
+		code, known := builtin_of(b)
+		if !known do r.bad = true // a builtin this runtime doesn't have
+		append(&p.builtin_code, code)
 	}
 	n14 := r_count(&r)
 	for _ in 0 ..< n14 {

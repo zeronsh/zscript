@@ -1353,7 +1353,7 @@ end
 
 --- A new list with `f` applied to every element.
 fn List.map(xs, f)
-    mapFrom(xs, f, 0, [])
+    mapFrom(xs, f, 0, list_empty_cap(list_len(xs)))
 end
 
 fn mapFrom(xs, f, i, acc)

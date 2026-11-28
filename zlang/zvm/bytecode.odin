@@ -204,6 +204,7 @@ Program :: struct {
 	recs:     [dynamic]Rec_Desc,
 	builtins: [dynamic]string,
 	builtin_ids: map[string]int,
+	builtin_code: [dynamic]Builtin, // each entry of `builtins` as a code (builtins_gen.odin)
 	shapes:   ^Shapes, // the isolate's (isolate_shapes): records made by old code keep their shapes
 	strings:  map[string]Val, // interned string constants
 	types:    map[string]Type_Meta, // declared types, for state migration on reload (§11.4)

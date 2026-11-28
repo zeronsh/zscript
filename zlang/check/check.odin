@@ -930,6 +930,8 @@ register_builtins :: proc(c: ^Checker) {
 	mk2, mv2 := new_var(s, GENERIC), new_var(s, GENERIC)
 	builtin(c, "map_set", {con(s, "Map", mk2, mv2), mk2, mv2}, con(s, "Map", mk2, mv2))
 	builtin(c, "path_windows", {}, B) // Path follows Windows rules (register 168)
+	lcap := gv(c)
+	builtin(c, "list_empty_cap", {I}, list_of(s, lcap)) // an empty list with room for n pushes (register 169)
 	builtin(c, "hpack_huff_encode", {S}, S)
 	builtin(c, "regex_replace", {S, S, S, B}, S)
 	builtin(c, "regex_split", {S, S}, list_of(s, S))

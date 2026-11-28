@@ -62,7 +62,7 @@ BUILTINS := []string {
 	"str_to_upper", "str_to_lower", "to_float", "to_int", "sqrt", "floor", "ref_new", "ref_get", "ref_set",
 	"str_index_of", "str_replace", "str_starts_with", "str_ends_with", "str_to_int", "str_to_float",
 	"cleanup_push", "str_codes", "str_from_codes", "parallel_map", "resource_close", "format_value", "float_op", "float_op2", "int_op", "int_op2", "int_to_string", "int_parse", "json_decode_as", "args_parse", "regex_validate", "regex_find_all", "regex_replace", "regex_split", "pretty_value", "json_parse", "json_encode", "json_quote", "json_num", "digest", "hmac_digest", "ct_equal", "url_encode", "url_decode", "url_parse", "csv_parse", "bytes_len", "bytes_get", "bytes_slice", "bytes_index", "repl_cell", "bytes_of_list", "bytes_to_list", "utf8_valid", "bytes_hex", "bytes_unhex", "base64_enc", "base64_dec", "bytes_read_int", "int_to_bytes", "bytes_read_f64", "f64_to_bytes",
-	"list_sort", "list_sort_by_keys", "str_words", "regex_matches", "tz_offset", "hpack_huff_decode", "hpack_huff_encode", "cont_finalize", "ref_swap", "cont_escaped", "map_get", "map_set", "path_windows", // appended: an image's builtin ids stay as they were
+	"list_sort", "list_sort_by_keys", "str_words", "regex_matches", "tz_offset", "hpack_huff_decode", "hpack_huff_encode", "cont_finalize", "ref_swap", "cont_escaped", "map_get", "map_set", "path_windows", "list_empty_cap", // appended: an image's builtin ids stay as they were
 }
 
 // A builtin's id. A name the table lacks is a compiler bug: a map miss would silently be id 0
@@ -103,6 +103,7 @@ compile_program :: proc(chk: ^check.Checker, modules: []^syntax.Module, file_pre
 	for b, i in BUILTINS {
 		append(&p.builtins, b)
 		p.builtin_ids[b] = i
+		append(&p.builtin_code, Builtin(i))
 	}
 	names := make([dynamic]string, context.temp_allocator)
 	for name in chk.ctors do append(&names, name)

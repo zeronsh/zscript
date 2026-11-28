@@ -1189,7 +1189,7 @@ run :: proc(vm: ^VM) -> Val {
 				break inner
 			case .CallB:
 				id := int(ins.b)
-				n := builtin_arity(p.builtins[id])
+				n := builtin_arity_of(p.builtin_code[id])
 				f.pc = pc
 				v, ok := call_builtin(vm, id, regs[base + int(ins.c):][:n])
 				if !ok do return UNIT
@@ -1726,51 +1726,57 @@ thaw_clo :: proc(vm: ^VM, c: ^Clo_O, serial: u64, memo: ^map[rawptr]rawptr) -> ^
 
 // ---------------------------------------------------------------- builtins
 
+// A builtin's argument count, by name (the verifier's view of an image's table).
 builtin_arity :: proc(name: string) -> int {
-	switch name {
-	case "compare":
+	b, ok := builtin_of(name)
+	return ok ? builtin_arity_of(b) : 0
+}
+
+builtin_arity_of :: proc(b: Builtin) -> int {
+	#partial switch b {
+	case .compare:
 		return 2
-	case "show", "panic", "assert", "list_len", "str_len", "str_chars", "str_trim", "to_float", "to_int", "sqrt", "floor", "str_to_upper", "str_to_lower", "ref_new", "ref_get", "cleanup_push", "str_codes", "str_from_codes", "resource_close":
+	case .list_empty_cap, .show, .panic, .assert, .list_len, .str_len, .str_chars, .str_trim, .to_float, .to_int, .sqrt, .floor, .str_to_upper, .str_to_lower, .ref_new, .ref_get, .cleanup_push, .str_codes, .str_from_codes, .resource_close:
 		return 1
-	case "list_get", "list_push", "str_split", "str_join", "str_contains", "ref_set", "ref_swap", "str_index_of", "str_starts_with", "str_ends_with", "parallel_map", "format_value", "float_op", "int_op", "int_to_string", "int_parse":
+	case .list_get, .list_push, .str_split, .str_join, .str_contains, .ref_set, .ref_swap, .str_index_of, .str_starts_with, .str_ends_with, .parallel_map, .format_value, .float_op, .int_op, .int_to_string, .int_parse:
 		return 2
-	case "float_op2", "int_op2":
+	case .float_op2, .int_op2:
 		return 3
-	case "json_parse", "json_encode", "json_quote", "json_num", "pretty_value", "regex_validate":
+	case .json_parse, .json_encode, .json_quote, .json_num, .pretty_value, .regex_validate:
 		return 1
-	case "regex_split", "json_decode_as", "regex_matches", "tz_offset":
+	case .regex_split, .json_decode_as, .regex_matches, .tz_offset:
 		return 2
-	case "args_parse":
+	case .args_parse:
 		return 4
-	case "regex_find_all":
+	case .regex_find_all:
 		return 3
-	case "regex_replace":
+	case .regex_replace:
 		return 4
-	case "url_encode", "url_parse", "csv_parse":
+	case .url_encode, .url_parse, .csv_parse:
 		return 1
-	case "digest", "ct_equal", "url_decode":
+	case .digest, .ct_equal, .url_decode:
 		return 2
-	case "hmac_digest":
+	case .hmac_digest:
 		return 3
-	case "bytes_len", "bytes_to_list", "utf8_valid", "bytes_hex", "bytes_unhex", "bytes_of_list", "hpack_huff_decode", "hpack_huff_encode", "cont_finalize", "cont_escaped":
+	case .bytes_len, .bytes_to_list, .utf8_valid, .bytes_hex, .bytes_unhex, .bytes_of_list, .hpack_huff_decode, .hpack_huff_encode, .cont_finalize, .cont_escaped:
 		return 1
-	case "bytes_get", "base64_enc", "base64_dec", "f64_to_bytes":
+	case .bytes_get, .base64_enc, .base64_dec, .f64_to_bytes:
 		return 2
-	case "repl_cell":
+	case .repl_cell:
 		return 1
-	case "bytes_slice", "bytes_index", "int_to_bytes", "bytes_read_f64":
+	case .bytes_slice, .bytes_index, .int_to_bytes, .bytes_read_f64:
 		return 3
-	case "bytes_read_int":
+	case .bytes_read_int:
 		return 5
-	case "map_get":
+	case .map_get:
 		return 2
-	case "map_set":
+	case .map_set:
 		return 3
-	case "list_set", "list_slice", "str_slice", "str_replace", "list_sort_by_keys":
+	case .list_set, .list_slice, .str_slice, .str_replace, .list_sort_by_keys:
 		return 3
-	case "list_sort", "str_words":
+	case .list_sort, .str_words:
 		return 1
-	case "str_to_int", "str_to_float":
+	case .str_to_int, .str_to_float:
 		return 1
 	}
 	return 0
@@ -1789,7 +1795,7 @@ clamp_range :: proc(lo, hi: i64, n: int) -> (int, int) {
 // own length, so nobody can observe the write. Any other push copies.
 list_push :: proc(l: ^List_O, x: Val) -> Val {
 	n := len(l.items)
-	if n > 0 && l.block != nil {
+	if l.block != nil && raw_data(l.items) != nil { // an empty list may have room too (list_empty_cap)
 		h := header_of(l.block)
 		start := (uintptr(raw_data(l.items)) - uintptr(l.block)) / size_of(Val)
 		if !h.perm && int(start) + n == int(h.used) && int(h.used) < h.count {
@@ -1862,23 +1868,24 @@ new_list :: proc(items: []Val) -> Val {
 }
 
 call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
-	switch vm.p.builtins[id] {
-	case "show":
+	// on the builtin's code, a jump table: a switch on its name compared strings one by one
+	#partial switch vm.p.builtin_code[id] {
+	case .show:
 		return vstr(show(args[0])), true
-	case "compare":
+	case .compare:
 		return vint(i64(compare(args[0], args[1]))), true
-	case "panic":
+	case .panic:
 		fail(vm, "Z0904", "panic: %s", as_str(args[0]))
 		return UNIT, false
-	case "assert":
+	case .assert:
 		if !args[0].b {
 			fail(vm, "Z0905", "assertion failed")
 			return UNIT, false
 		}
 		return UNIT, true
-	case "list_len":
+	case .list_len:
 		return vint(i64(len(as_list(args[0]).items))), true
-	case "list_get":
+	case .list_get:
 		l := as_list(args[0])
 		i := args[1].i
 		if i < 0 || i >= i64(len(l.items)) {
@@ -1886,7 +1893,7 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 			return UNIT, false
 		}
 		return l.items[i], true
-	case "list_set":
+	case .list_set:
 		l := as_list(args[0])
 		i := args[1].i
 		if i < 0 || i >= i64(len(l.items)) {
@@ -1897,15 +1904,15 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		copy(items, l.items)
 		items[i] = args[2]
 		return new_list(items), true
-	case "list_push":
+	case .list_push:
 		return list_push(as_list(args[0]), args[1]), true
-	case "list_slice":
+	case .list_slice:
 		l := as_list(args[0])
 		lo, hi := clamp_range(args[1].i, args[2].i, len(l.items))
 		items := gc_vals(hi - lo)
 		copy(items, l.items[lo:hi])
 		return new_list(items), true
-	case "list_sort", "list_sort_by_keys":
+	case .list_sort, .list_sort_by_keys:
 		// a stable merge sort of an index array (native memory: a hand-written `compare` may
 		// run code and collect garbage meanwhile; the lists themselves are arguments, rooted)
 		l := as_list(args[0])
@@ -1920,13 +1927,13 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		items := gc_vals(len(idx))
 		for k, i in idx do items[i] = l.items[k]
 		return new_list(items), true
-	case "str_len":
+	case .str_len:
 		return vint(i64(utf8.rune_count_in_string(as_str(args[0])))), true
-	case "str_slice":
+	case .str_slice:
 		runes := utf8.string_to_runes(as_str(args[0]), context.temp_allocator)
 		lo, hi := clamp_range(args[1].i, args[2].i, len(runes))
 		return vstr(utf8.runes_to_string(runes[lo:hi], context.temp_allocator)), true
-	case "str_words":
+	case .str_words:
 		// the runs between whitespace, none empty (Python's `split()`)
 		s := as_str(args[0])
 		parts := make([dynamic]string, context.temp_allocator)
@@ -1941,20 +1948,20 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		items := gc_vals(len(parts))
 		for x, k in parts do items[k] = vstr(x)
 		return new_list(items), true
-	case "str_split":
+	case .str_split:
 		sep := as_str(args[1])
 		parts := strings.split(as_str(args[0]), sep, context.temp_allocator)
 		items := gc_vals(len(parts))
 		for x, i in parts do items[i] = vstr(x)
 		return new_list(items), true
-	case "str_join":
+	case .str_join:
 		l := as_list(args[0])
 		strs := make([]string, len(l.items), context.temp_allocator)
 		for x, i in l.items do strs[i] = x.tag == .Str ? as_str(x) : strings.clone(show(x), context.temp_allocator)
 		return vstr(strings.join(strs, as_str(args[1]), context.temp_allocator)), true
-	case "str_contains":
+	case .str_contains:
 		return vbool(strings.contains(as_str(args[0]), as_str(args[1]))), true
-	case "str_chars":
+	case .str_chars:
 		n := utf8.rune_count_in_string(as_str(args[0]))
 		items := gc_vals(n)
 		i := 0
@@ -1964,26 +1971,26 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 			i += 1
 		}
 		return new_list(items), true
-	case "str_trim":
+	case .str_trim:
 		return vstr(strings.trim_space(as_str(args[0]))), true
-	case "str_to_upper":
+	case .str_to_upper:
 		return vstr(strings.to_upper(as_str(args[0]), context.temp_allocator)), true
-	case "str_to_lower":
+	case .str_to_lower:
 		return vstr(strings.to_lower(as_str(args[0]), context.temp_allocator)), true
-	case "to_float":
+	case .to_float:
 		return vfloat(f64(args[0].i)), true
-	case "to_int":
+	case .to_int:
 		x := args[0].f
 		if math.is_nan(x) || x >= 9.2233720368547758e18 || x < -9.2233720368547758e18 {
 			fail(vm, "Z0901", "`to_int` of %v does not fit in an Int", x)
 			return UNIT, false
 		}
 		return vint(i64(x)), true
-	case "sqrt":
+	case .sqrt:
 		return vfloat(math.sqrt(args[0].f)), true
-	case "floor":
+	case .floor:
 		return vfloat(math.floor(args[0].f)), true
-	case "str_codes":
+	case .str_codes:
 		s := as_str(args[0])
 		items := gc_vals(utf8.rune_count_in_string(s))
 		i := 0
@@ -1992,7 +1999,7 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 			i += 1
 		}
 		return new_list(items), true
-	case "str_from_codes":
+	case .str_from_codes:
 		b := strings.builder_make(context.temp_allocator)
 		for x in as_list(args[0]).items {
 			if x.i < 0 || x.i > 0x10FFFF || (x.i >= 0xD800 && x.i <= 0xDFFF) {
@@ -2002,39 +2009,49 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 			strings.write_rune(&b, rune(x.i))
 		}
 		return vstr(strings.to_string(b)), true
-	case "str_index_of":
+	case .str_index_of:
 		i := strings.index(as_str(args[0]), as_str(args[1]))
 		if i < 0 do return vint(-1), true
 		return vint(i64(utf8.rune_count_in_string(as_str(args[0])[:i]))), true
-	case "str_replace":
+	case .str_replace:
 		r, _ := strings.replace_all(as_str(args[0]), as_str(args[1]), as_str(args[2]), context.temp_allocator)
 		return vstr(r), true
-	case "str_starts_with":
+	case .str_starts_with:
 		return vbool(strings.has_prefix(as_str(args[0]), as_str(args[1]))), true
-	case "str_ends_with":
+	case .str_ends_with:
 		return vbool(strings.has_suffix(as_str(args[0]), as_str(args[1]))), true
-	case "str_to_int":
+	case .str_to_int:
 		x, ok := strconv.parse_i64(strings.trim_space(as_str(args[0])))
 		if !ok do return ctor_val(vm, "Option.None"), true
 		return ctor_val(vm, "Option.Some", vint(x)), true
-	case "str_to_float":
+	case .str_to_float:
 		x, ok := strconv.parse_f64(strings.trim_space(as_str(args[0])))
 		if !ok do return ctor_val(vm, "Option.None"), true
 		return ctor_val(vm, "Option.Some", vfloat(x)), true
-	case "ref_new":
+	case .ref_new:
 		r := gc_new(Ref_O, .Ref)
 		r.v = args[0]
 		return vptr(.Ref, r), true
-	case "ref_get":
+	case .ref_get:
 		return as_ref(args[0]).v, true
-	case "ref_set":
+	case .ref_set:
 		as_ref(args[0]).v = args[1]
 		return UNIT, true
-	case "map_get":
+	case .map_get:
 		v, ok := native_map_get(vm, args[0], args[1])
 		if !ok do fail(vm, "Z0906", "internal: `Map` is not the prelude's")
 		return v, ok
-	case "path_windows":
+	case .list_empty_cap:
+		// room for the pushes that follow (`List.map` knows how many): the frontier append
+		// fills it in place instead of regrowing the block
+		n := int(clamp(args[0].i, 0, 1 << 24))
+		if n == 0 do return vptr(.List, gc_new(List_O, .List)), true
+		block := gc_vals_cap(0, n)
+		nl := gc_new(List_O, .List)
+		nl.items = ([^]Val)(block)[:0]
+		nl.block = block
+		return vptr(.List, nl), true
+	case .path_windows:
 		// the system the program runs on, not the one that builds it: a value that asks
 		// stays lazy in an image (preeval.odin keeps a value lazy when it defects)
 		if vm.build_time {
@@ -2042,53 +2059,53 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 			return UNIT, false
 		}
 		return vbool(native.path_windows()), true
-	case "map_set":
+	case .map_set:
 		v, ok := native_map_set(vm, args[0], args[1], args[2])
 		if !ok do fail(vm, "Z0906", "internal: `Map` is not the prelude's")
 		return v, ok
-	case "ref_swap":
+	case .ref_swap:
 		r := as_ref(args[0])
 		old := r.v
 		r.v = args[1]
 		return old, true
-	case "parallel_map":
+	case .parallel_map:
 		return parallel_map(vm, args[0], args[1])
-	case "resource_close":
+	case .resource_close:
 		close_resources(args[0])
 		return UNIT, true
-	case "bytes_len":
+	case .bytes_len:
 		return vint(i64(len(as_str(args[0])))), true
-	case "bytes_get":
+	case .bytes_get:
 		n, ok := native.bytes_get(as_str(args[0]), args[1].i)
 		if !ok {fail(vm, "Z0903", "byte index %d out of bounds (length %d)", args[1].i, len(as_str(args[0]))); return UNIT, false}
 		return vint(n), true
-	case "bytes_index":
+	case .bytes_index:
 		return vint(native.bytes_index(as_str(args[0]), as_str(args[1]), args[2].i)), true
-	case "repl_cell":
+	case .repl_cell:
 		i := int(args[0].i)
 		if i < 0 || i >= len(vm.repl_cells) {fail(vm, "Z0903", "no REPL value %d", i); return UNIT, false}
 		return vm.repl_cells[i], true
-	case "bytes_slice":
+	case .bytes_slice:
 		r, ok := native.bytes_slice(as_str(args[0]), args[1].i, args[2].i)
 		if !ok {fail(vm, "Z0903", "byte slice %d..%d out of bounds (length %d)", args[1].i, args[2].i, len(as_str(args[0]))); return UNIT, false}
 		return vstr(r), true
-	case "bytes_of_list":
+	case .bytes_of_list:
 		l := as_list(args[0])
 		xs := make([]i64, len(l.items), context.temp_allocator)
 		for x, i in l.items do xs[i] = x.i
 		r, ok := native.bytes_of_list(xs, context.temp_allocator)
 		if !ok {fail(vm, "Z0926", "a byte must be 0 to 255"); return UNIT, false}
 		return vstr(r), true
-	case "bytes_to_list":
+	case .bytes_to_list:
 		str := as_str(args[0])
 		items := gc_vals(len(str))
 		for i in 0 ..< len(str) do items[i] = vint(i64(str[i]))
 		return new_list(items), true
-	case "utf8_valid":
+	case .utf8_valid:
 		return vbool(native.utf8_valid(as_str(args[0]))), true
-	case "bytes_hex":
+	case .bytes_hex:
 		return vstr(native.bytes_hex(as_str(args[0]), context.temp_allocator)), true
-	case "cont_finalize":
+	case .cont_finalize:
 		// a dropped continuation (never resumed by the time its clause ended): its cleanups
 		// run now, innermost first, as they would have had its code been unwound
 		if args[0].tag == .Cont {
@@ -2105,7 +2122,7 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 			}
 		}
 		return UNIT, true
-	case "cont_escaped":
+	case .cont_escaped:
 		// the clause ended without resuming a continuation that may outlive it: remember it
 		// (weakly), so its cleanups run at the end of the program unless it is resumed first
 		if args[0].tag == .Cont {
@@ -2113,52 +2130,52 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 			if !k.resumed && cont_has_cleanups(k) do append(&vm.escaped, Escaped{k = k})
 		}
 		return UNIT, true
-	case "hpack_huff_decode":
+	case .hpack_huff_decode:
 		r, ok := native.hpack_huffman_decode(as_str(args[0]), context.temp_allocator)
 		if !ok do return ctor_val(vm, "Option.None"), true
 		return ctor_val(vm, "Option.Some", vstr(r)), true
-	case "hpack_huff_encode":
+	case .hpack_huff_encode:
 		return vstr(native.hpack_huffman_encode(as_str(args[0]), context.temp_allocator)), true
-	case "bytes_unhex":
+	case .bytes_unhex:
 		r, ok := native.bytes_unhex(as_str(args[0]), context.temp_allocator)
 		if !ok do return ctor_val(vm, "Option.None"), true
 		return ctor_val(vm, "Option.Some", vstr(r)), true
-	case "base64_enc":
+	case .base64_enc:
 		return vstr(native.base64_encode(as_str(args[0]), args[1].b, context.temp_allocator)), true
-	case "base64_dec":
+	case .base64_dec:
 		r, ok := native.base64_decode(as_str(args[0]), args[1].b, context.temp_allocator)
 		if !ok do return ctor_val(vm, "Option.None"), true
 		return ctor_val(vm, "Option.Some", vstr(r)), true
-	case "bytes_read_int":
+	case .bytes_read_int:
 		n, ok := native.bytes_read_int(as_str(args[0]), args[1].i, args[2].i, args[3].b, args[4].b)
 		if !ok {fail(vm, "Z0903", "reading %d bytes at %d is out of bounds (length %d)", args[2].i, args[1].i, len(as_str(args[0]))); return UNIT, false}
 		return vint(n), true
-	case "int_to_bytes":
+	case .int_to_bytes:
 		r, _ := native.int_to_bytes(args[0].i, args[1].i, args[2].b, context.temp_allocator)
 		return vstr(r), true
-	case "bytes_read_f64":
+	case .bytes_read_f64:
 		x, ok := native.bytes_read_f64(as_str(args[0]), args[1].i, args[2].b)
 		if !ok {fail(vm, "Z0903", "reading 8 bytes at %d is out of bounds (length %d)", args[1].i, len(as_str(args[0]))); return UNIT, false}
 		return vfloat(x), true
-	case "f64_to_bytes":
+	case .f64_to_bytes:
 		return vstr(native.f64_to_bytes(args[0].f, args[1].b, context.temp_allocator)), true
-	case "digest":
+	case .digest:
 		return vstr(native.digest(as_str(args[0]), args[1].i, context.temp_allocator)), true
-	case "hmac_digest":
+	case .hmac_digest:
 		return vstr(native.hmac_digest(as_str(args[0]), as_str(args[1]), args[2].i, context.temp_allocator)), true
-	case "ct_equal":
+	case .ct_equal:
 		return vbool(native.equal_constant_time(as_str(args[0]), as_str(args[1]))), true
-	case "url_encode":
+	case .url_encode:
 		return vstr(native.url_encode(as_str(args[0]), context.temp_allocator)), true
-	case "url_decode":
+	case .url_decode:
 		r, ok := native.url_decode(as_str(args[0]), args[1].b, context.temp_allocator)
 		if !ok do return ctor_val(vm, "Option.None"), true
 		return ctor_val(vm, "Option.Some", vstr(r)), true
-	case "url_parse":
+	case .url_parse:
 		u, ok := native.url_parse(as_str(args[0]))
 		if !ok do return ctor_val(vm, "Option.None"), true
 		return ctor_val(vm, "Option.Some", ctor_val(vm, "UrlData.UrlData", vstr(u.scheme), vstr(u.user), vstr(u.host), vint(u.port), vstr(u.path), vstr(u.query), vstr(u.fragment))), true
-	case "csv_parse":
+	case .csv_parse:
 		rows, ok, at := native.csv_parse(as_str(args[0]), context.temp_allocator)
 		if !ok do return ctor_val(vm, "Result.Err", ctor_val(vm, "CsvError.UnterminatedQuote", vint(i64(at)))), true
 		out := gc_vals(len(rows))
@@ -2168,7 +2185,7 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 			out[i] = new_list(fs)
 		}
 		return ctor_val(vm, "Result.Ok", new_list(out)), true
-	case "json_decode_as":
+	case .json_decode_as:
 		node, msg, at := native.json_parse(as_str(args[0]), context.temp_allocator)
 		if msg != "" do return ctor_val(vm, "Result.Err", ctor_val(vm, "JsonError.JsonSyntax", vstr(msg), vint(i64(at)))), true
 		set := native.schema_get(as_str(args[1]))
@@ -2176,7 +2193,7 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		v, err := decode_as(vm, node, set.root, set, &path)
 		if err != "" do return ctor_val(vm, "Result.Err", ctor_val(vm, "JsonError.JsonShape", vstr(err))), true
 		return ctor_val(vm, "Result.Ok", v), true
-	case "args_parse":
+	case .args_parse:
 		l := as_list(args[0])
 		argv := make([]string, len(l.items), context.temp_allocator)
 		for x, i in l.items do argv[i] = as_str(x)
@@ -2192,18 +2209,18 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		v, err := decode_as(vm, node, set.root, set, &path)
 		if err != "" do return ctor_val(vm, "Result.Err", ctor_val(vm, "ArgsError.BadArgs", vstr(err), vstr(usage))), true
 		return ctor_val(vm, "Result.Ok", v), true
-	case "regex_validate":
+	case .regex_validate:
 		_, msg, at := native.regex_get(as_str(args[0]))
 		if msg != "" do return ctor_val(vm, "Result.Err", ctor_val(vm, "RegexError.InvalidPattern", vstr(msg), vint(i64(at)))), true
 		return ctor_val(vm, "Result.Ok", UNIT), true
-	case "tz_offset":
+	case .tz_offset:
 		off, abbr, dst := native.tz_offset(as_str(args[0]), args[1].i)
 		return ctor_val(vm, "ZoneOffset.ZoneOffset", vint(off), vstr(abbr), vbool(dst)), true
-	case "regex_matches":
+	case .regex_matches:
 		prog, msg, _ := native.regex_get(as_str(args[0]))
 		if msg != "" {fail(vm, "Z0928", "invalid regular expression: %s", msg); return UNIT, false}
 		return vbool(native.regex_matches(prog, as_str(args[1]))), true
-	case "regex_find_all":
+	case .regex_find_all:
 		prog, msg, _ := native.regex_get(as_str(args[0]))
 		if msg != "" {fail(vm, "Z0928", "invalid regular expression: %s", msg); return UNIT, false}
 		text := utf8.string_to_runes(as_str(args[1]), context.temp_allocator)
@@ -2222,47 +2239,47 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 			out[i] = ctor_val(vm, "MatchData.MatchData", vstr(native.runes_text(text, caps[0], caps[1], context.temp_allocator)), vint(i64(caps[0])), vint(i64(caps[1])), new_list(groups), names_list)
 		}
 		return new_list(out), true
-	case "regex_replace":
+	case .regex_replace:
 		prog, msg, _ := native.regex_get(as_str(args[0]))
 		if msg != "" {fail(vm, "Z0928", "invalid regular expression: %s", msg); return UNIT, false}
 		return vstr(native.regex_replace(prog, as_str(args[1]), as_str(args[2]), args[3].b, context.temp_allocator)), true
-	case "regex_split":
+	case .regex_split:
 		prog, msg, _ := native.regex_get(as_str(args[0]))
 		if msg != "" {fail(vm, "Z0928", "invalid regular expression: %s", msg); return UNIT, false}
 		parts := native.regex_split(prog, as_str(args[1]), context.temp_allocator)
 		items := gc_vals(len(parts))
 		for p, i in parts do items[i] = vstr(p)
 		return new_list(items), true
-	case "pretty_value":
+	case .pretty_value:
 		b := strings.builder_make(context.temp_allocator)
 		write_pretty(&b, args[0], 0)
 		return vstr(strings.to_string(b)), true
-	case "json_parse":
+	case .json_parse:
 		node, msg, at := native.json_parse(as_str(args[0]), context.temp_allocator)
 		if msg != "" do return ctor_val(vm, "Result.Err", ctor_val(vm, "JsonError.JsonSyntax", vstr(msg), vint(i64(at)))), true
 		return ctor_val(vm, "Result.Ok", json_val(vm, node)), true
-	case "json_encode":
+	case .json_encode:
 		b := strings.builder_make(context.temp_allocator)
 		if !write_json(vm, &b, args[0]) {fail(vm, "Z0927", "a function can't be encoded as JSON"); return UNIT, false}
 		return vstr(strings.to_string(b)), true
-	case "json_quote":
+	case .json_quote:
 		b := strings.builder_make(context.temp_allocator)
 		native.json_quote(&b, as_str(args[0]))
 		return vstr(strings.to_string(b)), true
-	case "json_num":
+	case .json_num:
 		b := strings.builder_make(context.temp_allocator)
 		native.json_number(&b, args[0].f)
 		return vstr(strings.to_string(b)), true
-	case "float_op":      return vfloat(native.float_op(args[0].f, args[1].i)), true
-	case "float_op2":     return vfloat(native.float_op2(args[0].f, args[1].f, args[2].i)), true
-	case "int_op":        return vint(native.int_op(args[0].i, args[1].i)), true
-	case "int_op2":       return vint(native.int_op2(args[0].i, args[1].i, args[2].i)), true
-	case "int_to_string": return vstr(native.int_to_string(args[0].i, args[1].i, context.temp_allocator)), true
-	case "int_parse":
+	case .float_op:      return vfloat(native.float_op(args[0].f, args[1].i)), true
+	case .float_op2:     return vfloat(native.float_op2(args[0].f, args[1].f, args[2].i)), true
+	case .int_op:        return vint(native.int_op(args[0].i, args[1].i)), true
+	case .int_op2:       return vint(native.int_op2(args[0].i, args[1].i, args[2].i)), true
+	case .int_to_string: return vstr(native.int_to_string(args[0].i, args[1].i, context.temp_allocator)), true
+	case .int_parse:
 		n, ok := native.int_parse(as_str(args[0]), args[1].i)
 		if !ok do return ctor_val(vm, "Option.None"), true
 		return ctor_val(vm, "Option.Some", vint(n)), true
-	case "format_value":
+	case .format_value:
 		sp, perr := native.parse_spec(as_str(args[1]))
 		v := args[0]
 		class := v.tag == .Int ? native.Value_Class.Int : v.tag == .Float ? .Float : v.tag == .Str ? .String : .Other
@@ -2282,7 +2299,7 @@ call_builtin :: proc(vm: ^VM, id: int, args: []Val) -> (Val, bool) {
 		b := strings.builder_make(context.temp_allocator)
 		write_val(&b, v, false) // the debug form: strings quoted
 		return vstr(native.format_string(strings.to_string(b), sp, context.temp_allocator)), true
-	case "cleanup_push":
+	case .cleanup_push:
 		// the calling frame (`ensure`'s) runs this when it is left, however that happens
 		vm.frames[len(vm.frames) - 1].cleanup = as_clo(args[0])
 		return UNIT, true

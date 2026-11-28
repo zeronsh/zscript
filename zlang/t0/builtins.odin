@@ -16,7 +16,7 @@ builtin_arity :: proc(name: string) -> int {
 		return 1
 	case "ref_set", "compare", "ref_swap":
 		return 2
-	case "show", "panic", "assert", "list_len", "str_len", "str_chars", "str_trim", "to_float", "to_int", "sqrt", "floor", "str_to_upper", "str_to_lower":
+	case "list_empty_cap", "show", "panic", "assert", "list_len", "str_len", "str_chars", "str_trim", "to_float", "to_int", "sqrt", "floor", "str_to_upper", "str_to_lower":
 		return 1
 	case "list_get", "list_push", "str_split", "str_join", "str_contains", "str_index_of", "str_starts_with", "str_ends_with", "parallel_map", "format_value", "float_op", "int_op", "int_to_string", "int_parse":
 		return 2
@@ -362,6 +362,8 @@ call_builtin :: proc(m: ^Machine, name: string, args: []Value, span: diag.Span) 
 		l := new(List_V)
 		l.items = out
 		return l, true
+	case "list_empty_cap":
+		return new(List_V), true // the reference evaluator keeps no room
 	case "list_len":
 		return i64(len(args[0].(^List_V).items)), true
 	case "list_get":
