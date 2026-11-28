@@ -14,12 +14,34 @@ import "core:strings"
 // survives without keeping the old tree.)
 
 lambda_sites :: proc(body: ^Expr, root: string, allocator := context.allocator) -> map[^Expr]string {
+	return anchored_sites(body, root, false, allocator)
+}
+
+// The same anchored paths for the `UiCells.cell(init)` calls of a function: a state cell is
+// found again by its site, not by its order in the render, so inserting, removing or
+// reordering other cells (or skipping one behind an `if`) keeps each cell's state (§11.2).
+// Calls on the same path (a loop's body) are told apart by their order there.
+ui_cell_sites :: proc(body: ^Expr, root: string, allocator := context.allocator) -> map[^Expr]string {
+	return anchored_sites(body, root, true, allocator)
+}
+
+is_ui_cell_call :: proc(v: Call_E) -> bool {
+	fe, isf := v.callee.v.(Field_E)
+	if !isf || fe.name != "cell" do return false
+	obj, iso := fe.object.v.(Ident_E)
+	return iso && obj.name == "UiCells"
+}
+
+@(private)
+anchored_sites :: proc(body: ^Expr, root: string, cells: bool, allocator := context.allocator) -> map[^Expr]string {
 	State :: struct {
-		out:  map[^Expr]string,
-		path: [dynamic]string,
-		seen: map[string]int,
+		out:   map[^Expr]string,
+		path:  [dynamic]string,
+		seen:  map[string]int,
+		cells: bool,
 	}
 	st: State
+	st.cells = cells
 	st.out = make(map[^Expr]string, 8, allocator)
 	st.path = make([dynamic]string, context.temp_allocator)
 	st.seen = make(map[string]int, 8, context.temp_allocator)
@@ -30,15 +52,16 @@ lambda_sites :: proc(body: ^Expr, root: string, allocator := context.allocator) 
 		pop_ :: proc(st: ^State) {pop(&st.path)}
 		#partial switch &v in e.v {
 		case Lambda_E:
-			key := strings.join(st.path[:], "/", context.temp_allocator)
-			n := st.seen[key]
-			st.seen[strings.clone(key, context.temp_allocator)] = n + 1
-			id := n == 0 ? strings.clone(key, allocator) : fmt.aprintf("%s#%d", key, n, allocator = allocator)
-			st.out[e] = id
+			if !st.cells do st.out[e] = site_id(st.path[:], &st.seen, allocator)
 			push(st, "λ")
 			visit(st, v.body, allocator)
 			pop_(st)
 		case Call_E:
+			if st.cells && is_ui_cell_call(v) {
+				push(st, "cell")
+				st.out[e] = site_id(st.path[:], &st.seen, allocator)
+				pop_(st)
+			}
 			callee := "call"
 			#partial switch c in v.callee.v {
 			case Ident_E: callee = c.name
@@ -128,3 +151,10 @@ lambda_sites :: proc(body: ^Expr, root: string, allocator := context.allocator) 
 	return st.out
 }
 
+@(private)
+site_id :: proc(path: []string, seen: ^map[string]int, allocator: runtime.Allocator) -> string {
+	key := strings.join(path, "/", context.temp_allocator)
+	n := seen[key]
+	seen[strings.clone(key, context.temp_allocator)] = n + 1
+	return n == 0 ? strings.clone(key, allocator) : fmt.aprintf("%s#%d", key, n, allocator = allocator)
+}

@@ -1,0 +1,16 @@
+-- State cells by site on both engines (spec §11.4): a cell skipped on some renders doesn't
+-- shift the others, and `cellAt(init, key)` names a cell explicitly, so two call sites share
+-- one cell when they give the same key.
+fn render(frame: Int) -> String
+    UiCells.begin(7)
+    extra = if frame == 1 then UiCells.cell(100).get() else 0 end
+    total = UiCells.cell(0)
+    total.set(total.get() + frame)
+    shared = if frame % 2 == 0 then UiCells.cellAt(0, "visits") else UiCells.cellAt(0, "visits") end
+    shared.set(shared.get() + 1)
+    "frame {frame}: total {total.get()}, visits {shared.get()}, extra {extra}"
+end
+
+fn main()
+    [0, 1, 2, 3].each do |i| print(render(i)) end
+end

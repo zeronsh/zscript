@@ -1,0 +1,27 @@
+-- run-args: --reload-with tests/run/reload/ui_cells_sites_v2.zl --reload-at 35
+-- engines: vm
+-- v2 of tests/run/ui_cells_sites.zl: `theme` is new, `clicks` moved above `banner`.
+fn render(frame: Int) -> String
+    UiCells.begin(1)
+    theme = UiCells.cell("light")
+    clicks = UiCells.cell(0)
+    clicks.set(clicks.get() + 1)
+    banner = if frame % 2 == 0 then Some(UiCells.cell("hello")) else None end
+    rows = [10, 20].map do |base|
+        row = UiCells.cell(base)
+        row.set(row.get() + 1)
+        row.get()
+    end
+    shown = match banner with
+        Some(b) then b.get()
+        None then "-"
+    end
+    "v2 frame {frame}: clicks {clicks.get()}, banner {shown}, rows {rows}, theme {theme.get()}"
+end
+
+fn main()
+    for(0..6) do |i|
+        Async.sleep(10.ms())
+        print(render(i))
+    end
+end

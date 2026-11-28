@@ -1,0 +1,6 @@
+v1 frame 0: clicks 1, banner hello, rows [11, 21]
+v1 frame 1: clicks 2, banner -, rows [12, 22]
+v1 frame 2: clicks 3, banner hello, rows [13, 23]
+v2 frame 3: clicks 4, banner -, rows [14, 24], theme light
+v2 frame 4: clicks 5, banner hello, rows [15, 25], theme light
+v2 frame 5: clicks 6, banner -, rows [16, 26], theme light

@@ -1,0 +1,30 @@
+-- run-args: --reload-with tests/run/reload/ui_cells_sites_v2.zl --reload-at 35
+-- engines: vm
+-- State cells are found by call site, not by order (spec §11.2, §11.4). `render` skips the
+-- `banner` cell on odd frames, which under order keying would hand `clicks`'s state to the
+-- other cell; each keeps its own. Loop cells at one site are told apart by their order.
+-- At t=35, v2 moves `clicks` above `banner` and adds a `theme` cell first: every existing
+-- cell keeps its value, and the new one starts from its initial value.
+fn render(frame: Int) -> String
+    UiCells.begin(1)
+    banner = if frame % 2 == 0 then Some(UiCells.cell("hello")) else None end
+    clicks = UiCells.cell(0)
+    clicks.set(clicks.get() + 1)
+    rows = [10, 20].map do |base|
+        row = UiCells.cell(base)
+        row.set(row.get() + 1)
+        row.get()
+    end
+    shown = match banner with
+        Some(b) then b.get()
+        None then "-"
+    end
+    "v1 frame {frame}: clicks {clicks.get()}, banner {shown}, rows {rows}"
+end
+
+fn main()
+    for(0..6) do |i|
+        Async.sleep(10.ms())
+        print(render(i))
+    end
+end

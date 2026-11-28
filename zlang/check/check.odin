@@ -1123,6 +1123,7 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 			}
 		}
 	}
+	key_ui_cells(c)
 	sccs := tarjan(nodes[:])
 	for scc in sccs do infer_scc(c, nodes[:], scc[:])
 	check_instances(c)
@@ -2533,4 +2534,22 @@ short_name :: proc(name: string) -> string {
 	n := display_type_name(name)
 	if i := strings.last_index_byte(n, '.'); i >= 0 do return n[i + 1:]
 	return n
+}
+
+// `UiCells.cell(init)` → `UiCells.cellAt(init, "<site>")` in the program's own functions: a
+// state cell is keyed by its anchored call site (`syntax.ui_cell_sites`), rooted at the
+// function's module-qualified name, so editing a component keeps each cell's state (§11.2,
+// §11.4). Both engines run the rewritten call.
+@(private)
+key_ui_cells :: proc(c: ^Checker) {
+	for key, g in c.globals {
+		if g.kind != .Fn || g.file == 0 || g.fn_decl == nil || g.fn_decl.body == nil do continue
+		sites := syntax.ui_cell_sites(g.fn_decl.body, key, context.temp_allocator)
+		for e, site in sites {
+			call := &e.v.(syntax.Call_E)
+			fe := &call.callee.v.(syntax.Field_E)
+			fe.name = "cellAt"
+			append(&call.args, syntax.new_expr(e.span, syntax.Str_E{value = strings.clone(site)}))
+		}
+	}
 }

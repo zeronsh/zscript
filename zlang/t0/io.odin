@@ -1,5 +1,6 @@
 package t0
 
+import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -10,9 +11,9 @@ import "../native"
 
 program_args: []string
 
-ui_cells: map[i64][dynamic]Value
+ui_cells: map[i64]map[string]Value // per mount, by call site (zvm/io.odin)
+ui_seen: map[string]int
 ui_key: i64
-ui_cursor: int
 ui_next_key: i64
 
 // Prelude types a program shadows (check/shadow.odin): natives build the prelude's values.
@@ -162,20 +163,20 @@ native_io :: proc(effect, op: string, args: []Value) -> (Value, bool) {
 			return ui_next_key, true
 		case "begin":
 			ui_key = args[0].(i64)
-			ui_cursor = 0
+			clear(&ui_seen)
 			return Unit_V{}, true
-		case "cell":
-			list := ui_cells[ui_key]
-			if ui_cursor < len(list) {
-				v := list[ui_cursor]
-				ui_cursor += 1
-				return v, true
-			}
+		case "cell", "cellAt":
+			site := op == "cellAt" ? args[1].(string) : ""
+			n := ui_seen[site]
+			ui_seen[site] = n + 1
+			key := n == 0 ? site : fmt.tprintf("%s#%d", site, n)
+			cells := ui_cells[ui_key]
+			if v, ok := cells[key]; ok do return v, true
 			r := new(Ref_V)
 			r.value = args[0]
-			append(&list, r)
-			ui_cells[ui_key] = list
-			ui_cursor += 1
+			if cells == nil do cells = make(map[string]Value)
+			cells[strings.clone(key)] = r
+			ui_cells[ui_key] = cells
 			return r, true
 		}
 	case "Eval":

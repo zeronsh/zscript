@@ -234,9 +234,9 @@ VM :: struct {
 	scratch:   [dynamic]Val,
 	safepoints: int,
 	sched:     Sched,
-	ui_cells:    map[i64][dynamic]Val, // UiCells: per-mount state cells, found by order
+	ui_cells:    map[i64]map[string]Val, // UiCells: per-mount state cells, by call site
+	ui_seen:     map[string]int,         // cells opened per site in this render (`begin` resets)
 	ui_key:      i64,
-	ui_cursor:   int,
 	ui_next_key: i64,
 	saved_scheds: [dynamic]Sched, // host-driven schedulers suspended during synchronous calls
 }
@@ -364,7 +364,7 @@ gc_initial_threshold :: proc() -> int {
 
 // Extra GC roots: every fiber the scheduler knows about.
 mark_extra_roots :: proc(vm: ^VM) {
-	for _, list in vm.ui_cells do for v in list do mark_val(v)
+	for _, cells in vm.ui_cells do for _, v in cells do mark_val(v)
 	for v in vm.pinned do mark_val(v)
 	for v in vm.repl_cells do mark_val(v)
 	mark_host_handles(vm)

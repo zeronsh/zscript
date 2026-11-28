@@ -1,6 +1,7 @@
 package zvm
 
 import "base:runtime"
+import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -157,22 +158,24 @@ native_io :: proc(vm: ^VM, effect, op: string, args: []Val) -> (Val, bool) {
 			return vint(vm.ui_next_key), true
 		case "begin":
 			vm.ui_key = args[0].i
-			vm.ui_cursor = 0
+			clear(&vm.ui_seen)
 			return UNIT, true
-		case "cell":
-			list := vm.ui_cells[vm.ui_key]
-			if vm.ui_cursor < len(list) {
-				v := list[vm.ui_cursor]
-				vm.ui_cursor += 1
-				return v, true
-			}
+		case "cell", "cellAt":
+			// found by site (`cellAt`, which the compiler writes for every `cell` call of the
+			// program), repeats at one site in this render by their order. A site is a constant
+			// of the running code, alive through the render, so `ui_seen` borrows it.
+			site := op == "cellAt" ? as_str(args[1]) : ""
+			n := vm.ui_seen[site]
+			vm.ui_seen[site] = n + 1
+			key := n == 0 ? site : fmt.tprintf("%s#%d", site, n)
+			cells := vm.ui_cells[vm.ui_key]
+			if v, ok := cells[key]; ok do return v, true
 			r := gc_new(Ref_O, .Ref)
 			r.v = args[0]
 			v := vptr(.Ref, r)
-			if list == nil do list = make([dynamic]Val, runtime.heap_allocator())
-			append(&list, v)
-			vm.ui_cells[vm.ui_key] = list
-			vm.ui_cursor += 1
+			if cells == nil do cells = make(map[string]Val, 8, runtime.heap_allocator())
+			cells[strings.clone(key, runtime.heap_allocator())] = v
+			vm.ui_cells[vm.ui_key] = cells
 			return v, true
 		}
 	case "Eval":

@@ -1099,12 +1099,16 @@ effect Env
     get(name: String) -> Option<String>
 end
 
---- Persistent state cells, provided by the runtime: the cells opened after `begin(key)` are
---- found again by order on every later `begin(key)`, so state survives between host calls.
+--- Persistent state cells, provided by the runtime: a cell opened after `begin(key)` is found
+--- again on every later `begin(key)` by its call site (the compiler passes it: `cell(0)` in
+--- `fn counter` at `let n` is `counter/let n/cell`), so state survives between host calls and
+--- across edits that add, remove or reorder other cells. Calls from one site in a render (a
+--- loop) are told apart by their order; `cellAt(init, key)` names a cell explicitly.
 effect UiCells
     newKey() -> Int
     begin(key: Int) -> Unit
     cell(init: a) -> Ref<a>
+    cellAt(init: a, key: String) -> Ref<a>
 end
 
 --- An optional value.
