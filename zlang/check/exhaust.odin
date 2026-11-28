@@ -176,13 +176,13 @@ missing :: proc(c: ^Checker, rows0: [dynamic]Row, n: int) -> (witness: []^SPat, 
 	rows := expand_or(rows0)
 	// constructors present in the first column
 	group := ""
-	present := make(map[string]bool, 8, context.temp_allocator)
+	present: Name_Set
 	has_lit := false
 	for r in rows {
 		h := r[0]
 		if h.kind == .Ctor {
 			group = h.group
-			present[h.name] = true
+			name_set_add(&present, h.name)
 		} else if h.kind == .Lit {
 			has_lit = true
 		}
@@ -190,7 +190,7 @@ missing :: proc(c: ^Checker, rows0: [dynamic]Row, n: int) -> (witness: []^SPat, 
 	if group != "" {
 		names, arities := group_ctors(c, group)
 		complete := true
-		for nm in names do if !present[nm] do complete = false
+		for nm in names do if !name_set_has(&present, nm) do complete = false
 		if complete {
 			for nm, i in names {
 				a := arities[i]
@@ -232,7 +232,7 @@ missing :: proc(c: ^Checker, rows0: [dynamic]Row, n: int) -> (witness: []^SPat, 
 	if group != "" {
 		names, arities := group_ctors(c, group)
 		for nm, i in names {
-			if !present[nm] {
+			if !name_set_has(&present, nm) {
 				hp := new(SPat, context.temp_allocator)
 				args := make([]^SPat, arities[i], context.temp_allocator)
 				for j in 0 ..< arities[i] do args[j] = &WILD
@@ -383,17 +383,17 @@ useful :: proc(c: ^Checker, rows0: [dynamic]Row, q: Row) -> bool {
 		return useful(c, spec, q[1:])
 	case .Wild:
 		group := ""
-		present := make(map[string]bool, 8, context.temp_allocator)
+		present: Name_Set
 		for r in rows {
 			if r[0].kind == .Ctor {
 				group = r[0].group
-				present[r[0].name] = true
+				name_set_add(&present, r[0].name)
 			}
 		}
 		if group != "" {
 			names, arities := group_ctors(c, group)
 			complete := true
-			for nm in names do if !present[nm] do complete = false
+			for nm in names do if !name_set_has(&present, nm) do complete = false
 			if complete {
 				for nm, i in names {
 					spec := specialize(c, rows, nm, arities[i])
@@ -440,4 +440,31 @@ spat_debug_hint :: proc(c: ^Checker, p: ^syntax.Pattern) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	spat_string(c, &b, lower_pat(c, p))
 	return strings.to_string(b)
+}
+
+// The constructor names seen in a column: a handful, so kept in place and searched in order
+// (a map per step of the matrix recursion was most of what this checker allocated).
+@(private)
+Name_Set :: struct {
+	names: [16]string,
+	n:     int,
+	more:  map[string]bool, // past 16 (temporary memory)
+}
+
+@(private)
+name_set_add :: proc(s: ^Name_Set, name: string) {
+	if name_set_has(s, name) do return
+	if s.n < len(s.names) {
+		s.names[s.n] = name
+		s.n += 1
+		return
+	}
+	if s.more == nil do s.more = make(map[string]bool, 16, context.temp_allocator)
+	s.more[name] = true
+}
+
+@(private)
+name_set_has :: proc(s: ^Name_Set, name: string) -> bool {
+	for i in 0 ..< s.n do if s.names[i] == name do return true
+	return s.more != nil && name in s.more
 }

@@ -1059,6 +1059,9 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 		for m in modules do if m.file == 0 do syntax.ensure_bodies(m)
 	}
 	edge_cache := make(map[Ref_Key]Ref_Edges, 256, context.temp_allocator)
+	// one pair of maps, cleared for each node, instead of a fresh pair per node
+	refs_buf := make(map[string]bool, 64, context.temp_allocator)
+	bound_buf := make(map[string]int, 16, context.temp_allocator)
 	for &n in nodes {
 		if use_graph && n.file == 0 {
 			if deps, ok := prelude_graph_edges(c, n.key); ok {
@@ -1069,34 +1072,38 @@ check_program :: proc(c: ^Checker, modules: []^syntax.Module, user_file: int) {
 				continue
 			}
 		}
-		refs := make(map[string]bool, 16, context.temp_allocator)
+		clear(&refs_buf)
+		refs := &refs_buf
 		switch n.kind {
 		case .Fn:
 			fd := c.globals[n.key].fn_decl
-			bound := make(map[string]int, 8, context.temp_allocator)
+			clear(&bound_buf)
+			bound := &bound_buf
 			for p in fd.params do bound[p.name] = 1
-			collect_expr(fd.body, &refs, &bound)
+			collect_expr(fd.body, refs, bound)
 			// a record literal typed by an annotation gets the type's defaults (infer.odin,
 			// `record_with_defaults`): the defaults must be inferred first
-			for p in fd.params do collect_type_refs(p.ann, &refs)
-			collect_type_refs(fd.ret_ann, &refs)
+			for p in fd.params do collect_type_refs(p.ann, refs)
+			collect_type_refs(fd.ret_ann, refs)
 		case .Handler:
 			hd := c.handlers[n.key].decl
 			if hd.init_expr != nil {
-				bound := make(map[string]int, 8, context.temp_allocator)
+				clear(&bound_buf)
+				bound := &bound_buf
 				for p in hd.params do bound[p.name] = 1
-				collect_expr(hd.init_expr, &refs, &bound)
+				collect_expr(hd.init_expr, refs, bound)
 			}
 			for cl in hd.clauses {
-				bound := make(map[string]int, 8, context.temp_allocator)
+				clear(&bound_buf)
+				bound := &bound_buf
 				for p in hd.params do bound[p.name] = 1
 				for nm in hd.init_names do bound[nm] = 1
 				for p in cl.params do bound[p.name] = 1
 				if cl.resume != "" do bound[cl.resume] = 1
-				collect_expr(cl.body, &refs, &bound)
+				collect_expr(cl.body, refs, bound)
 			}
 		case .Val:
-			collect_expr(c.globals[n.key].val.value, &refs)
+			collect_expr(c.globals[n.key].val.value, refs)
 		}
 		if n.kind == .Fn {
 			// closing a resource calls the prelude's `ensure` (linear.odin), which must be inferred first
